@@ -278,6 +278,7 @@ void kmain(boot_info_t *bi) {
 
     syscall_init();
     fs_init();
+    mouse_init();
 
     draw_desktop(g_user);
 

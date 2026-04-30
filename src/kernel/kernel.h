@@ -88,6 +88,27 @@ void     gfx_vline(int, int, int, color_t);
 void     gfx_text(int, int, const char *, color_t, color_t, int);
 void     gfx_text_t(int, int, const char *, color_t, int);
 void     gfx_char(int, int, char, color_t, color_t, int);
+void     gfx_put_px(int x, int y, color_t c);
+color_t  gfx_get_px(int x, int y);
+void     gfx_gradient_h(int x, int y, int w, int h, color_t a, color_t b);
+void     gfx_dotted_rect(int x, int y, int w, int h, color_t c);
+void     gfx_text_clip(int x, int y, int maxw, const char *s, color_t fg, color_t bg, int scale);
+int      gfx_text_width(const char *s, int scale);
+
+// ----- mouse.c / cursor.c -----
+typedef struct {
+    int     x, y;
+    uint8_t buttons;            // bit0 left, bit1 right, bit2 middle
+    uint8_t dirty;
+} mouse_state_t;
+extern mouse_state_t g_mouse;
+void mouse_init(void);
+void mouse_irq_handler(void);
+void cursor_save_under(int x, int y);
+void cursor_restore(void);
+void cursor_draw_at(int x, int y);
+void cursor_tick(void);
+int  cursor_inside(int x, int y, int w, int h);
 
 // ----- kbd.c -----
 char kbd_getc(void);
