@@ -104,4 +104,15 @@ typedef void (*wm_input_done_t)(const char *text, void *user);
 void wm_prompt(const char *title, const char *prompt,
                const char *initial, wm_input_done_t done, void *user);
 
+// Right-click context menu (one global instance).
+void ctx_open(int x, int y);
+void ctx_close(void);
+int  ctx_visible(void);
+void ctx_clear(void);
+void ctx_add(const char *label, void (*cb)(void *), void *user);
+void ctx_add_separator(void);
+void ctx_draw(void);
+int  ctx_hit(int x, int y);
+int  ctx_click(int x, int y);
+
 #endif

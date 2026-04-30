@@ -104,6 +104,13 @@ static int icon_at(int mx, int my) {
     return -1;
 }
 
+static void cb_open_explorer(void *u) { (void)u; const wm_app_t *a = wm_app_find("Explorer"); if (a) a->launch(); }
+static void cb_open_paint(void *u)    { (void)u; const wm_app_t *a = wm_app_find("Paint"); if (a) a->launch(); }
+static void cb_open_about(void *u)    { (void)u; const wm_app_t *a = wm_app_find("About"); if (a) a->launch(); }
+static void cb_open_display(void *u)  { (void)u; const wm_app_t *a = wm_app_find("Display"); if (a) a->launch(); }
+static void cb_refresh(void *u)       { (void)u; wm_invalidate_all(); }
+static void cb_arrange(void *u)       { (void)u; wm_invalidate_all(); }
+
 int wm_desktop_handle(int mx, int my, int down) {
     if (!down) return 0;
     int i = icon_at(mx, my);
@@ -114,11 +121,24 @@ int wm_desktop_handle(int mx, int my, int down) {
     g_selected = i;
     uint64_t now = pit_ticks();
     if (g_last_click_idx == i && now - g_last_click_tick < 50) {
-        // double click — launch
         const wm_app_t *app = wm_app_find(g_icons[i].launch);
         if (app && app->launch) app->launch();
     }
     g_last_click_idx  = i;
     g_last_click_tick = now;
     return 1;
+}
+
+// called when WM detects a right-click on bare desktop
+void wm_desktop_context(int mx, int my) {
+    ctx_clear();
+    ctx_add("Open Explorer",      cb_open_explorer, 0);
+    ctx_add("New Paint document", cb_open_paint,    0);
+    ctx_add_separator();
+    ctx_add("Refresh",            cb_refresh,       0);
+    ctx_add("Arrange Icons",      cb_arrange,       0);
+    ctx_add_separator();
+    ctx_add("Display Properties", cb_open_display,  0);
+    ctx_add("About SmolOS",       cb_open_about,    0);
+    ctx_open(mx, my);
 }

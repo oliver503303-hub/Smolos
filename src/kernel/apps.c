@@ -22,6 +22,10 @@ extern void display_launch(void);
 extern void recyclebin_launch(void);
 extern void network_launch(void);
 extern void find_launch(void);
+extern void tetris_launch(void);
+extern void snake_launch(void);
+extern void reversi_launch(void);
+extern void charmap_launch(void);
 
 void apps_register_all(void) {
     desktop_init();
@@ -43,6 +47,10 @@ void apps_register_all(void) {
         {"RecycleBin",    COL_GRAY,    recyclebin_launch},
         {"Network",       COL_GREEN,   network_launch},
         {"Find",          COL_YELLOW,  find_launch},
+        {"Tetris",        COL_BLUE,    tetris_launch},
+        {"Snake",         COL_GREEN,   snake_launch},
+        {"Reversi",       COL_GREEN,   reversi_launch},
+        {"Charmap",       COL_LIGHT_GRAY, charmap_launch},
     };
     for (size_t i = 0; i < sizeof(apps)/sizeof(apps[0]); i++)
         wm_register_app(&apps[i]);

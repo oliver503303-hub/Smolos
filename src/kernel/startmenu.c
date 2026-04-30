@@ -23,14 +23,21 @@ static const sm_entry_t programs_menu[] = {
     {"Terminal",    "app", "Terminal"},
     {"Minesweeper", "app", "Minesweeper"},
     {"Solitaire",   "app", "Solitaire"},
+    {"Tetris",      "app", "Tetris"},
+    {"Snake",       "app", "Snake"},
+    {"Reversi",     "app", "Reversi"},
     {"Explorer",    "app", "Explorer"},
     {"Clock",       "app", "Clock"},
+    {"Charmap",     "app", "Charmap"},
     {0, 0, 0},
 };
 
 static const sm_entry_t games_menu[] = {
     {"Minesweeper", "app", "Minesweeper"},
     {"Solitaire",   "app", "Solitaire"},
+    {"Tetris",      "app", "Tetris"},
+    {"Snake",       "app", "Snake"},
+    {"Reversi",     "app", "Reversi"},
     {0, 0, 0},
 };
 

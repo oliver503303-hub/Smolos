@@ -544,7 +544,8 @@ static int taskbar_pill_at(int mx, int my, int *which) {
 // ----------------------------------------------------------------------
 // Main loop
 // ----------------------------------------------------------------------
-extern int wm_desktop_handle(int mx, int my, int down);
+extern int  wm_desktop_handle(int mx, int my, int down);
+extern void wm_desktop_context(int mx, int my);
 
 static void draw_desktop_bg(void);
 
@@ -556,6 +557,7 @@ void wm_redraw(void) {
         for (int i = 0; i < g_z_count; i++) draw_window(&g_windows[g_z_order[i]]);
         draw_taskbar();
         if (start_menu_visible()) start_menu_draw();
+        if (ctx_visible()) ctx_draw();
         g_global_dirty = 0;
     } else {
         // dirty windows
@@ -563,6 +565,7 @@ void wm_redraw(void) {
             window_t *w = &g_windows[g_z_order[i]];
             if (w->used && w->dirty) draw_window(w);
         }
+        if (ctx_visible()) ctx_draw();
     }
     cursor_tick();
 }
@@ -613,6 +616,37 @@ void wm_main_task(void *arg) {
         int mx = g_mouse.x, my = g_mouse.y;
         int dx = 0, dy = 0;
         int buttons = g_mouse.buttons;
+
+        // -------- context menu first (highest priority modal) --------
+        if (ctx_visible()) {
+            int went_down = (buttons & 1) && !(prev_buttons & 1);
+            int rdown     = (buttons & 2) && !(prev_buttons & 2);
+            if (went_down) {
+                if (!ctx_click(mx, my)) ctx_close();
+                g_global_dirty = 1;
+            } else if (rdown) {
+                ctx_close();
+                g_global_dirty = 1;
+            } else {
+                ctx_hit(mx, my);
+            }
+            prev_buttons = buttons;
+            task_sleep_ms(16);
+            continue;
+        }
+
+        // right click on desktop opens the context menu
+        if ((buttons & 2) && !(prev_buttons & 2)) {
+            int idx = topmost_at(mx, my);
+            int H = (int)gfx_h();
+            if (idx < 0 && my < H - WM_TASKBAR_H) {
+                wm_desktop_context(mx, my);
+                g_global_dirty = 1;
+                prev_buttons = buttons;
+                task_sleep_ms(16);
+                continue;
+            }
+        }
 
         // -------- start menu hit testing first (modal-ish) --------
         if (start_menu_visible()) {
