@@ -61,7 +61,7 @@ void kprintf(const char *fmt, ...);
 int  ksnprintf(char *out, size_t cap, const char *fmt, ...);
 
 // ----- panic.c -----
-void panic(const char *msg);
+void panic(const char *msg) __attribute__((noreturn));
 
 // ----- mem.c -----
 #define PAGE_SIZE 4096

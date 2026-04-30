@@ -155,6 +155,18 @@ static void do_login(char *user_out, int user_max) {
 // ----------------------------------------------------------------------
 // Desktop: Win98-style teal background, taskbar, Start, icons
 // ----------------------------------------------------------------------
+// Geometry of the clock pill on the taskbar — cached so the clock_task
+// can repaint just that region without redrawing the whole desktop.
+static int g_clock_x, g_clock_y, g_clock_w, g_clock_h;
+static int g_clock_ready = 0;
+
+void taskbar_set_clock(const char *s) {
+    if (!g_clock_ready) return;
+    gfx_fill(g_clock_x, g_clock_y, g_clock_w, g_clock_h, COL_LIGHT_GRAY);
+    gfx_bevel(g_clock_x, g_clock_y, g_clock_w, g_clock_h, true);
+    gfx_text(g_clock_x + 10, g_clock_y + 8, s, COL_BLACK, COL_LIGHT_GRAY, 1);
+}
+
 static void draw_taskbar(int W, int H, const char *user) {
     int tbh = 36;
     int ty = H - tbh;
@@ -177,15 +189,14 @@ static void draw_taskbar(int W, int H, const char *user) {
     gfx_text(sx + 28, sy + 8, "Start", COL_BLACK, COL_LIGHT_GRAY, 2);
 
     // clock at right
-    int cw = 90, ch = 28;
-    int cx = W - cw - 4, cy = ty + 4;
-    gfx_fill(cx, cy, cw, ch, COL_LIGHT_GRAY);
-    gfx_bevel(cx, cy, cw, ch, true);
-    gfx_text(cx + 10, cy + 8, "12:00 PM", COL_BLACK, COL_LIGHT_GRAY, 1);
+    g_clock_w = 90; g_clock_h = 28;
+    g_clock_x = W - g_clock_w - 4; g_clock_y = ty + 4;
+    g_clock_ready = 1;
+    taskbar_set_clock("--:--:--");
 
     // username pill before clock
     int uw = 160, uh = 28;
-    int ux = cx - uw - 8, uy = ty + 4;
+    int ux = g_clock_x - uw - 8, uy = ty + 4;
     gfx_fill(ux, uy, uw, uh, COL_LIGHT_GRAY);
     gfx_bevel(ux, uy, uw, uh, true);
     gfx_text(ux + 8, uy + 8, "User: ", COL_BLACK, COL_LIGHT_GRAY, 1);
@@ -203,43 +214,6 @@ static void draw_icon(int x, int y, color_t face, const char *label) {
     gfx_text_t(x - 4, y + 56, label, COL_WHITE, 1);
 }
 
-static void draw_welcome_window(int W, int H, const char *user) {
-    int ww = 460, wh = 200;
-    int wx = (W - ww) / 2;
-    int wy = (H - wh) / 2 - 40;
-
-    gfx_fill(wx, wy, ww, wh, COL_LIGHT_GRAY);
-    gfx_bevel(wx, wy, ww, wh, false);
-
-    // title bar
-    gfx_fill(wx + 3, wy + 3, ww - 6, 24, COL_BLUE);
-    gfx_text(wx + 10, wy + 11, "Welcome - SmolOS", COL_WHITE, COL_BLUE, 1);
-
-    // close button
-    gfx_fill(wx + ww - 24, wy + 6, 18, 18, COL_LIGHT_GRAY);
-    gfx_bevel(wx + ww - 24, wy + 6, 18, 18, false);
-    gfx_text(wx + ww - 21, wy + 11, "X", COL_BLACK, COL_LIGHT_GRAY, 1);
-
-    // body text
-    gfx_text(wx + 20, wy + 50,  "Welcome to SmolOS!", COL_BLACK, COL_LIGHT_GRAY, 2);
-    gfx_text(wx + 20, wy + 90,  "Hello, ", COL_BLACK, COL_LIGHT_GRAY, 1);
-    gfx_text(wx + 20 + 7*8, wy + 90, user, COL_BLUE, COL_LIGHT_GRAY, 1);
-    gfx_text(wx + 20, wy + 110,
-             "You are running a custom 64-bit kernel", COL_BLACK, COL_LIGHT_GRAY, 1);
-    gfx_text(wx + 20, wy + 124,
-             "with a VESA framebuffer.", COL_BLACK, COL_LIGHT_GRAY, 1);
-    gfx_text(wx + 20, wy + 152,
-             "Built with love by Oliver.", COL_DARK_GRAY, COL_LIGHT_GRAY, 1);
-
-    // OK button
-    int bw = 80, bh = 28;
-    int bx = wx + ww - bw - 16;
-    int by = wy + wh - bh - 12;
-    gfx_fill(bx, by, bw, bh, COL_LIGHT_GRAY);
-    gfx_bevel(bx, by, bw, bh, false);
-    gfx_text(bx + 30, by + 8, "OK", COL_BLACK, COL_LIGHT_GRAY, 2);
-}
-
 static void draw_desktop(const char *user) {
     int W = (int)gfx_w(), H = (int)gfx_h();
     gfx_clear(COL_TEAL);
@@ -249,7 +223,21 @@ static void draw_desktop(const char *user) {
     draw_icon(24,  216, COL_RED,        "RecycleBin");
     draw_icon(24,  312, COL_GREEN,      "Network");
 
-    draw_welcome_window(W, H, user);
+    // Compact welcome banner above the shell console.
+    int bw = 980, bh = 64;
+    int bx = 16, by = 340;
+    gfx_fill(bx, by, bw, bh, COL_LIGHT_GRAY);
+    gfx_bevel(bx, by, bw, bh, false);
+    gfx_fill(bx + 3, by + 3, bw - 6, 22, COL_BLUE);
+    gfx_text(bx + 10, by + 10, "Welcome - SmolOS", COL_WHITE, COL_BLUE, 1);
+    char hello[80];
+    ksnprintf(hello, sizeof(hello),
+              "Hello, %s — you're running a 64-bit preemptive kernel.",
+              user);
+    gfx_text(bx + 14, by + 36, hello, COL_BLACK, COL_LIGHT_GRAY, 1);
+    gfx_text(bx + 14, by + 50, "Type 'help' in the terminal below.",
+             COL_DARK_GRAY, COL_LIGHT_GRAY, 1);
+
     draw_taskbar(W, H, user);
 }
 
@@ -282,16 +270,49 @@ void kmain(boot_info_t *bi) {
     do_login(g_user, sizeof(g_user));
     kprintf("[boot] login ok, user='%s'\n", g_user);
 
-    // Switch to IRQ-driven keyboard now that IDT is up.
+    // Switch to IRQ-driven keyboard now that IDT is up, plus PIT @ 100 Hz.
     kbd_irq_install();
+    pit_init(100);
+    pic_unmask(0);                  // PIT
     sti();
 
     draw_desktop(g_user);
 
-    // idle — eat keystrokes so nothing weird happens
+    // Stand up the scheduler and spawn the shell task. sched_start never
+    // returns — control flows from here on through task_t contexts.
+    sched_init();
+    extern void clock_task(void *);
+    extern void idle_task(void *);
+    task_spawn_kernel("idle",  idle_task,  0);
+    task_spawn_kernel("clock", clock_task, (void *)g_user);
+    task_spawn_kernel("shell", shell_main, (void *)g_user);
+    sched_start();
+}
+
+// ----------------------------------------------------------------------
+// Built-in kernel tasks (the shell lives in shell.c).
+// ----------------------------------------------------------------------
+void idle_task(void *arg) {
+    (void)arg;
     for (;;) {
-        char c = kbd_poll();
-        (void)c;
+        sched_yield();
         hlt();
+    }
+}
+
+// Updates the clock pill on the taskbar. Runs forever in its own task.
+extern void taskbar_set_clock(const char *s);
+void clock_task(void *arg) {
+    (void)arg;
+    for (;;) {
+        // ticks since boot @ 100 Hz -> seconds total
+        uint64_t t = pit_ticks() / 100;
+        uint32_t s = (uint32_t)(t % 60);
+        uint32_t m = (uint32_t)((t / 60) % 60);
+        uint32_t h = (uint32_t)((t / 3600) % 24);
+        char buf[16];
+        ksnprintf(buf, sizeof(buf), "%02u:%02u:%02u", h, m, s);
+        taskbar_set_clock(buf);
+        task_sleep_ms(1000);
     }
 }
