@@ -1,21 +1,6 @@
-// SmolOS kernel — splash, login, Win98 desktop.
+// SmolOS kernel — splash, login, Win98 desktop, then drop into shell.
 
 #include "kernel.h"
-
-extern void gfx_init(boot_info_t *);
-extern uint32_t gfx_w(void);
-extern uint32_t gfx_h(void);
-extern void gfx_clear(color_t);
-extern void gfx_fill(int, int, int, int, color_t);
-extern void gfx_rect(int, int, int, int, color_t);
-extern void gfx_bevel(int, int, int, int, bool);
-extern void gfx_hline(int, int, int, color_t);
-extern void gfx_vline(int, int, int, color_t);
-extern void gfx_text(int, int, const char *, color_t, color_t, int);
-extern void gfx_text_t(int, int, const char *, color_t, int);
-
-extern char kbd_getc(void);
-extern char kbd_poll(void);
 
 static void delay(uint64_t loops) {
     for (volatile uint64_t i = 0; i < loops; i++) __asm__ __volatile__("pause");
@@ -270,15 +255,24 @@ static void draw_desktop(const char *user) {
 // ----------------------------------------------------------------------
 // Entry
 // ----------------------------------------------------------------------
+static char g_user[64] = {0};
+
+const char *current_user(void) { return g_user; }
+
 void kmain(boot_info_t *bi) {
+    serial_init();
+    kprintf("\n=== SmolOS booting ===\n");
+    kprintf("[boot] fb=%p %ux%u %ubpp\n",
+            (void *)bi->fb_addr, bi->width, bi->height, bi->bpp);
+
     gfx_init(bi);
+    pmm_init();
+    kheap_init();
 
     draw_splash();
-
-    char user[64] = {0};
-    do_login(user, sizeof(user));
-
-    draw_desktop(user);
+    do_login(g_user, sizeof(g_user));
+    kprintf("[boot] login ok, user='%s'\n", g_user);
+    draw_desktop(g_user);
 
     // idle — eat keystrokes so nothing weird happens
     for (;;) {

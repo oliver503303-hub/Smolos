@@ -29,10 +29,14 @@ CFLAGS  := -ffreestanding -fno-stack-protector -fno-pic -mno-red-zone \
            -Wall -Wextra -O2 -nostdlib -fno-builtin -std=gnu11
 LDFLAGS := -nostdlib -static -T $(SRC)/kernel/linker.ld
 
-KERNEL_OBJS := $(BUILD)/entry.o \
-               $(BUILD)/kernel.o \
-               $(BUILD)/gfx.o \
-               $(BUILD)/kbd.o
+C_SRCS   := $(wildcard $(SRC)/kernel/*.c)
+ASM_SRCS := $(wildcard $(SRC)/kernel/*.asm)
+
+C_OBJS   := $(patsubst $(SRC)/kernel/%.c,$(BUILD)/%.o,$(C_SRCS))
+ASM_OBJS := $(patsubst $(SRC)/kernel/%.asm,$(BUILD)/%.o,$(ASM_SRCS))
+
+# entry.o must be FIRST so its .entry section ends up at the start of the binary.
+KERNEL_OBJS := $(BUILD)/entry.o $(filter-out $(BUILD)/entry.o,$(ASM_OBJS) $(C_OBJS))
 
 .PHONY: all run run-img clean dirs
 
@@ -49,7 +53,7 @@ $(BUILD)/stage2.bin: $(SRC)/boot/stage2.asm | dirs
 	$(NASM) -f bin $< -o $@
 
 # --- kernel ---
-$(BUILD)/entry.o: $(SRC)/kernel/entry.asm | dirs
+$(BUILD)/%.o: $(SRC)/kernel/%.asm | dirs
 	$(NASM) -f elf64 $< -o $@
 
 $(BUILD)/%.o: $(SRC)/kernel/%.c | dirs
@@ -65,9 +69,9 @@ $(BUILD)/kernel.bin: $(BUILD)/kernel.elf
 # Layout (sectors of 512 bytes):
 #   sector  0      : boot.bin (MBR, 512 B)
 #   sectors 1..64  : stage2.bin (32 KiB, padded by NASM)
-#   sectors 65..   : kernel.bin (up to 128 KiB)
+#   sectors 65..   : kernel.bin (up to 512 KiB)
 $(BUILD)/smolos.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin $(BUILD)/kernel.bin
-	dd if=/dev/zero of=$@ bs=512 count=2880 status=none
+	dd if=/dev/zero of=$@ bs=512 count=4096 status=none
 	dd if=$(BUILD)/boot.bin   of=$@ bs=512 conv=notrunc status=none
 	dd if=$(BUILD)/stage2.bin of=$@ bs=512 seek=1  conv=notrunc status=none
 	dd if=$(BUILD)/kernel.bin of=$@ bs=512 seek=65 conv=notrunc status=none
@@ -86,10 +90,10 @@ $(BUILD)/smolos.iso: $(BUILD)/smolos.img
 	    $(BUILD)/iso
 
 run: $(BUILD)/smolos.iso
-	$(QEMU) -cdrom $< -m 256 -boot d
+	$(QEMU) -cdrom $< -m 256 -boot d -serial stdio
 
 run-img: $(BUILD)/smolos.img
-	$(QEMU) -drive format=raw,file=$<,if=ide -m 256
+	$(QEMU) -drive format=raw,file=$<,if=ide -m 256 -serial stdio
 
 clean:
 	rm -rf $(BUILD)
