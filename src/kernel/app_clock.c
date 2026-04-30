@@ -1,8 +1,5 @@
-// SmolOS — Clock & Calendar.
-//
-// We don't have an RTC driver, so "wall time" is just seconds since
-// boot offset by a fake epoch. Displays an analog clock face plus a
-// calendar grid.
+// SmolOS - Clock & Calendar. Reads real wall time from the CMOS RTC
+// and renders an analog face with a Win98-style calendar to its right.
 
 #include "kernel.h"
 #include "wm.h"
@@ -89,11 +86,12 @@ static void draw_analog(int cx, int cy, int r) {
             gfx_put_px(xx, yy, COL_BLACK);
         }
     }
-    // hands
-    uint64_t s = pit_ticks() / 100;
-    int sec  = (int)(s % 60);
-    int mn   = (int)((s / 60) % 60);
-    int hr   = (int)((s / 3600) % 12);
+    // hands - real wall time from RTC
+    rtc_time_t rt;
+    rtc_read(&rt);
+    int sec = rt.second;
+    int mn  = rt.minute;
+    int hr  = rt.hour % 12;
     int sang = (sec * 64) / 60;
     int mang = (mn * 64) / 60;
     int hang = ((hr * 64) / 12) + (mn * 64) / (60 * 12);
@@ -155,11 +153,10 @@ static int ck_event(window_t *w, wm_msg_t *m) {
             draw_analog(cx + cw / 4, cy + ch / 2, r);
             // digital below the analog face
             char buf[16];
-            uint64_t sec = pit_ticks() / 100;
-            ksnprintf(buf, sizeof(buf), "%02u:%02u:%02u",
-                      (uint32_t)((sec / 3600) % 24),
-                      (uint32_t)((sec / 60) % 60),
-                      (uint32_t)(sec % 60));
+            rtc_time_t rt2;
+            rtc_read(&rt2);
+            ksnprintf(buf, sizeof(buf), "%02d:%02d:%02d",
+                      rt2.hour, rt2.minute, rt2.second);
             int tw = gfx_text_width(buf, 2);
             gfx_text(cx + cw / 4 - tw / 2, cy + ch - 30,
                      buf, COL_BLACK, COL_LIGHT_GRAY, 2);
@@ -190,8 +187,9 @@ static int ck_event(window_t *w, wm_msg_t *m) {
 void clock_launch(void) {
     ck_state_t *s = (ck_state_t *)kzalloc(sizeof(*s));
     if (!s) return;
-    s->month = 3;          // April-ish (boot epoch)
-    s->year  = 2026;
+    rtc_time_t t; rtc_read(&t);
+    s->month = t.month - 1;
+    s->year  = t.year;
     int W = (int)gfx_w(), H = (int)gfx_h();
     wm_create("Clock", (W - 480) / 2, (H - 280) / 2,
               480, 280, COL_LIGHT_GRAY, ck_event, s);

@@ -706,16 +706,14 @@ void wm_main_task(void *arg) {
         // -------- 10 Hz timer ticks --------
         deliver_timer();
 
-        // -------- clock --------
+        // -------- clock (real wall time from CMOS RTC) --------
         uint64_t now = pit_ticks();
         if (now - last_clock >= 100) {
             last_clock = now;
-            uint64_t s = now / 100;
+            rtc_time_t t;
+            rtc_read(&t);
             ksnprintf(clock_buf, sizeof(clock_buf),
-                      "%02u:%02u:%02u",
-                      (uint32_t)((s / 3600) % 24),
-                      (uint32_t)((s / 60) % 60),
-                      (uint32_t)(s % 60));
+                      "%02d:%02d", t.hour, t.minute);
             taskbar_set_clock(clock_buf);
         }
 

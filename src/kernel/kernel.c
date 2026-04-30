@@ -191,6 +191,13 @@ void kmain(boot_info_t *bi) {
     pic_unmask(0);                  // PIT
     sti();
 
+    cpu_init();
+    rtc_init();
+    rand_init();
+    pcspk_init();
+    pci_init();
+    ata_init();
+
     syscall_init();
     fs_init();
     mouse_init();

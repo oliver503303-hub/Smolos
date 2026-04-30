@@ -110,9 +110,16 @@ static void cmd_help(void) {
     shell_print("  write <n> <s>  write string to file");
     shell_print("  rm <name>      delete file");
     shell_print("  touch <name>   create empty file");
-    shell_print("  date           ticks/seconds counter");
+    shell_print("  date           wall clock from CMOS RTC");
+    shell_print("  beep [hz] [ms] PC speaker tone");
+    shell_print("  rand           random 64-bit number");
+    shell_print("  cpu            CPU vendor + brand + features");
+    shell_print("  disk           ATA / SmolFS info");
+    shell_print("  pci            PCI device table");
+    shell_print("  sync           flush + report SmolFS state");
+    shell_print("  shutdown       power off the machine");
+    shell_print("  reboot         restart the machine");
     shell_print("  usertest       launch a ring-3 user task");
-    shell_print("  reboot         force a triple fault");
     shell_print("  panic          deliberately crash");
 }
 
@@ -189,20 +196,104 @@ static void cmd_touch(const char *name) {
 }
 
 static void cmd_date(void) {
-    uint64_t t = pit_ticks();
-    uint64_t s = t / 100;
-    char b[64];
-    ksnprintf(b, sizeof(b), "ticks=%lu  seconds=%lu",
-              (unsigned long)t, (unsigned long)s);
+    rtc_time_t t; rtc_read(&t);
+    char b[80];
+    ksnprintf(b, sizeof(b), "%04d-%02d-%02d %02d:%02d:%02d  (uptime %lus)",
+              t.year, t.month, t.day, t.hour, t.minute, t.second,
+              (unsigned long)(pit_ticks() / 100));
     shell_print(b);
 }
 
+static void cmd_beep(int argc, char *argv[]) {
+    uint32_t hz = 880, ms = 250;
+    if (argc > 1) {
+        hz = 0; const char *p = argv[1];
+        while (*p >= '0' && *p <= '9') { hz = hz * 10 + (uint32_t)(*p - '0'); p++; }
+        if (hz < 20) hz = 880;
+    }
+    if (argc > 2) {
+        ms = 0; const char *p = argv[2];
+        while (*p >= '0' && *p <= '9') { ms = ms * 10 + (uint32_t)(*p - '0'); p++; }
+        if (ms == 0) ms = 250;
+    }
+    char b[40];
+    ksnprintf(b, sizeof(b), "beep %u Hz / %u ms", hz, ms);
+    shell_print(b);
+    pcspk_beep(hz, ms);
+}
+
+static void cmd_rand(void) {
+    char b[40];
+    ksnprintf(b, sizeof(b), "%016lx", (unsigned long)rand64());
+    shell_print(b);
+}
+
+static void cmd_cpu(void) {
+    char b[120];
+    ksnprintf(b, sizeof(b), "vendor: %s", cpu_vendor()); shell_print(b);
+    ksnprintf(b, sizeof(b), "brand:  %s", cpu_brand());  shell_print(b);
+    ksnprintf(b, sizeof(b),
+              "feat:   sse=%d sse2=%d avx=%d rdrand=%d hyperv=%d",
+              cpu_has_sse(), cpu_has_sse2(), cpu_has_avx(),
+              cpu_has_rdrand(), cpu_has_hypervisor());
+    shell_print(b);
+}
+
+static void cmd_disk(void) {
+    char b[120];
+    if (ata_present()) {
+        ksnprintf(b, sizeof(b), "ata: %s, %u sectors (%u MiB)",
+                  ata_model(), ata_total_sectors(), ata_total_sectors() / 2048);
+        shell_print(b);
+    } else {
+        shell_print("ata: <none>");
+    }
+    if (sfs_mounted()) {
+        ksnprintf(b, sizeof(b),
+                  "smolfs: %u/%u inodes  %u/%u blocks  mount #%u",
+                  sfs_used_inodes(), sfs_inode_count(),
+                  sfs_used_blocks(), sfs_total_blocks(), sfs_mount_count());
+        shell_print(b);
+    } else {
+        shell_print("smolfs: not mounted (running ramfs fallback)");
+    }
+}
+
+static void cmd_pci(void) {
+    char b[120];
+    ksnprintf(b, sizeof(b), "%d device(s):", pci_count());
+    shell_print(b);
+    for (int i = 0; i < pci_count(); i++) {
+        const pci_dev_t *d = pci_at(i);
+        ksnprintf(b, sizeof(b),
+                  "  %02x:%02x.%x  %04x:%04x  %-18s  %s",
+                  d->bus, d->slot, d->fn,
+                  d->vendor, d->device,
+                  pci_vendor_name(d->vendor),
+                  d->name);
+        shell_print(b);
+    }
+}
+
+static void cmd_sync(void) {
+    if (sfs_mounted()) {
+        char b[80];
+        ksnprintf(b, sizeof(b), "smolfs synced: %u/%u blocks",
+                  sfs_used_blocks(), sfs_total_blocks());
+        shell_print(b);
+    } else {
+        shell_print("no disk fs mounted");
+    }
+}
+
+static void cmd_shutdown(void) {
+    shell_print("powering off...");
+    power_off();
+}
+
 static void cmd_reboot(void) {
-    shell_print("rebooting via triple fault...");
-    // load null IDT and int — boom.
-    struct { uint16_t l; uint64_t b; } __attribute__((packed)) idt = {0, 0};
-    __asm__ __volatile__("lidt %0; int $0x03" : : "m"(idt));
-    for (;;) { }
+    shell_print("rebooting...");
+    power_reboot();
 }
 
 // ----------------------------------------------------------------------
@@ -231,7 +322,7 @@ static void run_command(char *line) {
         ksnprintf(b, sizeof(b), "up %lu seconds", (unsigned long)s);
         shell_print(b);
     }
-    else if (!strcmp(argv[0], "ver"))     shell_print("SmolOS dev — 64-bit preemptive kernel, ramfs, ring-3 userspace");
+    else if (!strcmp(argv[0], "ver"))     shell_print("SmolOS Persistent Edition - 64-bit, SmolFS on ATA, PCI, RTC, PC speaker, ring-3");
     else if (!strcmp(argv[0], "echo")) {
         char buf[MAX_COLS + 1];
         int n = 0;
@@ -250,6 +341,13 @@ static void run_command(char *line) {
     else if (!strcmp(argv[0], "rm"))      cmd_rm(argc > 1 ? argv[1] : 0);
     else if (!strcmp(argv[0], "touch"))   cmd_touch(argc > 1 ? argv[1] : 0);
     else if (!strcmp(argv[0], "date"))    cmd_date();
+    else if (!strcmp(argv[0], "beep"))    cmd_beep(argc, argv);
+    else if (!strcmp(argv[0], "rand"))    cmd_rand();
+    else if (!strcmp(argv[0], "cpu"))     cmd_cpu();
+    else if (!strcmp(argv[0], "disk"))    cmd_disk();
+    else if (!strcmp(argv[0], "pci"))     cmd_pci();
+    else if (!strcmp(argv[0], "sync"))    cmd_sync();
+    else if (!strcmp(argv[0], "shutdown")) cmd_shutdown();
     else if (!strcmp(argv[0], "usertest")) usertest_run();
     else if (!strcmp(argv[0], "reboot"))  cmd_reboot();
     else if (!strcmp(argv[0], "panic"))   panic("requested by user");
