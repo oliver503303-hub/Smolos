@@ -603,6 +603,9 @@ void wm_main_task(void *arg) {
     extern void apps_register_all(void);
     apps_register_all();
 
+    extern void tour_launch(void);
+    tour_launch();
+
     // pre-paint
     g_global_dirty = 1;
     wm_redraw();

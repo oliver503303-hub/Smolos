@@ -34,6 +34,9 @@ static const sm_entry_t programs_menu[] = {
     {"Volume",      "app", "Volume"},
     {"Image Viewer","app", "ImageViewer"},
     {"System Monitor","app","SystemMonitor"},
+    {"MS-DOS Prompt", "app", "DOSPrompt"},
+    {"System Info",   "app", "SystemInfo"},
+    {"Tour",          "app", "Tour"},
     {0, 0, 0},
 };
 
@@ -46,6 +49,9 @@ static const sm_entry_t games_menu[] = {
     {"Pong",        "app", "Pong"},
     {"TicTacToe",   "app", "TicTacToe"},
     {"Breakout",    "app", "Breakout"},
+    {"Life",        "app", "Life"},
+    {"MemoryMatch", "app", "MemoryMatch"},
+    {"Maze",        "app", "Maze"},
     {0, 0, 0},
 };
 
