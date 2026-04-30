@@ -31,6 +31,9 @@ static const sm_entry_t programs_menu[] = {
     {"Charmap",     "app", "Charmap"},
     {"WordPad",     "app", "WordPad"},
     {"Task Manager","app", "TaskManager"},
+    {"Volume",      "app", "Volume"},
+    {"Image Viewer","app", "ImageViewer"},
+    {"System Monitor","app","SystemMonitor"},
     {0, 0, 0},
 };
 
@@ -41,6 +44,8 @@ static const sm_entry_t games_menu[] = {
     {"Snake",       "app", "Snake"},
     {"Reversi",     "app", "Reversi"},
     {"Pong",        "app", "Pong"},
+    {"TicTacToe",   "app", "TicTacToe"},
+    {"Breakout",    "app", "Breakout"},
     {0, 0, 0},
 };
 

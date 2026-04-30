@@ -29,6 +29,11 @@ extern void charmap_launch(void);
 extern void pong_launch(void);
 extern void taskman_launch(void);
 extern void wordpad_launch(void);
+extern void tictactoe_launch(void);
+extern void breakout_launch(void);
+extern void volume_launch(void);
+extern void imageviewer_launch(void);
+extern void sysmon_launch(void);
 
 void apps_register_all(void) {
     desktop_init();
@@ -57,6 +62,11 @@ void apps_register_all(void) {
         {"Pong",          COL_BLUE,    pong_launch},
         {"TaskManager",   COL_LIGHT_GRAY, taskman_launch},
         {"WordPad",       COL_WHITE,   wordpad_launch},
+        {"TicTacToe",     COL_LIGHT_GRAY, tictactoe_launch},
+        {"Breakout",      COL_RED,     breakout_launch},
+        {"Volume",        COL_LIGHT_GRAY, volume_launch},
+        {"ImageViewer",   COL_BLUE,    imageviewer_launch},
+        {"SystemMonitor", COL_GREEN,   sysmon_launch},
     };
     for (size_t i = 0; i < sizeof(apps)/sizeof(apps[0]); i++)
         wm_register_app(&apps[i]);
