@@ -1,6 +1,7 @@
 // SmolOS kernel — splash, login, Win98 desktop, then drop into shell.
 
 #include "kernel.h"
+#include "io.h"
 
 static void delay(uint64_t loops) {
     for (volatile uint64_t i = 0; i < loops; i++) __asm__ __volatile__("pause");
@@ -269,15 +270,28 @@ void kmain(boot_info_t *bi) {
     pmm_init();
     kheap_init();
 
+    // Bring up the interrupt machinery (still masked) and install a real
+    // GDT with a TSS. We do this before login so that bad keystrokes
+    // can't take us down with a triple fault.
+    gdt_init();
+    idt_init();
+    pic_remap();
+
+    // Login is still polled — IRQs are off here.
     draw_splash();
     do_login(g_user, sizeof(g_user));
     kprintf("[boot] login ok, user='%s'\n", g_user);
+
+    // Switch to IRQ-driven keyboard now that IDT is up.
+    kbd_irq_install();
+    sti();
+
     draw_desktop(g_user);
 
     // idle — eat keystrokes so nothing weird happens
     for (;;) {
         char c = kbd_poll();
         (void)c;
-        __asm__ __volatile__("hlt");
+        hlt();
     }
 }
