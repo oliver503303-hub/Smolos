@@ -44,6 +44,8 @@ static task_t  g_tasks[TASK_MAX];
 static int     g_current = -1;
 static int     g_next_id = 1;
 static volatile int g_started = 0;
+static uint64_t g_kernel_pml4 = 0;
+static uint64_t g_current_cr3 = 0;
 
 extern void task_switch(uint64_t *save_rsp_to, uint64_t load_rsp_from, uint64_t pml4_pa);
 
@@ -61,7 +63,9 @@ void sched_init(void) {
     for (int i = 0; i < TASK_MAX; i++) g_tasks[i].state = TASK_FREE;
     g_current = -1;
     g_started = 0;
-    kprintf("[sched] initialised\n");
+    g_kernel_pml4 = vmm_kernel_pml4();
+    g_current_cr3 = g_kernel_pml4;
+    kprintf("[sched] initialised; kernel pml4=%p\n", (void *)g_kernel_pml4);
 }
 
 task_t *task_spawn_kernel(const char *name, void (*entry)(void *), void *arg) {
@@ -91,9 +95,47 @@ task_t *task_spawn_kernel(const char *name, void (*entry)(void *), void *arg) {
 
     t->rsp     = (uint64_t)sp;
     t->state   = TASK_READY;
-    t->pml4_pa = 0;
+    t->pml4_pa = g_kernel_pml4 ? g_kernel_pml4 : vmm_kernel_pml4();
 
     kprintf("[sched] spawn '%s' id=%d\n", t->name, t->id);
+    return t;
+}
+
+extern void user_iretq_trampoline(void);
+
+task_t *task_spawn_user(const char *name, uint64_t entry,
+                        uint64_t pml4_pa, uint64_t user_rsp) {
+    int slot = find_free();
+    if (slot < 0) return 0;
+    task_t *t = &g_tasks[slot];
+
+    t->id = g_next_id++;
+    int n = 0;
+    while (name[n] && n < TASK_NAME_LEN - 1) { t->name[n] = name[n]; n++; }
+    t->name[n] = 0;
+
+    t->stack_base = (uint8_t *)kmalloc(TASK_STACK_SZ);
+    if (!t->stack_base) { t->state = TASK_FREE; return 0; }
+
+    uint64_t *sp = (uint64_t *)(t->stack_base + TASK_STACK_SZ);
+    // iretq frame (consumed by user_iretq_trampoline):
+    *--sp = 0x23;                           // SS  = USER_DS | 3
+    *--sp = user_rsp;                       // RSP
+    *--sp = 0x202;                          // RFLAGS (IF=1)
+    *--sp = 0x1B;                           // CS  = USER_CS | 3
+    *--sp = entry;                          // RIP
+    // task_switch ret target:
+    *--sp = (uint64_t)user_iretq_trampoline;
+    *--sp = 0; *--sp = 0;                   // rbp, rbx
+    *--sp = 0; *--sp = 0;                   // r12, r13
+    *--sp = 0; *--sp = 0;                   // r14, r15
+
+    t->rsp     = (uint64_t)sp;
+    t->state   = TASK_READY;
+    t->pml4_pa = pml4_pa;
+
+    kprintf("[sched] spawn user '%s' id=%d entry=%p pml4=%p\n",
+            t->name, t->id, (void *)entry, (void *)pml4_pa);
     return t;
 }
 
@@ -152,7 +194,10 @@ static void switch_to(int next) {
 
     uint64_t *save_to = (prev >= 0) ? &g_tasks[prev].rsp : 0;
     uint64_t  load    = g_tasks[next].rsp;
-    uint64_t  cr3     = g_tasks[next].pml4_pa;
+    uint64_t  target  = g_tasks[next].pml4_pa;
+    // only write CR3 if it actually changed (TLB hit avoidance)
+    uint64_t  cr3     = (target != g_current_cr3) ? target : 0;
+    g_current_cr3 = target;
 
     if (prev >= 0 && g_tasks[prev].state == TASK_RUNNING)
         g_tasks[prev].state = TASK_READY;

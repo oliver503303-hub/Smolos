@@ -110,6 +110,8 @@ uint64_t pit_ticks(void);
 typedef struct task task_t;
 void   sched_init(void);
 task_t *task_spawn_kernel(const char *name, void (*entry)(void *), void *arg);
+task_t *task_spawn_user(const char *name, uint64_t entry,
+                        uint64_t pml4_pa, uint64_t user_rsp);
 void   sched_yield(void);
 void   sched_tick(void);
 void   sched_start(void) __attribute__((noreturn));
