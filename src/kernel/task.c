@@ -1,0 +1,259 @@
+// SmolOS — round-robin preemptive scheduler with kernel-mode tasks.
+//
+// Each task gets a private stack and a saved register set. The scheduler
+// picks the next runnable task on every PIT tick (or on explicit yield)
+// and calls task_switch_to() in asm to swap stacks + jump.
+
+#include "kernel.h"
+#include "io.h"
+
+#define TASK_MAX        16
+#define TASK_STACK_SZ   (16 * 1024)
+#define TASK_NAME_LEN   24
+
+typedef enum {
+    TASK_FREE = 0,
+    TASK_READY,
+    TASK_RUNNING,
+    TASK_SLEEPING,
+    TASK_ZOMBIE,
+} task_state_t;
+
+// Saved callee-save registers + RIP. Layout MUST match task_switch.asm.
+typedef struct __attribute__((packed)) {
+    uint64_t r15;
+    uint64_t r14;
+    uint64_t r13;
+    uint64_t r12;
+    uint64_t rbx;
+    uint64_t rbp;
+    uint64_t rip;
+} task_regs_t;
+
+struct task {
+    int          id;
+    char         name[TASK_NAME_LEN];
+    task_state_t state;
+    uint64_t     rsp;               // current kernel stack pointer
+    uint8_t     *stack_base;        // bottom of allocated stack
+    uint64_t     wake_tick;         // for sleep
+    uint64_t     pml4_pa;           // address space, 0 = kernel
+};
+
+static task_t  g_tasks[TASK_MAX];
+static int     g_current = -1;
+static int     g_next_id = 1;
+static volatile int g_started = 0;
+static uint64_t g_kernel_pml4 = 0;
+static uint64_t g_current_cr3 = 0;
+
+extern void task_switch(uint64_t *save_rsp_to, uint64_t load_rsp_from, uint64_t pml4_pa);
+
+// Trampoline (task_switch.asm) calls this when a task's entry returns.
+extern void task_trampoline(void);
+void task_exit_c(void) { task_exit(); }
+
+static int find_free(void) {
+    for (int i = 0; i < TASK_MAX; i++)
+        if (g_tasks[i].state == TASK_FREE) return i;
+    return -1;
+}
+
+void sched_init(void) {
+    for (int i = 0; i < TASK_MAX; i++) g_tasks[i].state = TASK_FREE;
+    g_current = -1;
+    g_started = 0;
+    g_kernel_pml4 = vmm_kernel_pml4();
+    g_current_cr3 = g_kernel_pml4;
+    kprintf("[sched] initialised; kernel pml4=%p\n", (void *)g_kernel_pml4);
+}
+
+task_t *task_spawn_kernel(const char *name, void (*entry)(void *), void *arg) {
+    int slot = find_free();
+    if (slot < 0) return 0;
+    task_t *t = &g_tasks[slot];
+
+    t->id = g_next_id++;
+    int n = 0;
+    while (name[n] && n < TASK_NAME_LEN - 1) { t->name[n] = name[n]; n++; }
+    t->name[n] = 0;
+
+    t->stack_base = (uint8_t *)kmalloc(TASK_STACK_SZ);
+    if (!t->stack_base) { t->state = TASK_FREE; return 0; }
+
+    // Build initial stack frame so the first task_switch into us pops a
+    // valid task_regs_t and returns into task_trampoline.
+    uint64_t *sp = (uint64_t *)(t->stack_base + TASK_STACK_SZ);
+    *--sp = 0;                              // sentinel return address
+    *--sp = (uint64_t)task_trampoline;      // rip
+    *--sp = 0;                              // rbp
+    *--sp = 0;                              // rbx
+    *--sp = (uint64_t)entry;                // r12 (used by trampoline)
+    *--sp = (uint64_t)arg;                  // r13
+    *--sp = 0;                              // r14
+    *--sp = 0;                              // r15
+
+    t->rsp     = (uint64_t)sp;
+    t->state   = TASK_READY;
+    t->pml4_pa = g_kernel_pml4 ? g_kernel_pml4 : vmm_kernel_pml4();
+
+    kprintf("[sched] spawn '%s' id=%d\n", t->name, t->id);
+    return t;
+}
+
+extern void user_iretq_trampoline(void);
+
+task_t *task_spawn_user(const char *name, uint64_t entry,
+                        uint64_t pml4_pa, uint64_t user_rsp) {
+    int slot = find_free();
+    if (slot < 0) return 0;
+    task_t *t = &g_tasks[slot];
+
+    t->id = g_next_id++;
+    int n = 0;
+    while (name[n] && n < TASK_NAME_LEN - 1) { t->name[n] = name[n]; n++; }
+    t->name[n] = 0;
+
+    t->stack_base = (uint8_t *)kmalloc(TASK_STACK_SZ);
+    if (!t->stack_base) { t->state = TASK_FREE; return 0; }
+
+    uint64_t *sp = (uint64_t *)(t->stack_base + TASK_STACK_SZ);
+    // iretq frame (consumed by user_iretq_trampoline):
+    *--sp = 0x23;                           // SS  = USER_DS | 3
+    *--sp = user_rsp;                       // RSP
+    *--sp = 0x202;                          // RFLAGS (IF=1)
+    *--sp = 0x1B;                           // CS  = USER_CS | 3
+    *--sp = entry;                          // RIP
+    // task_switch ret target:
+    *--sp = (uint64_t)user_iretq_trampoline;
+    *--sp = 0; *--sp = 0;                   // rbp, rbx
+    *--sp = 0; *--sp = 0;                   // r12, r13
+    *--sp = 0; *--sp = 0;                   // r14, r15
+
+    t->rsp     = (uint64_t)sp;
+    t->state   = TASK_READY;
+    t->pml4_pa = pml4_pa;
+
+    kprintf("[sched] spawn user '%s' id=%d entry=%p pml4=%p\n",
+            t->name, t->id, (void *)entry, (void *)pml4_pa);
+    return t;
+}
+
+task_t *task_current(void) {
+    if (g_current < 0) return 0;
+    return &g_tasks[g_current];
+}
+
+const char *task_name(task_t *t) { return t ? t->name : "?"; }
+int task_id(task_t *t) { return t ? t->id : 0; }
+
+int task_count(void) {
+    int n = 0;
+    for (int i = 0; i < TASK_MAX; i++)
+        if (g_tasks[i].state != TASK_FREE) n++;
+    return n;
+}
+
+void task_list_snapshot(int *ids, const char **names, int max) {
+    int n = 0;
+    for (int i = 0; i < TASK_MAX && n < max; i++) {
+        if (g_tasks[i].state == TASK_FREE) continue;
+        ids[n] = g_tasks[i].id;
+        names[n] = g_tasks[i].name;
+        n++;
+    }
+    for (; n < max; n++) { ids[n] = 0; names[n] = 0; }
+}
+
+// ----------------------------------------------------------------------
+// Picker. Returns next runnable index, or -1 if none.
+// ----------------------------------------------------------------------
+static int pick_next(void) {
+    int start = (g_current + 1) % TASK_MAX;
+    uint64_t now = pit_ticks();
+    for (int k = 0; k < TASK_MAX; k++) {
+        int i = (start + k) % TASK_MAX;
+        task_t *t = &g_tasks[i];
+        if (t->state == TASK_SLEEPING && now >= t->wake_tick) {
+            t->state = TASK_READY;
+        }
+        if (t->state == TASK_READY || (t->state == TASK_RUNNING && i != g_current)) {
+            return i;
+        }
+    }
+    // fall back to current task if it's still running
+    if (g_current >= 0 && g_tasks[g_current].state == TASK_RUNNING) return g_current;
+    return -1;
+}
+
+static void switch_to(int next) {
+    if (next == g_current) return;
+    int prev = g_current;
+    g_current = next;
+    g_tasks[next].state = TASK_RUNNING;
+
+    uint64_t *save_to = (prev >= 0) ? &g_tasks[prev].rsp : 0;
+    uint64_t  load    = g_tasks[next].rsp;
+    uint64_t  target  = g_tasks[next].pml4_pa;
+    // only write CR3 if it actually changed (TLB hit avoidance)
+    uint64_t  cr3     = (target != g_current_cr3) ? target : 0;
+    g_current_cr3 = target;
+
+    if (prev >= 0 && g_tasks[prev].state == TASK_RUNNING)
+        g_tasks[prev].state = TASK_READY;
+
+    // Update kernel stack for ring0 entry (used by syscall/irq from user).
+    tss_set_kernel_stack((uint64_t)g_tasks[next].stack_base + TASK_STACK_SZ);
+
+    // throwaway storage if there's no previous task
+    static uint64_t scratch_rsp;
+    if (!save_to) save_to = &scratch_rsp;
+
+    task_switch(save_to, load, cr3);
+}
+
+void sched_yield(void) {
+    if (!g_started) return;
+    int next = pick_next();
+    if (next < 0) return;
+    switch_to(next);
+}
+
+void sched_tick(void) {
+    if (!g_started) return;
+    sched_yield();
+}
+
+void task_sleep_ms(uint32_t ms) {
+    if (!g_started) {
+        // before sched is up, just busy-wait on PIT
+        uint64_t end = pit_ticks() + (ms * 100) / 1000;
+        while (pit_ticks() < end) { __asm__ __volatile__("pause"); }
+        return;
+    }
+    task_t *t = task_current();
+    if (!t) return;
+    t->wake_tick = pit_ticks() + (ms * 100) / 1000;
+    t->state = TASK_SLEEPING;
+    sched_yield();
+}
+
+void task_exit(void) {
+    cli();
+    task_t *t = task_current();
+    if (t) {
+        kprintf("[sched] task '%s' exited\n", t->name);
+        t->state = TASK_FREE;          // free slot (stack leaks for now)
+    }
+    sti();
+    for (;;) sched_yield();
+}
+
+void sched_start(void) {
+    g_started = 1;
+    int next = pick_next();
+    if (next < 0) panic("sched_start: no runnable tasks");
+    g_current = -1;
+    switch_to(next);
+    panic("sched_start: returned");
+}

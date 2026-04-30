@@ -1,4 +1,4 @@
-// SmolOS shared kernel types
+// SmolOS shared kernel types and prototypes.
 
 #ifndef SMOLOS_KERNEL_H
 #define SMOLOS_KERNEL_H
@@ -26,10 +26,10 @@ typedef uint32_t color_t;
 #define COL_LIGHT_GRAY 0xC0C0C0
 #define COL_GRAY       0x808080
 #define COL_DARK_GRAY  0x404040
-#define COL_TEAL       0x008080  // classic Win98 desktop teal
-#define COL_BLUE       0x0000A8  // Win98 title bar blue
-#define COL_LIGHT_BLUE 0x1084D0  // Win98 active title gradient end
-#define COL_ELECTRIC   0x1E90FF  // user-chosen accent
+#define COL_TEAL       0x008080
+#define COL_BLUE       0x0000A8
+#define COL_LIGHT_BLUE 0x1084D0
+#define COL_ELECTRIC   0x1E90FF
 #define COL_RED        0xC00000
 #define COL_YELLOW     0xFFFF00
 #define COL_GREEN      0x008000
@@ -38,5 +38,120 @@ typedef uint32_t color_t;
 #define KEY_BACKSPACE 0x08
 #define KEY_ENTER     0x0A
 #define KEY_ESC       0x1B
+#define KEY_TAB       0x09
+
+// ----- string.c -----
+void  *memset(void *dst, int v, size_t n);
+void  *memcpy(void *dst, const void *src, size_t n);
+void  *memmove(void *dst, const void *src, size_t n);
+int    memcmp(const void *a, const void *b, size_t n);
+size_t strlen(const char *s);
+int    strcmp(const char *a, const char *b);
+int    strncmp(const char *a, const char *b, size_t n);
+char  *strcpy(char *dst, const char *src);
+char  *strncpy(char *dst, const char *src, size_t n);
+char  *strchr(const char *s, int c);
+char  *strtok_r(char *s, const char *delim, char **save);
+
+// ----- serial.c / printf.c -----
+void serial_init(void);
+void serial_putc(char c);
+void serial_puts(const char *s);
+void kprintf(const char *fmt, ...);
+int  ksnprintf(char *out, size_t cap, const char *fmt, ...);
+
+// ----- panic.c -----
+void panic(const char *msg) __attribute__((noreturn));
+
+// ----- mem.c -----
+#define PAGE_SIZE 4096
+void     pmm_init(void);
+uint64_t pmm_alloc_frame(void);
+void     pmm_free_frame(uint64_t pa);
+uint64_t pmm_free_count_frames(void);
+uint64_t pmm_total_frames(void);
+void     kheap_init(void);
+void    *kmalloc(size_t n);
+void    *kzalloc(size_t n);
+void     kfree(void *p);
+
+// ----- gfx.c -----
+void     gfx_init(boot_info_t *);
+uint32_t gfx_w(void);
+uint32_t gfx_h(void);
+void     gfx_clear(color_t);
+void     gfx_fill(int, int, int, int, color_t);
+void     gfx_rect(int, int, int, int, color_t);
+void     gfx_bevel(int, int, int, int, bool);
+void     gfx_hline(int, int, int, color_t);
+void     gfx_vline(int, int, int, color_t);
+void     gfx_text(int, int, const char *, color_t, color_t, int);
+void     gfx_text_t(int, int, const char *, color_t, int);
+void     gfx_char(int, int, char, color_t, color_t, int);
+
+// ----- kbd.c -----
+char kbd_getc(void);
+char kbd_poll(void);
+void kbd_irq_install(void);
+void kbd_push(char c);
+
+// ----- gdt.c / idt.c / pic.c / pit.c -----
+void gdt_init(void);
+void tss_set_kernel_stack(uint64_t rsp0);
+void idt_init(void);
+void pic_remap(void);
+void pic_send_eoi(uint8_t irq);
+void pic_mask(uint8_t irq);
+void pic_unmask(uint8_t irq);
+void pit_init(uint32_t hz);
+uint64_t pit_ticks(void);
+
+// ----- task.c -----
+typedef struct task task_t;
+void   sched_init(void);
+task_t *task_spawn_kernel(const char *name, void (*entry)(void *), void *arg);
+task_t *task_spawn_user(const char *name, uint64_t entry,
+                        uint64_t pml4_pa, uint64_t user_rsp);
+void   sched_yield(void);
+void   sched_tick(void);
+void   sched_start(void) __attribute__((noreturn));
+task_t *task_current(void);
+const char *task_name(task_t *t);
+int    task_id(task_t *t);
+int    task_count(void);
+void   task_list_snapshot(int *ids, const char **names, int max);
+void   task_exit(void) __attribute__((noreturn));
+void   task_sleep_ms(uint32_t ms);
+
+// ----- vmm.c / usermode.c -----
+uint64_t vmm_new_address_space(void);
+void     vmm_destroy_address_space(uint64_t pml4_pa);
+void     vmm_map(uint64_t pml4_pa, uint64_t va, uint64_t pa, uint64_t flags);
+uint64_t vmm_kernel_pml4(void);
+void     usermode_jump(uint64_t entry, uint64_t user_stack) __attribute__((noreturn));
+
+// ----- syscall.c -----
+void syscall_init(void);
+
+// ----- fs.c -----
+#define FS_MAX_FILES 32
+#define FS_MAX_NAME  32
+#define FS_MAX_SIZE  4096
+typedef struct {
+    char     name[FS_MAX_NAME];
+    uint8_t  data[FS_MAX_SIZE];
+    uint32_t size;
+    uint8_t  used;
+} fs_file_t;
+void       fs_init(void);
+fs_file_t *fs_find(const char *name);
+fs_file_t *fs_create(const char *name);
+int        fs_write(const char *name, const void *data, uint32_t size);
+int        fs_read(const char *name, void *out, uint32_t cap);
+int        fs_unlink(const char *name);
+int        fs_list(fs_file_t **out, int max);
+
+// ----- shell.c -----
+void shell_main(void *arg);
 
 #endif

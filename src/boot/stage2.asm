@@ -11,7 +11,7 @@
 [ORG 0x8000]
 
 %define KERNEL_LBA      65         ; sectors after stage1(1) + stage2(64)
-%define KERNEL_SECTORS  256        ; 128 KiB of kernel
+%define KERNEL_SECTORS  1024       ; up to 512 KiB of kernel
 %define KERNEL_LOAD     0x10000    ; physical load address
 %define BOOTINFO_ADDR   0x9000     ; struct for kernel
 %define PML4_ADDR       0x70000
@@ -44,11 +44,26 @@ stage2_start:
     mov     si, msg_kload
     call    print16
 
+    ; Load in 8 chunks of 128 sectors (64 KiB) each = 512 KiB total.
+    ; This stays under the per-call limit some BIOSes enforce on INT 13h ext.
+    mov     word [kernel_dap+2], 128         ; sectors per call
+    mov     word [kernel_dap+4], 0           ; offset
+    mov     word [kernel_dap+6], 0x1000      ; segment -> 0x10000
+    mov     dword [kernel_dap+8],  KERNEL_LBA
+    mov     dword [kernel_dap+12], 0
+
+    mov     cx, 8                            ; chunks remaining
+.kload_loop:
     mov     si, kernel_dap
     mov     ah, 0x42
     mov     dl, [boot_drive]
     int     0x13
     jc      load_err
+
+    ; advance LBA by 128 and segment by 128*512/16 = 4096
+    add     dword [kernel_dap+8], 128
+    add     word  [kernel_dap+6], 0x1000
+    loop    .kload_loop
 
     mov     si, msg_ok
     call    print16
@@ -288,12 +303,12 @@ mode_list:
 
 align 4
 kernel_dap:
-    db 0x10
-    db 0
-    dw KERNEL_SECTORS
-    dw 0x0000              ; offset
-    dw 0x1000              ; segment -> 0x10000 linear
-    dq KERNEL_LBA
+    db 0x10                ; +0  size
+    db 0                   ; +1  reserved
+    dw KERNEL_SECTORS      ; +2  sectors (overwritten at runtime)
+    dw 0x0000              ; +4  offset
+    dw 0x1000              ; +6  segment -> 0x10000 linear
+    dq KERNEL_LBA          ; +8  LBA
 
 ; ----------------------------------------------------------------------
 ;   GDT for long mode
