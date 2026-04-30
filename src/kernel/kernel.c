@@ -152,94 +152,9 @@ static void do_login(char *user_out, int user_max) {
     user_out[n] = 0;
 }
 
-// ----------------------------------------------------------------------
-// Desktop: Win98-style teal background, taskbar, Start, icons
-// ----------------------------------------------------------------------
-// Geometry of the clock pill on the taskbar — cached so the clock_task
-// can repaint just that region without redrawing the whole desktop.
-static int g_clock_x, g_clock_y, g_clock_w, g_clock_h;
-static int g_clock_ready = 0;
-
-void taskbar_set_clock(const char *s) {
-    if (!g_clock_ready) return;
-    gfx_fill(g_clock_x, g_clock_y, g_clock_w, g_clock_h, COL_LIGHT_GRAY);
-    gfx_bevel(g_clock_x, g_clock_y, g_clock_w, g_clock_h, true);
-    gfx_text(g_clock_x + 10, g_clock_y + 8, s, COL_BLACK, COL_LIGHT_GRAY, 1);
-}
-
-static void draw_taskbar(int W, int H, const char *user) {
-    int tbh = 36;
-    int ty = H - tbh;
-
-    // taskbar background
-    gfx_fill(0, ty, W, tbh, COL_LIGHT_GRAY);
-    gfx_hline(0, ty, W, COL_WHITE);
-
-    // start button
-    int sw = 90, sh = 28;
-    int sx = 4, sy = ty + 4;
-    gfx_fill(sx, sy, sw, sh, COL_LIGHT_GRAY);
-    gfx_bevel(sx, sy, sw, sh, false);
-    // Start "flag" square (4 colors)
-    int fsz = 14, fx = sx + 6, fy = sy + 7;
-    gfx_fill(fx,         fy,         fsz/2, fsz/2, COL_RED);
-    gfx_fill(fx + fsz/2, fy,         fsz/2, fsz/2, COL_GREEN);
-    gfx_fill(fx,         fy + fsz/2, fsz/2, fsz/2, COL_ELECTRIC);
-    gfx_fill(fx + fsz/2, fy + fsz/2, fsz/2, fsz/2, COL_YELLOW);
-    gfx_text(sx + 28, sy + 8, "Start", COL_BLACK, COL_LIGHT_GRAY, 2);
-
-    // clock at right
-    g_clock_w = 90; g_clock_h = 28;
-    g_clock_x = W - g_clock_w - 4; g_clock_y = ty + 4;
-    g_clock_ready = 1;
-    taskbar_set_clock("--:--:--");
-
-    // username pill before clock
-    int uw = 160, uh = 28;
-    int ux = g_clock_x - uw - 8, uy = ty + 4;
-    gfx_fill(ux, uy, uw, uh, COL_LIGHT_GRAY);
-    gfx_bevel(ux, uy, uw, uh, true);
-    gfx_text(ux + 8, uy + 8, "User: ", COL_BLACK, COL_LIGHT_GRAY, 1);
-    gfx_text(ux + 56, uy + 8, user, COL_BLUE, COL_LIGHT_GRAY, 1);
-}
-
-static void draw_icon(int x, int y, color_t face, const char *label) {
-    // icon box
-    gfx_fill(x, y, 48, 48, face);
-    gfx_bevel(x, y, 48, 48, false);
-    // small inner dot to suggest detail
-    gfx_fill(x + 12, y + 12, 24, 24, COL_WHITE);
-    gfx_bevel(x + 12, y + 12, 24, 24, true);
-    // label
-    gfx_text_t(x - 4, y + 56, label, COL_WHITE, 1);
-}
-
-static void draw_desktop(const char *user) {
-    int W = (int)gfx_w(), H = (int)gfx_h();
-    gfx_clear(COL_TEAL);
-
-    draw_icon(24,  24,  COL_ELECTRIC,   "MyComputer");
-    draw_icon(24,  120, COL_YELLOW,     "Documents");
-    draw_icon(24,  216, COL_RED,        "RecycleBin");
-    draw_icon(24,  312, COL_GREEN,      "Network");
-
-    // Compact welcome banner above the shell console.
-    int bw = 980, bh = 64;
-    int bx = 16, by = 340;
-    gfx_fill(bx, by, bw, bh, COL_LIGHT_GRAY);
-    gfx_bevel(bx, by, bw, bh, false);
-    gfx_fill(bx + 3, by + 3, bw - 6, 22, COL_BLUE);
-    gfx_text(bx + 10, by + 10, "Welcome - SmolOS", COL_WHITE, COL_BLUE, 1);
-    char hello[80];
-    ksnprintf(hello, sizeof(hello),
-              "Hello, %s — you're running a 64-bit preemptive kernel.",
-              user);
-    gfx_text(bx + 14, by + 36, hello, COL_BLACK, COL_LIGHT_GRAY, 1);
-    gfx_text(bx + 14, by + 50, "Type 'help' in the terminal below.",
-             COL_DARK_GRAY, COL_LIGHT_GRAY, 1);
-
-    draw_taskbar(W, H, user);
-}
+// The desktop / taskbar / icons are now owned by the WM (wm.c +
+// desktop.c). What remains here is just the boot splash and the
+// pre-WM login dialog.
 
 // ----------------------------------------------------------------------
 // Entry
@@ -280,43 +195,21 @@ void kmain(boot_info_t *bi) {
     fs_init();
     mouse_init();
 
-    draw_desktop(g_user);
-
-    // Stand up the scheduler and spawn the shell task. sched_start never
-    // returns — control flows from here on through task_t contexts.
+    // Stand up the scheduler. The window manager owns the desktop and
+    // dispatches input from now on; the legacy text shell is one app
+    // among many (Terminal in the Programs menu).
     sched_init();
-    extern void clock_task(void *);
+    extern void wm_main_task(void *);
     extern void idle_task(void *);
-    task_spawn_kernel("idle",  idle_task,  0);
-    task_spawn_kernel("clock", clock_task, (void *)g_user);
-    task_spawn_kernel("shell", shell_main, (void *)g_user);
+    task_spawn_kernel("idle", idle_task,  0);
+    task_spawn_kernel("wm",   wm_main_task, (void *)g_user);
     sched_start();
 }
 
-// ----------------------------------------------------------------------
-// Built-in kernel tasks (the shell lives in shell.c).
-// ----------------------------------------------------------------------
 void idle_task(void *arg) {
     (void)arg;
     for (;;) {
         sched_yield();
         hlt();
-    }
-}
-
-// Updates the clock pill on the taskbar. Runs forever in its own task.
-extern void taskbar_set_clock(const char *s);
-void clock_task(void *arg) {
-    (void)arg;
-    for (;;) {
-        // ticks since boot @ 100 Hz -> seconds total
-        uint64_t t = pit_ticks() / 100;
-        uint32_t s = (uint32_t)(t % 60);
-        uint32_t m = (uint32_t)((t / 60) % 60);
-        uint32_t h = (uint32_t)((t / 3600) % 24);
-        char buf[16];
-        ksnprintf(buf, sizeof(buf), "%02u:%02u:%02u", h, m, s);
-        taskbar_set_clock(buf);
-        task_sleep_ms(1000);
     }
 }

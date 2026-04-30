@@ -1,0 +1,49 @@
+// SmolOS — application registry. Each individual app drops a wm_app_t
+// here so the start menu / desktop / explorer all see it.
+
+#include "kernel.h"
+#include "wm.h"
+
+extern void desktop_init(void);
+
+extern void notepad_launch(void);
+extern void calculator_launch(void);
+extern void paint_launch(void);
+extern void terminal_launch(void);
+extern void minesweeper_launch(void);
+extern void solitaire_launch(void);
+extern void explorer_launch(void);
+extern void clock_launch(void);
+extern void about_launch(void);
+extern void run_launch(void);
+extern void help_launch(void);
+extern void controlpanel_launch(void);
+extern void display_launch(void);
+extern void recyclebin_launch(void);
+extern void network_launch(void);
+extern void find_launch(void);
+
+void apps_register_all(void) {
+    desktop_init();
+
+    static const wm_app_t apps[] = {
+        {"Notepad",       0xFFFFFF,    notepad_launch},
+        {"Calculator",    COL_LIGHT_GRAY, calculator_launch},
+        {"Paint",         COL_RED,     paint_launch},
+        {"Terminal",      COL_BLACK,   terminal_launch},
+        {"Minesweeper",   COL_LIGHT_GRAY, minesweeper_launch},
+        {"Solitaire",     COL_GREEN,   solitaire_launch},
+        {"Explorer",      COL_ELECTRIC, explorer_launch},
+        {"Clock",         COL_YELLOW,  clock_launch},
+        {"About",         COL_WHITE,   about_launch},
+        {"Run",           COL_LIGHT_GRAY, run_launch},
+        {"Help",          COL_YELLOW,  help_launch},
+        {"ControlPanel",  COL_LIGHT_GRAY, controlpanel_launch},
+        {"Display",       COL_BLUE,    display_launch},
+        {"RecycleBin",    COL_GRAY,    recyclebin_launch},
+        {"Network",       COL_GREEN,   network_launch},
+        {"Find",          COL_YELLOW,  find_launch},
+    };
+    for (size_t i = 0; i < sizeof(apps)/sizeof(apps[0]); i++)
+        wm_register_app(&apps[i]);
+}
