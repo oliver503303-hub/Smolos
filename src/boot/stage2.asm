@@ -14,9 +14,28 @@
 %define KERNEL_SECTORS  1024       ; up to 512 KiB of kernel
 %define KERNEL_LOAD     0x10000    ; physical load address
 %define BOOTINFO_ADDR   0x9000     ; struct for kernel
-%define PML4_ADDR       0x70000
-%define PDPT_ADDR       0x71000
-%define PD_ADDR         0x72000
+; Page tables live below stage2 (0x8000) and below stage1's stack
+; (0x7BF0), well clear of the kernel image (loaded at 0x10000). PMM
+; manages physical memory from 0x200000 up, so it never hands these
+; frames out either.
+;
+; The old layout had PML4 at 0x70000, which sat squarely inside the
+; kernel's BSS — a 128 KiB paint-app queue spans ~0x63000..0x83000 —
+; so the moment the kernel touched that BSS the page tables got
+; clobbered and the next page-walk triple-faulted.
+;
+; We identity-map a full 4 GiB (1 PML4 + 1 PDPT + 4 PDs) so the VBE
+; linear framebuffer (typically up around 0xFD000000) is reachable.
+; The page tables themselves are written from 32-bit protected mode,
+; not real mode, so there are no 16-bit segment-limit gotchas.
+%define PML4_ADDR       0x1000
+%define PDPT_ADDR       0x2000
+%define PD0_ADDR        0x3000
+%define PD1_ADDR        0x4000
+%define PD2_ADDR        0x5000
+%define PD3_ADDR        0x6000
+%define PT_REGION_BYTES 0x6000     ; 6 pages = 24 KiB
+%define DISK_RETRIES    3
 
 stage2_start:
     cli
@@ -30,15 +49,20 @@ stage2_start:
     mov     si, msg_s2
     call    print16
 
-    ; Re-read boot drive: stage1 stashed it at [0x7C00 + boot_drive offset]
-    ; Easier: BIOS leaves DL untouched between bootloader phases on most BIOSes,
-    ; but we can't rely on it. Use 0x80 as a fallback if needed.
-    ; Actually stage1 saved it, but we lost ds context. Just use 0x80 (first HDD/CD).
+    ; Stage1 leaves DL = boot drive. Stash it; fall back to 0x80 if zero.
     mov     [boot_drive], dl
     cmp     dl, 0
     jne     .have_drive
     mov     byte [boot_drive], 0x80
 .have_drive:
+
+    ; --- Probe INT 13h Extensions (informational, non-fatal) ---
+    push    dx
+    mov     ah, 0x41
+    mov     bx, 0x55AA
+    mov     dl, [boot_drive]
+    int     0x13
+    pop     dx
 
     ; --- Load kernel ---
     mov     si, msg_kload
@@ -54,33 +78,68 @@ stage2_start:
 
     mov     cx, 8                            ; chunks remaining
 .kload_loop:
+    push    cx                               ; preserve outer chunk counter
+
+    ; Per-chunk retry loop
+    mov     cx, DISK_RETRIES
+.retry:
     mov     si, kernel_dap
     mov     ah, 0x42
     mov     dl, [boot_drive]
     int     0x13
-    jc      load_err
+    jnc     .chunk_ok
+    mov     [last_err], ah
+    ; Reset disk before retry
+    xor     ah, ah
+    mov     dl, [boot_drive]
+    int     0x13
+    loop    .retry
+    pop     cx                               ; restore stack before bailing
+    jmp     load_err
 
+.chunk_ok:
+    pop     cx
     ; advance LBA by 128 and segment by 128*512/16 = 4096
     add     dword [kernel_dap+8], 128
     add     word  [kernel_dap+6], 0x1000
     loop    .kload_loop
 
-    mov     si, msg_ok
+    mov     si, msg_kok
     call    print16
 
     ; --- Set VESA mode ---
     call    setup_vesa
 
+    ; --- CPU feature checks before long mode ---
+    call    check_cpu
+
     ; --- Enter long mode ---
+    mov     si, msg_lm
+    call    print16
     call    enter_long_mode
     ; never returns
 
 load_err:
     mov     si, msg_err
     call    print16
-.hang:
+    mov     al, [last_err]
+    call    print_hex8
+    mov     si, msg_crlf
+    call    print16
+hang16:
+    cli
     hlt
-    jmp     .hang
+    jmp     hang16
+
+; Write AL to QEMU's debug exit port (0xE9). Harmless on real BIOS (port
+; reads back 0xFF on bare metal); on QEMU with -debugcon stdio it shows up
+; on the host. Lets us trace boot progress without VGA capture.
+dbg_putc:
+    push    dx
+    mov     dx, 0xE9
+    out     dx, al
+    pop     dx
+    ret
 
 print16:
     pusha
@@ -88,13 +147,83 @@ print16:
     lodsb
     test    al, al
     jz      .pd
+    push    ax
     mov     ah, 0x0E
     mov     bx, 0x0007
     int     0x10
+    pop     ax
+    call    dbg_putc
     jmp     .np
 .pd:
     popa
     ret
+
+; Print AL as two hex digits via BIOS teletype.
+print_hex8:
+    pusha
+    mov     bl, al
+    shr     al, 4
+    call    .nyb
+    mov     al, bl
+    and     al, 0x0F
+    call    .nyb
+    popa
+    ret
+.nyb:
+    and     al, 0x0F
+    cmp     al, 10
+    jb      .dig
+    add     al, 'A' - 10 - '0'
+.dig:
+    add     al, '0'
+    mov     ah, 0x0E
+    mov     bx, 0x0007
+    int     0x10
+    ret
+
+; ----------------------------------------------------------------------
+;   CPU feature checks (CPUID present, extended leaves, long mode)
+; ----------------------------------------------------------------------
+check_cpu:
+    pusha
+
+    ; 1) Is CPUID supported? Toggle EFLAGS.ID (bit 21).
+    pushfd
+    pop     eax
+    mov     ecx, eax
+    xor     eax, 1 << 21
+    push    eax
+    popfd
+    pushfd
+    pop     eax
+    push    ecx
+    popfd
+    cmp     eax, ecx
+    je      .no_cpuid
+
+    ; 2) Are CPUID extended leaves available?
+    mov     eax, 0x80000000
+    cpuid
+    cmp     eax, 0x80000001
+    jb      .no_lm
+
+    ; 3) Long mode bit (CPUID.80000001h:EDX[29])
+    mov     eax, 0x80000001
+    cpuid
+    test    edx, 1 << 29
+    jz      .no_lm
+
+    popa
+    ret
+
+.no_cpuid:
+    mov     si, msg_nocpuid
+    call    print16
+    jmp     hang16
+.no_lm:
+    mov     si, msg_nolm
+    call    print16
+    jmp     hang16
 
 ; ----------------------------------------------------------------------
 ;   VESA setup
@@ -180,30 +309,55 @@ setup_vesa:
 .vesa_fail:
     mov     si, msg_vesa_err
     call    print16
-.hang:
-    hlt
-    jmp     .hang
+    jmp     hang16
 
 ; ----------------------------------------------------------------------
 ;   Enter long mode
+;
+; We can't safely do the page-table setup in real mode: depending on
+; whether the BIOS left segment caches in big-real ("unreal") mode, the
+; CPU may enforce 16-bit (64 KiB) segment limits and refuse 32-bit
+; addressing into >64 KiB memory. SeaBIOS's CD-boot path leaves us with
+; stricter limits than its HDD path, which is why no-emul CD boot used
+; to triple-fault while IDE/HDD boot worked.
+;
+; Standard fix: enter 32-bit protected mode first, do all page-table
+; writes there (flat 4 GiB segments, no limit issues), then transition
+; to long mode and far-jump to the 64-bit code segment.
 ; ----------------------------------------------------------------------
 enter_long_mode:
-    ; Disable interrupts
     cli
 
-    ; Enable A20 via fast gate (port 0x92)
+    ; Enable A20 via fast gate (port 0x92).
     in      al, 0x92
     or      al, 2
     out     0x92, al
 
-    ; --- Build identity-mapped page tables for first 1 GiB ---
-    ; PML4[0] -> PDPT
-    ; PDPT[0] -> PD
-    ; PD[0..511] -> 2 MiB pages 0..1GB (PS=1)
+    ; Load GDT now so we can use its 32-bit segments.
+    lgdt    [gdt_ptr]
 
-    ; zero PML4, PDPT, PD (4 KiB each)
+    ; CR0.PE = 1 -> enter 32-bit protected mode
+    mov     eax, cr0
+    or      eax, 1
+    mov     cr0, eax
+
+    ; Far jump into PM32 code segment to flush the prefetch queue.
+    jmp     CODE32_SEL:.pm32
+
+[BITS 32]
+.pm32:
+    ; Load 32-bit flat data selector into all data segs.
+    mov     ax, DATA32_SEL
+    mov     ds, ax
+    mov     es, ax
+    mov     fs, ax
+    mov     gs, ax
+    mov     ss, ax
+
+    ; --- Build identity-mapped page tables for first 4 GiB ---
+    ; zero PML4 + PDPT + 4 PDs in one go.
     mov     edi, PML4_ADDR
-    mov     ecx, (3 * 4096) / 4
+    mov     ecx, PT_REGION_BYTES / 4
     xor     eax, eax
     rep stosd
 
@@ -213,24 +367,31 @@ enter_long_mode:
     mov     edi, PML4_ADDR
     mov     [edi], eax
 
-    ; PDPT[0] = PD | present | rw
-    mov     eax, PD_ADDR
-    or      eax, 0x03
+    ; PDPT[0..3] -> PD0..PD3, each present|rw
     mov     edi, PDPT_ADDR
+    mov     eax, PD0_ADDR
+    or      eax, 0x03
     mov     [edi], eax
+    mov     eax, PD1_ADDR
+    or      eax, 0x03
+    mov     [edi+8], eax
+    mov     eax, PD2_ADDR
+    or      eax, 0x03
+    mov     [edi+16], eax
+    mov     eax, PD3_ADDR
+    or      eax, 0x03
+    mov     [edi+24], eax
 
-    ; PD entries: 512 entries, each maps a 2 MiB huge page
-    mov     edi, PD_ADDR
-    mov     eax, 0x83          ; present | rw | PS (2 MiB)
-    mov     ecx, 512
+    ; Fill 4 * 512 = 2048 PD entries with 2 MiB huge pages mapping
+    ; physical 0..4 GiB. PD0_ADDR..PD3_ADDR+0xFFF is contiguous.
+    mov     edi, PD0_ADDR
+    mov     eax, 0x83          ; present | rw | PS (2 MiB), starting phys 0
+    mov     ecx, 4 * 512
 .fill_pd:
     mov     [edi], eax
     add     edi, 8
     add     eax, 0x200000      ; +2 MiB
     loop    .fill_pd
-
-    ; Load GDT
-    lgdt    [gdt_ptr]
 
     ; CR4.PAE = 1
     mov     eax, cr4
@@ -247,12 +408,12 @@ enter_long_mode:
     or      eax, 1 << 8
     wrmsr
 
-    ; CR0.PG | CR0.PE
+    ; CR0.PG = 1 (PE already set). With LME+PAE+PG -> long mode.
     mov     eax, cr0
-    or      eax, 0x80000001
+    or      eax, 0x80000000
     mov     cr0, eax
 
-    ; far jump to 64-bit code segment
+    ; Far jump into the 64-bit code segment.
     jmp     CODE64_SEL:long_mode_entry
 
 [BITS 64]
@@ -281,12 +442,17 @@ long_mode_entry:
 ; ----------------------------------------------------------------------
 boot_drive  db 0
 try_mode    dw 0
+last_err    db 0
 
-msg_s2          db "Stage2 entered", 13, 10, 0
-msg_kload       db "Loading kernel...", 13, 10, 0
-msg_ok          db "OK", 13, 10, 0
-msg_err         db "Disk error!", 13, 10, 0
+msg_s2          db "stage2 entered", 13, 10, 0
+msg_kload       db "loading kernel...", 13, 10, 0
+msg_kok         db "kernel loaded", 13, 10, 0
+msg_lm          db "entering long mode", 13, 10, 0
+msg_err         db "stage2 disk err AH=", 0
 msg_vesa_err    db "VESA mode set failed!", 13, 10, 0
+msg_nocpuid     db "no CPUID!", 13, 10, 0
+msg_nolm        db "no long mode!", 13, 10, 0
+msg_crlf        db 13, 10, 0
 
 ; Preferred VBE modes (zero-terminated)
 ;   0x118 = 1024x768x24
@@ -311,19 +477,26 @@ kernel_dap:
     dq KERNEL_LBA          ; +8  LBA
 
 ; ----------------------------------------------------------------------
-;   GDT for long mode
+;   GDT — both 32-bit (used briefly for page-table setup) and 64-bit
+;   (used by the kernel) flat segments.
 ; ----------------------------------------------------------------------
 align 8
 gdt_start:
-    dq 0x0000000000000000  ; null
-gdt_code64:                ; 0x08
-    dq 0x00AF9A000000FFFF  ; code, L=1, P=1, S=1, type=exec/read
-gdt_data64:                ; 0x10
-    dq 0x00AF92000000FFFF  ; data, P=1, S=1, type=read/write
+    dq 0x0000000000000000  ; 0x00 null
+gdt_code64:
+    dq 0x00AF9A000000FFFF  ; 0x08 code64, L=1, P=1, S=1, exec/read
+gdt_data64:
+    dq 0x00AF92000000FFFF  ; 0x10 data64, P=1, S=1, read/write
+gdt_code32:
+    dq 0x00CF9A000000FFFF  ; 0x18 code32, G=1 D=1, flat 4 GiB
+gdt_data32:
+    dq 0x00CF92000000FFFF  ; 0x20 data32, G=1 D=1, flat 4 GiB
 gdt_end:
 
 CODE64_SEL equ gdt_code64 - gdt_start
 DATA64_SEL equ gdt_data64 - gdt_start
+CODE32_SEL equ gdt_code32 - gdt_start
+DATA32_SEL equ gdt_data32 - gdt_start
 
 gdt_ptr:
     dw gdt_end - gdt_start - 1

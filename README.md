@@ -171,11 +171,19 @@ Produces:
 ### 3. Run in QEMU
 
 ```bash
-make run        # boots smolos.iso from CD with COM1 -> stdio
-make run-img    # boots smolos.img as IDE HDD with COM1 -> stdio
+make run        # boots smolos.img as IDE HDD (the supported path)
+make run-img    # same as `make run`
+make run-cd     # boots the .iso as a CD (currently broken — see below)
 make run-disk   # boots ISO + attaches .img as a writeable IDE disk so
                 # SmolFS files persist across reboots within the VM
 ```
+
+**Why `make run` uses the .img and not the .iso:** under QEMU/SeaBIOS's
+no-emulation El Torito CD path, the BIOS exposes the boot drive with
+2048-byte sectors and our boot file lives at CD-LBA 34, not LBA 0. Stage1
+can't reliably re-read stage2/kernel from that layout, so CD boot lands
+in BIOS-area garbage. The IDE path uses 512-byte sectors and matches the
+on-disk layout exactly. See `src/boot/boot.asm` for details.
 
 You should see:
 
