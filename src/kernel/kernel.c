@@ -276,6 +276,9 @@ void kmain(boot_info_t *bi) {
     pic_unmask(0);                  // PIT
     sti();
 
+    syscall_init();
+    fs_init();
+
     draw_desktop(g_user);
 
     // Stand up the scheduler and spawn the shell task. sched_start never

@@ -12,10 +12,11 @@ SECTIONS
 
     .entry : { *(.entry) }
 
-    .text   ALIGN(16) : { *(.text*) }
-    .rodata ALIGN(16) : { *(.rodata*) }
-    .data   ALIGN(16) : { *(.data*) }
-    .bss    ALIGN(16) : { *(COMMON) *(.bss*) }
+    .text     ALIGN(16) : { *(.text*) }
+    .userblob ALIGN(16) : { *(.userblob*) }
+    .rodata   ALIGN(16) : { *(.rodata*) }
+    .data     ALIGN(16) : { *(.data*) }
+    .bss      ALIGN(16) : { *(COMMON) *(.bss*) }
 
     /DISCARD/ : { *(.note*) *(.comment) *(.eh_frame*) }
 }
