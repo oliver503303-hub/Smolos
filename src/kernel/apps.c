@@ -26,6 +26,9 @@ extern void tetris_launch(void);
 extern void snake_launch(void);
 extern void reversi_launch(void);
 extern void charmap_launch(void);
+extern void pong_launch(void);
+extern void taskman_launch(void);
+extern void wordpad_launch(void);
 
 void apps_register_all(void) {
     desktop_init();
@@ -51,6 +54,9 @@ void apps_register_all(void) {
         {"Snake",         COL_GREEN,   snake_launch},
         {"Reversi",       COL_GREEN,   reversi_launch},
         {"Charmap",       COL_LIGHT_GRAY, charmap_launch},
+        {"Pong",          COL_BLUE,    pong_launch},
+        {"TaskManager",   COL_LIGHT_GRAY, taskman_launch},
+        {"WordPad",       COL_WHITE,   wordpad_launch},
     };
     for (size_t i = 0; i < sizeof(apps)/sizeof(apps[0]); i++)
         wm_register_app(&apps[i]);
