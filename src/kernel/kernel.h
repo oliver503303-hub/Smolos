@@ -171,8 +171,94 @@ int        fs_write(const char *name, const void *data, uint32_t size);
 int        fs_read(const char *name, void *out, uint32_t cap);
 int        fs_unlink(const char *name);
 int        fs_list(fs_file_t **out, int max);
+int        fs_uses_disk(void);
 
 // ----- shell.c -----
 void shell_main(void *arg);
+
+// ----- cpu.c -----
+void        cpu_init(void);
+const char *cpu_vendor(void);
+const char *cpu_brand(void);
+int         cpu_has_sse(void);
+int         cpu_has_sse2(void);
+int         cpu_has_avx(void);
+int         cpu_has_rdrand(void);
+int         cpu_has_hypervisor(void);
+
+// ----- rtc.c -----
+typedef struct {
+    int year;
+    int month;     // 1..12
+    int day;       // 1..31
+    int hour;      // 0..23
+    int minute;
+    int second;
+} rtc_time_t;
+void     rtc_init(void);
+void     rtc_read(rtc_time_t *out);
+uint64_t rtc_unix(const rtc_time_t *t);
+static inline uint64_t rtc_unix_now(void) {
+    rtc_time_t t; rtc_read(&t); return rtc_unix(&t);
+}
+
+// ----- pcspk.c -----
+void     pcspk_init(void);
+void     pcspk_on(uint32_t hz);
+void     pcspk_off(void);
+void     pcspk_beep(uint32_t hz, uint32_t ms);
+uint32_t pcspk_note_hz(int midi);
+
+// ----- rand.c -----
+void     rand_init(void);
+void     rand_seed(uint64_t s);
+uint64_t rand64(void);
+uint32_t rand32(void);
+uint32_t rand_range(uint32_t lo, uint32_t hi);
+
+// ----- power.c -----
+void power_off(void)    __attribute__((noreturn));
+void power_reboot(void) __attribute__((noreturn));
+
+// ----- pci.c -----
+typedef struct {
+    uint8_t  bus, slot, fn;
+    uint16_t vendor, device;
+    uint8_t  class_, subclass, prog_if, revision;
+    const char *name;
+} pci_dev_t;
+void            pci_init(void);
+int             pci_count(void);
+const pci_dev_t *pci_at(int i);
+const char     *pci_vendor_name(uint16_t vendor);
+uint32_t pci_read32(uint8_t bus, uint8_t slot, uint8_t fn, uint8_t off);
+uint16_t pci_read16(uint8_t bus, uint8_t slot, uint8_t fn, uint8_t off);
+uint8_t  pci_read8 (uint8_t bus, uint8_t slot, uint8_t fn, uint8_t off);
+
+// ----- ata.c -----
+void        ata_init(void);
+int         ata_present(void);
+uint32_t    ata_total_sectors(void);
+const char *ata_model(void);
+int         ata_read_sectors(uint32_t lba, uint32_t count, void *buf);
+int         ata_write_sectors(uint32_t lba, uint32_t count, const void *buf);
+
+// ----- smolfs.c -----
+typedef struct {
+    char     name[FS_MAX_NAME];
+    uint32_t size;
+    uint32_t mtime;
+} sfs_stat_t;
+int      sfs_mount(void);
+int      sfs_mounted(void);
+uint32_t sfs_total_blocks(void);
+uint32_t sfs_used_blocks(void);
+uint32_t sfs_inode_count(void);
+uint32_t sfs_used_inodes(void);
+uint32_t sfs_mount_count(void);
+int      sfs_write(const char *name, const void *data, uint32_t size);
+int      sfs_read(const char *name, void *out, uint32_t cap);
+int      sfs_unlink(const char *name);
+int      sfs_stat_at(int idx, sfs_stat_t *out);
 
 #endif

@@ -40,6 +40,9 @@ extern void dosprompt_launch(void);
 extern void maze_launch(void);
 extern void tour_launch(void);
 extern void sysinfo_launch(void);
+extern void files_launch(void);
+extern void musicbox_launch(void);
+extern void pciinspect_launch(void);
 
 void apps_register_all(void) {
     desktop_init();
@@ -79,6 +82,9 @@ void apps_register_all(void) {
         {"Maze",          COL_DARK_GRAY,maze_launch},
         {"Tour",          COL_BLUE,    tour_launch},
         {"SystemInfo",    COL_LIGHT_GRAY, sysinfo_launch},
+        {"Files",         COL_YELLOW,  files_launch},
+        {"MusicBox",      COL_TEAL,    musicbox_launch},
+        {"PCIInspector",  COL_BLUE,    pciinspect_launch},
     };
     for (size_t i = 0; i < sizeof(apps)/sizeof(apps[0]); i++)
         wm_register_app(&apps[i]);

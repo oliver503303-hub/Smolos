@@ -36,6 +36,9 @@ static const sm_entry_t programs_menu[] = {
     {"System Monitor","app","SystemMonitor"},
     {"MS-DOS Prompt", "app", "DOSPrompt"},
     {"System Info",   "app", "SystemInfo"},
+    {"PCI Inspector", "app", "PCIInspector"},
+    {"Files",         "app", "Files"},
+    {"Music Box",     "app", "MusicBox"},
     {"Tour",          "app", "Tour"},
     {0, 0, 0},
 };
@@ -72,7 +75,8 @@ static const sm_entry_t main_menu[] = {
     {"Run...",     "app",     "Run"},
     {0,            "separator", 0},
     {"Log Off",    "system",  "logoff"},
-    {"Shut Down...", "system","shutdown"},
+    {"Restart",    "system",  "restart"},
+    {"Shut Down",  "system",  "shutdown"},
     {0, 0, 0},
 };
 
@@ -237,10 +241,18 @@ void start_menu_click(int x, int y) {
             if (app && app->launch) app->launch();
             start_menu_toggle();
         } else if (e->kind && !strcmp(e->kind, "system")) {
-            if (!strcmp(e->target, "shutdown"))
-                wm_msgbox("Shut Down", "It is now safe to turn off your computer.");
-            else
-                wm_msgbox("Log Off", "Logging off " "isn't supported in SmolOS.");
+            if (!strcmp(e->target, "shutdown")) {
+                pcspk_beep(440, 80); pcspk_beep(330, 120);
+                wm_msgbox("Shut Down",
+                          "Shutting down SmolOS...\n"
+                          "It is now safe to turn off your computer.");
+                power_off();
+            } else if (!strcmp(e->target, "restart")) {
+                pcspk_beep(660, 80); pcspk_beep(880, 80);
+                power_reboot();
+            } else {
+                wm_msgbox("Log Off", "Logging off isn't supported in SmolOS.");
+            }
             start_menu_toggle();
         } else if (e->kind && !strcmp(e->kind, "submenu")) {
             // keep open; will be handled on hover

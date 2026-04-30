@@ -1,4 +1,4 @@
-// SmolOS — system call dispatcher (INT 0x80).
+// SmolOS - system call dispatcher (INT 0x80).
 //
 // Calling convention (matches what user code in usermode.asm uses):
 //   RAX = syscall number
@@ -19,18 +19,24 @@ typedef struct __attribute__((packed)) {
 } isr_frame_t;
 
 enum {
-    SYS_EXIT  = 0,
-    SYS_WRITE = 1,
-    SYS_READ  = 2,
-    SYS_GETPID = 3,
-    SYS_YIELD = 4,
-    SYS_SLEEP = 5,
-    SYS_OPEN  = 6,
-    SYS_FSREAD  = 7,
-    SYS_FSWRITE = 8,
-    SYS_FSLIST  = 9,
-    SYS_TIME    = 10,
-    SYS_PUTS_GFX = 11,    // print to shell console (kernel-side)
+    SYS_EXIT     = 0,
+    SYS_WRITE    = 1,
+    SYS_READ     = 2,
+    SYS_GETPID   = 3,
+    SYS_YIELD    = 4,
+    SYS_SLEEP    = 5,
+    SYS_OPEN     = 6,
+    SYS_FSREAD   = 7,
+    SYS_FSWRITE  = 8,
+    SYS_FSLIST   = 9,
+    SYS_TIME     = 10,
+    SYS_PUTS_GFX = 11,
+    SYS_BEEP     = 12,
+    SYS_RTC_NOW  = 13,
+    SYS_RAND     = 14,
+    SYS_POWER_OFF = 15,
+    SYS_REBOOT   = 16,
+    SYS_DISK_INFO = 17,
     SYS_MAX,
 };
 
@@ -40,7 +46,7 @@ static int sys_exit(int64_t code) {
     (void)code;
     extern void task_exit(void);
     task_exit();
-    return 0;   // unreachable
+    return 0;
 }
 
 static int sys_write(int fd, const char *buf, uint64_t n) {
@@ -107,20 +113,58 @@ static int sys_puts_gfx(const char *s) {
     return 0;
 }
 
+static int sys_beep(uint32_t hz, uint32_t ms) {
+    pcspk_beep(hz, ms);
+    return 0;
+}
+
+static uint64_t sys_rtc_now(void) {
+    return rtc_unix_now();
+}
+
+static uint64_t sys_rand(void) {
+    return rand64();
+}
+
+static int sys_power_off(void) {
+    power_off();
+    return 0;       // unreachable
+}
+
+static int sys_reboot(void) {
+    power_reboot();
+    return 0;       // unreachable
+}
+
+static int sys_disk_info(uint32_t *out) {
+    if (!out) return -1;
+    out[0] = ata_present();
+    out[1] = ata_total_sectors();
+    out[2] = sfs_used_blocks();
+    out[3] = sfs_total_blocks();
+    return 0;
+}
+
 void syscall_dispatch(isr_frame_t *f) {
     int64_t ret = -1;
     switch (f->rax) {
-        case SYS_EXIT:    ret = sys_exit((int64_t)f->rdi); break;
-        case SYS_WRITE:   ret = sys_write((int)f->rdi, (const char *)f->rsi, f->rdx); break;
-        case SYS_READ:    ret = sys_read((int)f->rdi, (char *)f->rsi, f->rdx); break;
-        case SYS_GETPID:  ret = sys_getpid(); break;
-        case SYS_YIELD:   ret = sys_yield(); break;
-        case SYS_SLEEP:   ret = sys_sleep((uint32_t)f->rdi); break;
-        case SYS_FSREAD:  ret = sys_fsread((const char *)f->rdi, (char *)f->rsi, f->rdx); break;
-        case SYS_FSWRITE: ret = sys_fswrite((const char *)f->rdi, (const char *)f->rsi, f->rdx); break;
-        case SYS_FSLIST:  ret = sys_fslist((char *)f->rdi, f->rsi); break;
-        case SYS_TIME:    ret = (int64_t)sys_time(); break;
+        case SYS_EXIT:     ret = sys_exit((int64_t)f->rdi); break;
+        case SYS_WRITE:    ret = sys_write((int)f->rdi, (const char *)f->rsi, f->rdx); break;
+        case SYS_READ:     ret = sys_read((int)f->rdi, (char *)f->rsi, f->rdx); break;
+        case SYS_GETPID:   ret = sys_getpid(); break;
+        case SYS_YIELD:    ret = sys_yield(); break;
+        case SYS_SLEEP:    ret = sys_sleep((uint32_t)f->rdi); break;
+        case SYS_FSREAD:   ret = sys_fsread((const char *)f->rdi, (char *)f->rsi, f->rdx); break;
+        case SYS_FSWRITE:  ret = sys_fswrite((const char *)f->rdi, (const char *)f->rsi, f->rdx); break;
+        case SYS_FSLIST:   ret = sys_fslist((char *)f->rdi, f->rsi); break;
+        case SYS_TIME:     ret = (int64_t)sys_time(); break;
         case SYS_PUTS_GFX: ret = sys_puts_gfx((const char *)f->rdi); break;
+        case SYS_BEEP:     ret = sys_beep((uint32_t)f->rdi, (uint32_t)f->rsi); break;
+        case SYS_RTC_NOW:  ret = (int64_t)sys_rtc_now(); break;
+        case SYS_RAND:     ret = (int64_t)sys_rand(); break;
+        case SYS_POWER_OFF: ret = sys_power_off(); break;
+        case SYS_REBOOT:   ret = sys_reboot(); break;
+        case SYS_DISK_INFO: ret = sys_disk_info((uint32_t *)f->rdi); break;
         default:
             kprintf("[syscall] unknown nr=%lu from rip=%p\n",
                     f->rax, (void *)f->rip);

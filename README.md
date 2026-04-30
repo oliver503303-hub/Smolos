@@ -2,7 +2,8 @@
 
 A small but real custom 64-bit x86 operating system that boots from
 BIOS into a Win98-flavoured graphical desktop with a working window
-manager, mouse, and ~25 built-in apps and games.
+manager, mouse, persistent on-disk storage, and ~30 built-in apps and
+games.
 
 This started as a teal splash screen and a fake Win98 desktop. It is
 now a full(ish) toy OS:
@@ -22,14 +23,34 @@ now a full(ish) toy OS:
   user mappings in `pml4[1]+` so processes are isolated.
 - **Ring 3** — `iretq` trampoline drops to user CS=0x1B / SS=0x23,
   TSS rsp0 brings interrupts back to ring 0.
-- **System calls** — `INT 0x80`, 12 calls (exit, write, read, getpid,
-  yield, sleep, fsread, fswrite, fslist, time, puts_gfx).
-- **Ramfs** — 32-slot in-memory filesystem with 4 KiB/file.
+- **System calls** — `INT 0x80`, 18 calls (exit, write, read, getpid,
+  yield, sleep, fsread, fswrite, fslist, time, puts_gfx, beep,
+  rtc_now, rand, power_off, reboot, disk_info).
+- **CPU identification** — CPUID vendor + brand + feature bits
+  (SSE/SSE2/AVX/RDRAND/Hypervisor).
+- **CMOS RTC** — real wall-clock date and time, drives the taskbar
+  clock and the Clock app.
+- **PCI bus enumeration** — mechanism #1 walk of every bus/slot/fn,
+  classified by class code and vendor table.
+- **ATA PIO disk driver** — IDENTIFY + 28-bit LBA reads/writes against
+  the primary IDE master.
+- **SmolFS** — a tiny persistent on-disk filesystem (superblock + 64
+  inodes + ~2 MiB of data blocks). Files survive reboots when you
+  keep the same disk image. The classic `fs_*` API is layered on top
+  so every existing app gets persistence transparently. Falls back
+  to a ramfs cache when no disk is found.
+- **PC speaker driver** — PIT channel 2 square-wave tones for `beep`
+  and the Music Box keyboard piano.
+- **Random number generator** — RDRAND when the CPU supports it,
+  xorshift LCG seeded from the RTC + PIT otherwise.
+- **Power management** — ACPI shutdown via QEMU/Bochs/VBox vendor
+  ports, plus 8042 keyboard-controller reset for restart. Wired into
+  the Start menu.
 - **PS/2 mouse + software cursor** — 12x19 sprite, save-under blit so
   the cursor repaints over everything without a back buffer.
 - **Window manager** — chrome (gradient title bars, min/max/close),
   drag-to-move, drag-bottom-right-to-resize, focus Z-order, taskbar
-  pills, paint/key/mouse/timer/close events. ~25 apps.
+  pills, paint/key/mouse/timer/close events. ~30 apps.
 
 ## What's inside
 
@@ -57,8 +78,16 @@ src/
     task.c task_switch.asm preemptive scheduler + ctx switch
     vmm.c                 per-process page tables
     usermode.asm          ring-0 -> ring-3 trampoline
-    syscall.c             INT 0x80 dispatcher
-    fs.c                  ramfs
+    syscall.c             INT 0x80 dispatcher (18 calls)
+    cpu.c                 CPUID vendor + brand + feature detect
+    rtc.c                 CMOS RTC wall clock
+    pcspk.c               PC speaker tones
+    rand.c                RDRAND + xorshift RNG
+    power.c               ACPI shutdown / 8042 reset
+    pci.c                 PCI mech #1 enumeration
+    ata.c                 ATA PIO disk driver
+    smolfs.c              persistent on-disk filesystem
+    fs.c                  fs_* facade over SmolFS (or ramfs fallback)
     shell.c               legacy text-mode shell (still on COM1)
     userblob.asm usertest.c demo ring-3 program
     stubs.c app_stubs.c   weak placeholders (replaced as apps land)
@@ -86,6 +115,10 @@ src/
     app_sysinfo.c         System Information (5 tabs)
     app_taskman.c         Task Manager / Close Program
     app_tour.c            Welcome to SmolOS tour wizard
+
+    app_files.c           Files (SmolFS browser w/ size + mtime)
+    app_musicbox.c        Music Box (PC-speaker piano + tunes)
+    app_pciinspect.c      PCI Inspector
 
     app_minesweeper.c     Minesweeper (16x16, 40 mines)
     app_solitaire.c       Klondike Solitaire
@@ -132,7 +165,7 @@ Produces:
 | `build/boot.bin`      | 512-byte MBR                            |
 | `build/stage2.bin`    | 32 KiB stage-2 loader                   |
 | `build/kernel.bin`    | Flat 64-bit kernel binary               |
-| `build/smolos.img`    | Raw bootable disk image (2 MiB)         |
+| `build/smolos.img`    | Raw bootable disk image (4 MiB, hosts SmolFS) |
 | `build/smolos.iso`    | El Torito BIOS-bootable CD image        |
 
 ### 3. Run in QEMU
@@ -140,6 +173,8 @@ Produces:
 ```bash
 make run        # boots smolos.iso from CD with COM1 -> stdio
 make run-img    # boots smolos.img as IDE HDD with COM1 -> stdio
+make run-disk   # boots ISO + attaches .img as a writeable IDE disk so
+                # SmolFS files persist across reboots within the VM
 ```
 
 You should see:
@@ -171,16 +206,18 @@ You should see:
 | Productivity        | Games           | System            |
 | ------------------- | --------------- | ----------------- |
 | Notepad             | Minesweeper     | Explorer          |
-| WordPad             | Solitaire       | Recycle Bin       |
-| Paint               | Tetris          | Network           |
-| Calculator          | Snake           | Find              |
-| Charmap             | Reversi         | Control Panel     |
-| Image Viewer        | Pong            | Display Properties|
-| Volume Control      | Tic-Tac-Toe     | About SmolOS      |
-| Clock + Calendar    | Breakout        | Run...            |
-| Terminal            | Memory Match    | Help              |
-| MS-DOS Prompt       | Maze            | Task Manager      |
-| System Monitor      | Game of Life    | System Info       |
+| WordPad             | Solitaire       | Files (SmolFS)    |
+| Paint               | Tetris          | Recycle Bin       |
+| Calculator          | Snake           | Network           |
+| Charmap             | Reversi         | Find              |
+| Image Viewer        | Pong            | Control Panel     |
+| Volume Control      | Tic-Tac-Toe     | Display Properties|
+| Clock + Calendar    | Breakout        | About SmolOS      |
+| Music Box           | Memory Match    | Run...            |
+| Terminal            | Maze            | Help              |
+| MS-DOS Prompt       | Game of Life    | Task Manager      |
+| System Monitor      |                 | System Info       |
+|                     |                 | PCI Inspector     |
 |                     |                 | Tour              |
 
 ## Architecture
@@ -233,11 +270,30 @@ You should see:
 - **Add an app**: write `app_foo.c` exposing `foo_launch()`, register
   it in `apps.c`, add an entry in `startmenu.c`.
 - **Add a syscall**: extend the enum + switch in `syscall.c`.
+- **Add a kernel driver**: drop a `foo.c` in `src/kernel/`, expose
+  `foo_init()` in `kernel.h`, call it from `kmain()` in `kernel.c`.
+
+## Persistent storage
+
+When SmolOS is booted with a writeable IDE disk attached (e.g.
+`make run-disk` or any QEMU command that wraps `smolos.img` in an
+`if=ide` drive), it auto-mounts SmolFS:
+
+- the on-disk superblock lives at LBA 2048,
+- 64 inodes occupy LBAs 2049..2112,
+- ~2 MiB of data blocks start at LBA 2113.
+
+The first time SmolOS sees a blank disk it formats SmolFS and seeds
+`readme.txt`, `motd`, and `license`. After that, anything you write
+through Notepad, WordPad, Paint (saved files), the Files app, the
+shell, or the `fs_*` syscalls survives reboots — verifiable from
+`Files`'s "mount #" counter.
 
 ## Running in Proxmox
 
 `smolos.iso` is a standard BIOS-bootable ISO. SeaBIOS, no UEFI, IDE
-CD, 256 MiB RAM, no network needed.
+CD, 256 MiB RAM, no network needed. Add an IDE disk if you want
+SmolFS to persist files between reboots.
 
 ## Licence
 

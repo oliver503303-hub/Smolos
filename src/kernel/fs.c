@@ -1,52 +1,103 @@
-// SmolOS — tiny in-memory ramfs.
+// SmolOS - file system facade.
 //
-// 32 fixed-size files (4 KiB each). Names up to 31 chars. Stored at boot
-// with a couple of seed entries so users have something to look at.
+// The historical fs_* API exposes 32 fixed-size files (4 KiB each).
+// This module keeps that surface identical for callers, but the
+// underlying storage is now SmolFS on the primary IDE disk when one is
+// present. We keep an in-memory mirror so reads stay branchless and
+// fast; writes hit both the mirror and the disk so reboots see the
+// same state.
+//
+// If no disk is present (or SmolFS won't mount), the mirror itself IS
+// the filesystem, just like the old ramfs.
 
 #include "kernel.h"
 
 static fs_file_t g_files[FS_MAX_FILES];
+static int       g_using_disk = 0;
 
 static fs_file_t *find_slot(const char *name) {
-    for (int i = 0; i < FS_MAX_FILES; i++) {
+    for (int i = 0; i < FS_MAX_FILES; i++)
         if (g_files[i].used && !strcmp(g_files[i].name, name))
             return &g_files[i];
-    }
     return 0;
 }
 
 static fs_file_t *find_free(void) {
-    for (int i = 0; i < FS_MAX_FILES; i++) {
+    for (int i = 0; i < FS_MAX_FILES; i++)
         if (!g_files[i].used) return &g_files[i];
-    }
     return 0;
 }
 
-static void seed(const char *name, const char *content) {
+static void copy_name(char *dst, const char *src) {
+    int n = 0;
+    while (src[n] && n < FS_MAX_NAME - 1) { dst[n] = src[n]; n++; }
+    dst[n] = 0;
+}
+
+// Repopulate the mirror from disk after mount.
+static void load_mirror_from_disk(void) {
+    for (int i = 0; i < FS_MAX_FILES; i++) g_files[i].used = 0;
+
+    int n = (int)sfs_used_inodes();
+    int loaded = 0;
+    for (int i = 0; i < n && loaded < FS_MAX_FILES; i++) {
+        sfs_stat_t st;
+        if (sfs_stat_at(i, &st) < 0) break;
+        fs_file_t *f = &g_files[loaded++];
+        copy_name(f->name, st.name);
+        f->used = 1;
+        f->size = st.size > FS_MAX_SIZE ? FS_MAX_SIZE : st.size;
+        sfs_read(st.name, f->data, FS_MAX_SIZE);
+    }
+}
+
+static void seed_ram(const char *name, const char *content) {
     fs_file_t *f = fs_create(name);
     if (!f) return;
     int n = 0;
     while (content[n] && n < FS_MAX_SIZE) { f->data[n] = (uint8_t)content[n]; n++; }
     f->size = (uint32_t)n;
+    if (g_using_disk) sfs_write(name, content, (uint32_t)n);
 }
 
 void fs_init(void) {
     for (int i = 0; i < FS_MAX_FILES; i++) g_files[i].used = 0;
 
-    seed("readme.txt",
-        "Welcome to SmolOS!\n"
-        "This is a tiny in-memory filesystem (ramfs).\n"
-        "Try: ls / cat readme.txt / write hello.txt hi there\n"
-        "Files are limited to 4 KiB each, 32 entries total.\n");
-    seed("motd",
-        "Have a nice day on SmolOS.\n");
-    seed("license",
-        "MIT License -- do whatever you want with it.\n");
+    if (sfs_mount() == 0) {
+        g_using_disk = 1;
+        load_mirror_from_disk();
 
-    int n = 0;
-    for (int i = 0; i < FS_MAX_FILES; i++) if (g_files[i].used) n++;
-    kprintf("[fs] ramfs ready, %d files\n", n);
+        int present = 0;
+        for (int i = 0; i < FS_MAX_FILES; i++) if (g_files[i].used) present++;
+
+        if (present == 0) {
+            // Brand-new disk: drop a couple of seed files so users see something.
+            seed_ram("readme.txt",
+                "Welcome to SmolOS!\n"
+                "This is SmolFS, a persistent on-disk filesystem.\n"
+                "Files survive reboots when you keep the same disk image.\n"
+                "Try: ls / cat readme.txt / write hello.txt hi there\n");
+            seed_ram("motd",   "Have a nice day on SmolOS.\n");
+            seed_ram("license","MIT License -- do whatever you want with it.\n");
+            present = 0;
+            for (int i = 0; i < FS_MAX_FILES; i++) if (g_files[i].used) present++;
+        }
+
+        kprintf("[fs] SmolFS active, %d files, mount #%u\n",
+                present, sfs_mount_count());
+    } else {
+        g_using_disk = 0;
+        seed_ram("readme.txt",
+            "Welcome to SmolOS!\n"
+            "No disk detected -- running on volatile in-RAM fallback.\n"
+            "Files will be lost on reboot until you boot with a disk.\n");
+        seed_ram("motd",    "Have a nice day on SmolOS.\n");
+        seed_ram("license", "MIT License -- do whatever you want with it.\n");
+        kprintf("[fs] ramfs fallback (no disk)\n");
+    }
 }
+
+int fs_uses_disk(void) { return g_using_disk; }
 
 fs_file_t *fs_find(const char *name) { return find_slot(name); }
 
@@ -55,9 +106,7 @@ fs_file_t *fs_create(const char *name) {
     if (f) { f->size = 0; return f; }
     f = find_free();
     if (!f) return 0;
-    int n = 0;
-    while (name[n] && n < FS_MAX_NAME - 1) { f->name[n] = name[n]; n++; }
-    f->name[n] = 0;
+    copy_name(f->name, name);
     f->size = 0;
     f->used = 1;
     return f;
@@ -70,6 +119,8 @@ int fs_write(const char *name, const void *data, uint32_t size) {
     const uint8_t *src = (const uint8_t *)data;
     for (uint32_t i = 0; i < size; i++) f->data[i] = src[i];
     f->size = size;
+
+    if (g_using_disk) sfs_write(name, data, size);
     return (int)size;
 }
 
@@ -87,13 +138,13 @@ int fs_unlink(const char *name) {
     if (!f) return -1;
     f->used = 0;
     f->size = 0;
+    if (g_using_disk) sfs_unlink(name);
     return 0;
 }
 
 int fs_list(fs_file_t **out, int max) {
     int n = 0;
-    for (int i = 0; i < FS_MAX_FILES && n < max; i++) {
+    for (int i = 0; i < FS_MAX_FILES && n < max; i++)
         if (g_files[i].used) out[n++] = &g_files[i];
-    }
     return n;
 }
