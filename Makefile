@@ -82,7 +82,15 @@ $(BUILD)/smolos.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin $(BUILD)/kernel.bin
 	dd if=$(BUILD)/stage2.bin of=$@ bs=512 seek=1  conv=notrunc status=none
 	dd if=$(BUILD)/kernel.bin of=$@ bs=512 seek=65 conv=notrunc status=none
 
-# El Torito ISO with no-emulation BIOS boot of our raw image
+# El Torito ISO with no-emulation BIOS boot of our raw image.
+# We deliberately omit -boot-info-table: that option would patch 56 bytes
+# at offset 8 of boot.bin and clobber stage1's executable code (the table
+# would land right on top of `mov ss, ax` and the rest of early setup).
+# Stage1 has no need for the table.
+# boot-load-size 4 makes the BIOS pre-load 4 * 512 = 2048 bytes (just
+# stage1) at 0x7C00; stage2 and the kernel are then read by stage1/stage2
+# via INT 13h LBA in 512-byte units, which SeaBIOS presents correctly for
+# this drive.
 $(BUILD)/smolos.iso: $(BUILD)/smolos.img
 	@mkdir -p $(BUILD)/iso
 	cp $(BUILD)/smolos.img $(BUILD)/iso/smolos.img
@@ -91,11 +99,20 @@ $(BUILD)/smolos.iso: $(BUILD)/smolos.img
 	    -b smolos.img \
 	    -no-emul-boot \
 	    -boot-load-size 4 \
-	    -boot-info-table \
 	    -o $@ \
 	    $(BUILD)/iso
 
-run: $(BUILD)/smolos.iso
+# `make run` boots the raw .img as a writeable IDE disk. This is the
+# supported path because BIOS exposes 512-byte sectors there, matching
+# our bootloaders' assumptions. CD/El Torito boot (make run-cd) currently
+# does not work — see boot/boot.asm comment for the sector-size issue.
+run: $(BUILD)/smolos.img
+	$(QEMU) -drive format=raw,file=$<,if=ide -m 256 -serial stdio
+
+# Legacy: boot the ISO from CD. Currently broken on QEMU/SeaBIOS because
+# the no-emul El Torito path presents 2048-byte sectors and our stage1
+# can't reliably re-read stage2/kernel from the CD. Kept for future fixes.
+run-cd: $(BUILD)/smolos.iso
 	$(QEMU) -cdrom $< -m 256 -boot d -serial stdio
 
 run-img: $(BUILD)/smolos.img
