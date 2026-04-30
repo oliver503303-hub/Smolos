@@ -33,6 +33,18 @@ static inline void put_px(uint32_t x, uint32_t y, color_t c) {
     }
 }
 
+static inline color_t get_px(int x, int y) {
+    if (x < 0 || y < 0 || (uint32_t)x >= g_width || (uint32_t)y >= g_height) return 0;
+    volatile uint8_t *p = g_fb + (size_t)y * g_pitch + (size_t)x * (g_bpp / 8);
+    if (g_bpp == 32) {
+        return *(volatile uint32_t *)p & 0xFFFFFF;
+    }
+    return ((color_t)p[0]) | ((color_t)p[1] << 8) | ((color_t)p[2] << 16);
+}
+
+void    gfx_put_px(int x, int y, color_t c) { put_px((uint32_t)x, (uint32_t)y, c); }
+color_t gfx_get_px(int x, int y)            { return get_px(x, y); }
+
 void gfx_clear(color_t c) {
     for (uint32_t y = 0; y < g_height; y++)
         for (uint32_t x = 0; x < g_width; x++)
@@ -93,6 +105,60 @@ void gfx_text(int x, int y, const char *s, color_t fg, color_t bg, int scale) {
         gfx_char(cx, y, *s, fg, bg, scale);
         cx += FONT_W * scale;
         s++;
+    }
+}
+
+void gfx_gradient_h(int x, int y, int w, int h, color_t a, color_t b) {
+    if (w <= 0 || h <= 0) return;
+    for (int i = 0; i < w; i++) {
+        int   ar = (a >> 16) & 0xFF, ag = (a >> 8) & 0xFF, ab = a & 0xFF;
+        int   br = (b >> 16) & 0xFF, bg = (b >> 8) & 0xFF, bb = b & 0xFF;
+        int   r  = ar + (br - ar) * i / w;
+        int   g  = ag + (bg - ag) * i / w;
+        int   bl = ab + (bb - ab) * i / w;
+        color_t c = ((color_t)r << 16) | ((color_t)g << 8) | (color_t)bl;
+        for (int j = 0; j < h; j++) put_px((uint32_t)(x + i), (uint32_t)(y + j), c);
+    }
+}
+
+// 1-pixel dotted rectangle (used for "selected"/focus indicators).
+void gfx_dotted_rect(int x, int y, int w, int h, color_t c) {
+    for (int i = 0; i < w; i += 2) {
+        put_px((uint32_t)(x + i), (uint32_t)y, c);
+        put_px((uint32_t)(x + i), (uint32_t)(y + h - 1), c);
+    }
+    for (int j = 0; j < h; j += 2) {
+        put_px((uint32_t)x, (uint32_t)(y + j), c);
+        put_px((uint32_t)(x + w - 1), (uint32_t)(y + j), c);
+    }
+}
+
+int gfx_text_width(const char *s, int scale) {
+    int n = 0;
+    while (s[n]) n++;
+    return n * 8 * scale;
+}
+
+// Like gfx_text but stops drawing chars that don't fit in maxw pixels,
+// substituting a trailing ellipsis.
+void gfx_text_clip(int x, int y, int maxw, const char *s,
+                   color_t fg, color_t bg, int scale) {
+    int  cx = x;
+    int  step = 8 * scale;
+    int  end_x = x + maxw;
+    int  i = 0;
+    while (s[i]) {
+        if (cx + step > end_x - 3 * step) {
+            // running out of room — write "..." and stop
+            for (int k = 0; k < 3 && cx + step <= end_x; k++) {
+                gfx_char(cx, y, '.', fg, bg, scale);
+                cx += step;
+            }
+            return;
+        }
+        gfx_char(cx, y, s[i], fg, bg, scale);
+        cx += step;
+        i++;
     }
 }
 

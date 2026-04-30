@@ -1,91 +1,112 @@
 # SmolOS
 
-A small but real custom 64-bit x86 operating system. Boots from BIOS into a
-VESA linear framebuffer, runs a Win98-flavoured splash + login, then drops
-into a Win98-styled desktop with a built-in terminal that talks to a real
-preemptive kernel underneath.
+A small but real custom 64-bit x86 operating system that boots from
+BIOS into a Win98-flavoured graphical desktop with a working window
+manager, mouse, and ~25 built-in apps and games.
 
-What it actually has:
+This started as a teal splash screen and a fake Win98 desktop. It is
+now a full(ish) toy OS:
 
-- **Bootloader** — two stages, BIOS INT 13h LBA disk reads, VESA linear
+- **Bootloader** — two stages, BIOS INT 13h LBA reads, VESA linear
   framebuffer mode set, identity-mapped 1 GiB long-mode entry.
-- **Physical memory manager** — 4 KiB-frame bitmap allocator over 256 MiB
-  of RAM, plus a 1 MiB bump kheap for kernel-internal structures.
-- **GDT + TSS** — kernel/user code+data and a 64-bit TSS for ring-0
-  stack switching.
-- **IDT** — all 256 vectors with named exception decoder; user-mode
-  faults kill the offending task, kernel faults blue-screen.
-- **8259 PIC remap + PIT @ 100 Hz** — drives a preemptive scheduler tick.
-- **Preemptive scheduler** — round-robin kernel tasks with private 16 KiB
-  kernel stacks, callee-save context switch, sleep/yield/exit, CR3-aware
-  switching for ring-3 tasks.
-- **Per-process page tables** — every user task gets its own PML4 that
-  shares the kernel's identity-mapped lower half but gets private
-  upper-half mappings (pml4 entry 1+) for code and stack.
-- **Ring 3 user mode** — `iretq` trampoline drops to user CS=0x1B /
-  SS=0x23, TSS rsp0 brings interrupts back to ring 0 cleanly.
-- **System calls** — `INT 0x80` with rax=nr, rdi/rsi/rdx args. Currently
-  exposes exit, write, read, getpid, yield, sleep, fsread, fswrite,
-  fslist, time, puts_gfx.
-- **Ramfs** — 32-slot in-memory filesystem with 4 KiB/file. Seeded with
-  `readme.txt`, `motd`, `license`.
-- **Interactive shell** — runs as a kernel task on top of an in-window
-  terminal. Built-ins: `help`, `clear`, `ps`, `uptime`, `ver`, `echo`,
-  `free`, `ls`, `cat`, `write`, `rm`, `touch`, `date`, `usertest`,
-  `reboot`, `panic`.
-- **Ring-3 demo** — `usertest` maps and launches an embedded
-  position-independent user program that exercises the full syscall
-  path back into the kernel.
+- **Memory** — 4 KiB-frame bitmap PMM over 256 MiB of RAM, 1 MiB bump
+  kheap for kernel-internal structures.
+- **GDT + TSS** — kernel/user code+data and a 64-bit TSS.
+- **IDT** — all 256 vectors, named exception decoder; user-mode faults
+  kill the offending task, kernel faults blue-screen.
+- **8259 PIC + PIT @ 100 Hz** — drives a preemptive scheduler.
+- **Preemptive scheduler** — round-robin kernel tasks with private
+  16 KiB kernel stacks, callee-save context switch, sleep/yield/exit,
+  CR3-aware switching.
+- **Per-process page tables** — every user task gets its own PML4 with
+  user mappings in `pml4[1]+` so processes are isolated.
+- **Ring 3** — `iretq` trampoline drops to user CS=0x1B / SS=0x23,
+  TSS rsp0 brings interrupts back to ring 0.
+- **System calls** — `INT 0x80`, 12 calls (exit, write, read, getpid,
+  yield, sleep, fsread, fswrite, fslist, time, puts_gfx).
+- **Ramfs** — 32-slot in-memory filesystem with 4 KiB/file.
+- **PS/2 mouse + software cursor** — 12x19 sprite, save-under blit so
+  the cursor repaints over everything without a back buffer.
+- **Window manager** — chrome (gradient title bars, min/max/close),
+  drag-to-move, drag-bottom-right-to-resize, focus Z-order, taskbar
+  pills, paint/key/mouse/timer/close events. ~25 apps.
 
 ## What's inside
 
 ```
 src/
   boot/
-    boot.asm       Stage 1 bootloader (MBR, 512 bytes)
-    stage2.asm     Stage 2 — sets VESA mode, enters 64-bit long mode
+    boot.asm              Stage 1 bootloader (MBR, 512 bytes)
+    stage2.asm            Stage 2 — VESA mode, long-mode, kernel load
   kernel/
-    entry.asm           64-bit kernel entry stub
-    kernel.c            kmain — boot, splash, login, desktop, sched_start
-    gfx.c               framebuffer pixels / rects / text
-    kbd.c               PS/2 keyboard (polled or IRQ-driven)
-    font.h              8x8 bitmap font
-    kernel.h            Shared types and prototypes
-    io.h                Port I/O + CPU helpers (inb/outb/cli/sti/CR3/MSR)
+    entry.asm             64-bit kernel entry stub
+    kernel.c              kmain — boot, splash, login, sched_start
+    kernel.h              shared types and prototypes
+    io.h                  port I/O + CPU helpers
+    serial.c printf.c     COM1 debug + kprintf
+    string.c              memset/memcpy/strlen/strcmp/strtok_r
+    mem.c                 PMM + kheap
+    panic.c               blue-screen kernel panic
+    gfx.c font.h          framebuffer pixels / rects / text + 8x8 font
+    kbd.c                 PS/2 keyboard (polled or IRQ-driven)
+    mouse.c cursor.c      PS/2 mouse + software cursor
+    gdt.c gdt_flush.asm   GDT + TSS
+    idt.c idt_load.asm
+    isr_stubs.asm isr.c   IDT + 256 ISR stubs + exception dispatcher
+    pic.c pit.c irq.c     8259 PIC + PIT timer + IRQ dispatch
+    task.c task_switch.asm preemptive scheduler + ctx switch
+    vmm.c                 per-process page tables
+    usermode.asm          ring-0 -> ring-3 trampoline
+    syscall.c             INT 0x80 dispatcher
+    fs.c                  ramfs
+    shell.c               legacy text-mode shell (still on COM1)
+    userblob.asm usertest.c demo ring-3 program
+    stubs.c app_stubs.c   weak placeholders (replaced as apps land)
 
-    serial.c            COM1 38400-8N1 debug output
-    printf.c            kprintf + ksnprintf
-    panic.c             Blue-screen kernel panic
-    string.c            memset / memcpy / strlen / strcmp / strtok_r
-    mem.c               PMM + kheap
+    wm.h wm.c             window manager
+    desktop.c             desktop wallpaper + icon grid
+    startmenu.c           Win98-style Start menu
+    contextmenu.c         right-click context menu
+    dialog.c              wm_msgbox + wm_prompt
+    apps.c                app registry
 
-    gdt.c gdt_flush.asm                GDT + TSS
-    idt.c idt_load.asm isr_stubs.asm   IDT + 256 ISR stubs
-    isr.c                              Exception dispatcher
-    pic.c                              8259 remap + EOI
-    pit.c                              PIT timer
-    irq.c                              IRQ dispatch table
+    app_notepad.c         Notepad — text editor
+    app_wordpad.c         WordPad — toolbar text editor
+    app_calculator.c      Calculator (fixed-point arithmetic)
+    app_paint.c           Paint — 10 tools, 28-color palette
+    app_explorer.c        Explorer / Recycle Bin / Network / Find
+    app_dialogs.c         About / Run / Help / Control Panel / Display
+    app_terminal.c        Terminal — windowed shell
+    app_dosprompt.c       MS-DOS Prompt — themed shell
+    app_clock.c           Clock + calendar
+    app_charmap.c         Character Map
+    app_volume.c          Volume Control
+    app_imageviewer.c     Image Viewer
+    app_sysmon.c          System Monitor (CPU/memory graphs)
+    app_sysinfo.c         System Information (5 tabs)
+    app_taskman.c         Task Manager / Close Program
+    app_tour.c            Welcome to SmolOS tour wizard
 
-    task.c task_switch.asm             Preemptive scheduler + ctx switch
-    vmm.c                              Per-process page tables
-    usermode.asm                       Ring-0 -> Ring-3 trampoline
-    syscall.c                          INT 0x80 dispatcher
-    fs.c                               Ramfs
-    shell.c                            In-window terminal + builtins
-    usertest.c userblob.asm            Demo ring-3 program
+    app_minesweeper.c     Minesweeper (16x16, 40 mines)
+    app_solitaire.c       Klondike Solitaire
+    app_tetris.c          Tetris with 7 piece types
+    app_snake.c           Snake
+    app_reversi.c         Reversi vs CPU
+    app_pong.c            Pong vs CPU
+    app_tictactoe.c       Tic-Tac-Toe (minimax CPU)
+    app_breakout.c        Breakout
+    app_memorymatch.c     Memory Match (concentration)
+    app_maze.c            Maze (recursive backtracker)
+    app_life.c            Conway's Game of Life
 
-    stubs.c                            Weak stubs (legacy, replaced)
-
-    linker.ld                          Kernel link script
-Makefile           Build pipeline (.bin -> .img -> .iso)
+    linker.ld             Kernel link script
+build/                    Bootable artifacts (.bin/.img/.iso/.o/.elf)
+Makefile                  Build pipeline
 ```
 
-## Quick start (Linux)
+## Quick start
 
 ### 1. Install build tools
-
-You need `nasm`, a `x86_64-elf` cross-compiler, `xorriso`, and (for
-testing) `qemu-system-x86_64`.
 
 ```bash
 sudo apt update
@@ -124,16 +145,43 @@ make run-img    # boots smolos.img as IDE HDD with COM1 -> stdio
 You should see:
 
 1. `SmolOS booting...` from the BIOS console (real mode).
-2. The screen switches to graphics mode.
-3. A teal screen with the **SMOLOS** ASCII logo and a progress bar.
-4. A Win98-style login dialog with `user` pre-filled. Type any password
-   and press **Enter**.
-5. A teal desktop with four icons, a slim welcome banner, a black
-   terminal pane, and a Start-bar at the bottom showing your username
-   and a live clock.
-6. The terminal accepts commands. Try `help`, `ls`, `cat readme.txt`,
-   `ps`, `usertest`. Boot/debug logs stream over COM1 (visible in your
-   terminal because of `-serial stdio`).
+2. Graphics mode + the SMOLOS ASCII splash + progress bar.
+3. Win98-style login dialog with `user` pre-filled. Press **Enter**.
+4. The Welcome / Tour wizard auto-opens — flip through the pages or
+   click Skip to dismiss.
+5. The Win98 desktop: wallpaper, icon grid, Start menu in the bottom
+   left, taskbar with running-app pills and a live clock.
+
+## What you can do
+
+- **Click Start** — Programs / Games / Documents / Settings + Find,
+  Help, Run, Log Off, Shut Down.
+- **Double-click desktop icons** — My Computer, Documents, Recycle
+  Bin, Network, Notepad, Calculator, Paint, Minesweeper, Solitaire,
+  Terminal — to launch the app.
+- **Right-click the desktop** — context menu with Open Explorer / New
+  Paint document / Refresh / Display Properties / About SmolOS.
+- **Drag a window's title bar** — to move it.
+- **Drag the bottom-right corner** — to resize.
+- **Click the X** — closes; **[]** — maximize/restore; **_** — minimize.
+- **Click a taskbar pill** — focus + restore the window.
+
+## Apps & games
+
+| Productivity        | Games           | System            |
+| ------------------- | --------------- | ----------------- |
+| Notepad             | Minesweeper     | Explorer          |
+| WordPad             | Solitaire       | Recycle Bin       |
+| Paint               | Tetris          | Network           |
+| Calculator          | Snake           | Find              |
+| Charmap             | Reversi         | Control Panel     |
+| Image Viewer        | Pong            | Display Properties|
+| Volume Control      | Tic-Tac-Toe     | About SmolOS      |
+| Clock + Calendar    | Breakout        | Run...            |
+| Terminal            | Memory Match    | Help              |
+| MS-DOS Prompt       | Maze            | Task Manager      |
+| System Monitor      | Game of Life    | System Info       |
+|                     |                 | Tour              |
 
 ## Architecture
 
@@ -160,9 +208,8 @@ You should see:
        gdt_init / idt_init / pic_remap                    (interrupts off)
        draw_splash / do_login                             (polled keyboard)
        kbd_irq_install / pit_init(100) / pic_unmask(0)    (sti)
-       syscall_init / fs_init
-       draw_desktop
-       sched_init -> spawn idle/clock/shell -> sched_start
+       syscall_init / fs_init / mouse_init
+       sched_init -> spawn idle + wm -> sched_start
                        |
                        v
 [scheduler]
@@ -172,31 +219,25 @@ You should see:
    - tss.rsp0 = current task's kernel stack on every switch
                        |
                        v
-[ring 3 (when usertest is run)]
-   user_iretq_trampoline iretqs to USER_CS:USER_RIP with USER_DS / RSP
-   user code issues INT 0x80 with rax=nr, rdi/rsi/rdx=args
-   isr_common saves regs -> isr_dispatch -> syscall_dispatch
-   return value patched into the saved rax, iretq back to ring 3
+[wm task]
+   60 Hz event loop: sample mouse + keyboard, hit-test windows, drag
+   chrome, dispatch wm_evt_paint / mouse_down / mouse_up / key /
+   timer / close to the focused window's handler. The taskbar +
+   Start menu + context menu live here.
 ```
 
 ## Customising
 
-- **Default username**: edit `do_login()` in `src/kernel/kernel.c`
-  (`char user[64] = "user";`).
-- **Colour scheme**: edit the `COL_*` defines in `src/kernel/kernel.h`
-  and the `gfx_clear(COL_TEAL)` calls.
-- **Splash logo**: edit the `logo[]` array in `src/kernel/kernel.c`.
-- **More syscalls**: add a number to the enum in
-  `src/kernel/syscall.c` and a case in `syscall_dispatch`.
-- **More shell commands**: add a `cmd_*` in `src/kernel/shell.c` and
-  wire it up in `run_command`.
-- **More seeded files**: extend `fs_init` in `src/kernel/fs.c`.
+- **Default username**: edit `do_login()` in `src/kernel/kernel.c`.
+- **Wallpaper**: edit `draw_wallpaper()` in `src/kernel/desktop.c`.
+- **Add an app**: write `app_foo.c` exposing `foo_launch()`, register
+  it in `apps.c`, add an entry in `startmenu.c`.
+- **Add a syscall**: extend the enum + switch in `syscall.c`.
 
 ## Running in Proxmox
 
-`smolos.iso` is a standard BIOS-bootable ISO and works fine on Proxmox
-VE. Same setup as the original SmolOS — SeaBIOS, no UEFI, IDE CD,
-256 MiB RAM, no network needed.
+`smolos.iso` is a standard BIOS-bootable ISO. SeaBIOS, no UEFI, IDE
+CD, 256 MiB RAM, no network needed.
 
 ## Licence
 

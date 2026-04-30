@@ -30,6 +30,9 @@ void irq_dispatch(isr_frame_t *f) {
         case 1:                 // PS/2 keyboard
             kbd_irq_handler();
             break;
+        case 12:                // PS/2 mouse
+            mouse_irq_handler();
+            break;
         default:
             break;
     }
