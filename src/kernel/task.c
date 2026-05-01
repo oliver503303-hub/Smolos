@@ -225,15 +225,19 @@ void sched_tick(void) {
 }
 
 void task_sleep_ms(uint32_t ms) {
+    // PIT runs at 100 Hz so one tick is 10 ms. Round up so sub-tick
+    // sleeps actually wait a tick instead of returning immediately.
+    uint64_t ticks = ((uint64_t)ms * 100 + 999) / 1000;
+    if (ms > 0 && ticks == 0) ticks = 1;
+
     if (!g_started) {
-        // before sched is up, just busy-wait on PIT
-        uint64_t end = pit_ticks() + (ms * 100) / 1000;
+        uint64_t end = pit_ticks() + ticks;
         while (pit_ticks() < end) { __asm__ __volatile__("pause"); }
         return;
     }
     task_t *t = task_current();
     if (!t) return;
-    t->wake_tick = pit_ticks() + (ms * 100) / 1000;
+    t->wake_tick = pit_ticks() + ticks;
     t->state = TASK_SLEEPING;
     sched_yield();
 }
