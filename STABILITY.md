@@ -114,7 +114,7 @@ touch any canonical address.
 
 ### 5. The framebuffer is not reserved in PMM
 
-`pmm_init` marks `[0x200000 .. 0x10000000)` as free without consulting
+`pmm_init` marks `[0x400000 .. 0x40000000)` as free without consulting
 the VBE info block. If the linear framebuffer base lands inside that
 range — common on real hardware, and possible on some QEMU VBE modes
 — `pmm_alloc_frame` can hand out the framebuffer to a process. The
