@@ -311,6 +311,38 @@ disk if you want SmolFS to persist files between reboots — only the
 first 64 MiB are touched, but the v1.0 spec asks for 32 GiB so future
 SmolFS revisions have room to grow without breaking the contract.
 
+## Pi-hole Edition
+
+There's a second, **headless** edition of the same kernel that boots
+straight into a DNS sinkhole — no login, no WM, just a status panel
+and a UDP/53 responder. It runs on the same Proxmox VM spec as the
+desktop edition.
+
+```bash
+make PIHOLE=1            # build the Pi-hole edition ISO + IMG
+make run-pihole          # boot it under QEMU with hostfwd udp::5353-:53
+```
+
+The shipped binary lives in `versions/pihole-v1.0/` and has its own
+`README.md`, `proxmox.md`, `specs.md`, `BUILD.md`, and `changes.md`
+— exactly like the desktop releases.
+
+The Pi-hole edition:
+
+- Listens on UDP/53, suffix-matches every A/AAAA query against an
+  in-memory blocklist of 43 ad-tech / telemetry domains.
+- Synthesises `0.0.0.0` / `::` (TTL 60) for blocked queries; forwards
+  everything else to the upstream resolver learned via DHCP and
+  relays the reply verbatim back to the client.
+- Falls back to NXDOMAIN on a 3 s upstream timeout.
+- Is hardened for unattended operation: bounded forward table, no
+  allocator on the hot path, strict DNS-parser bounds checks,
+  passive ARP learning so first replies don't drop, and a watchdog
+  task that auto-reboots the VM if the main loop stalls > 30 s.
+
+See `versions/pihole-v1.0/README.md` for the full description and
+`versions/VERSIONS.md` for the parallel-versioning scheme.
+
 ## Licence
 
 MIT — do whatever you want with it.

@@ -32,6 +32,14 @@ CFLAGS  := -ffreestanding -fno-stack-protector -fno-pic -mno-red-zone \
            -O2 -nostdlib -fno-builtin -std=gnu11
 LDFLAGS := -nostdlib -static -T $(SRC)/kernel/linker.ld
 
+# `make PIHOLE=1` switches kernel.c onto the headless DNS-sinkhole
+# boot path. Same kernel sources, same .iso layout, same Proxmox VM
+# spec — only the boot behaviour changes (no login, no WM, just the
+# pihole_main_task + watchdog).
+ifeq ($(PIHOLE),1)
+CFLAGS += -DPIHOLE_BUILD
+endif
+
 C_SRCS   := $(wildcard $(SRC)/kernel/*.c)
 ASM_SRCS := $(wildcard $(SRC)/kernel/*.asm)
 
@@ -137,6 +145,25 @@ run-disk: $(BUILD)/smolos.iso $(BUILD)/smolos.img
 # matching the pre-network behaviour for parity testing.
 run-nonet: $(BUILD)/smolos.img
 	$(QEMU) -drive format=raw,file=$<,if=ide -m 1024 -serial stdio
+
+# --- Pi-hole edition convenience targets ---
+# `make pihole` rebuilds the kernel with -DPIHOLE_BUILD and writes a
+# fresh smolos.iso / smolos.img with the headless DNS-sinkhole boot
+# path. The output ISO is the same shape as the desktop edition, so
+# the Proxmox spec is unchanged — drop it on a CD and boot.
+.PHONY: pihole run-pihole
+pihole:
+	$(MAKE) clean
+	$(MAKE) PIHOLE=1 all
+
+# Boot the Pi-hole edition under QEMU and forward host:5353 -> guest:53
+# so a host `dig @127.0.0.1 -p 5353 ads.example.com` round-trips
+# through the sinkhole. virtio-net + slirp DHCP is identical to the
+# desktop edition.
+run-pihole: pihole
+	$(QEMU) -drive format=raw,file=$(BUILD)/smolos.img,if=ide -m 1024 \
+	        -serial stdio \
+	        -nic user,model=virtio-net-pci,hostfwd=udp::5353-:53
 
 clean:
 	rm -rf $(BUILD)
