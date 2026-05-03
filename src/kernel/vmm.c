@@ -50,8 +50,11 @@ uint64_t vmm_new_address_space(void) {
     uint64_t *dst = phys_to_virt(pa);
     uint64_t *src = phys_to_virt(kpml4);
     // Copy the lower 256 entries (lower half) so user code sees the
-    // kernel's identity-mapped 0..1 GiB. Upper half stays 0.
-    for (int i = 0; i < 512; i++) dst[i] = src[i];
+    // kernel's identity-mapped 0..1 GiB. Upper half stays 0 — the
+    // kernel doesn't currently use it, and copying it would leak any
+    // future kernel-only mappings into a user PML4.
+    for (int i = 0; i < 256; i++) dst[i] = src[i];
+    for (int i = 256; i < 512; i++) dst[i] = 0;
     return pa;
 }
 
@@ -106,7 +109,31 @@ void vmm_map(uint64_t pml4_pa, uint64_t va, uint64_t pa, uint64_t flags) {
 }
 
 void vmm_destroy_address_space(uint64_t pml4_pa) {
-    // We don't recursively free user-mapped frames here (no
-    // bookkeeping). Just return the PML4 to PMM.
+    // Walk the user half of the PML4 and free every PDPT/PD/PT we
+    // allocated during vmm_map. The kernel half is shared (entries 0..255
+    // come from kernel PML4) and must NOT be freed.
+    //
+    // Mapped data frames themselves are owned by the caller, not by us;
+    // we still don't free them, but we no longer leak the page-table
+    // pages on every user-task exit.
+    if (!pml4_pa) return;
+    uint64_t *pml4 = phys_to_virt(pml4_pa);
+    for (int i = 256; i < 512; i++) {
+        uint64_t pml4e = pml4[i];
+        if (!(pml4e & PTE_P)) continue;
+        uint64_t *pdpt = phys_to_virt(pml4e & ~0xFFFULL);
+        for (int j = 0; j < 512; j++) {
+            uint64_t pdpe = pdpt[j];
+            if (!(pdpe & PTE_P) || (pdpe & PTE_PS)) continue;
+            uint64_t *pd = phys_to_virt(pdpe & ~0xFFFULL);
+            for (int k = 0; k < 512; k++) {
+                uint64_t pde = pd[k];
+                if (!(pde & PTE_P) || (pde & PTE_PS)) continue;
+                pmm_free_frame(pde & ~0xFFFULL);
+            }
+            pmm_free_frame(pdpe & ~0xFFFULL);
+        }
+        pmm_free_frame(pml4e & ~0xFFFULL);
+    }
     pmm_free_frame(pml4_pa);
 }

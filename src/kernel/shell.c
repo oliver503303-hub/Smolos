@@ -163,11 +163,20 @@ static void cmd_cat(const char *name) {
     if (!name) { shell_print("usage: cat <file>"); return; }
     fs_file_t *f = fs_find(name);
     if (!f) { shell_print("no such file"); return; }
-    char buf[FS_MAX_SIZE + 1];
+    // Stream the file in 256-byte chunks so we don't park ~4 KiB on a
+    // 16 KiB kernel stack (which has no guard page below it). This used
+    // to copy the whole file into a stack buffer that was almost a
+    // quarter of the available stack.
     uint32_t n = f->size < FS_MAX_SIZE ? f->size : FS_MAX_SIZE;
-    for (uint32_t i = 0; i < n; i++) buf[i] = (char)f->data[i];
-    buf[n] = 0;
-    shell_print(buf);
+    char chunk[257];
+    uint32_t off = 0;
+    while (off < n) {
+        uint32_t take = n - off > 256 ? 256 : n - off;
+        for (uint32_t i = 0; i < take; i++) chunk[i] = (char)f->data[off + i];
+        chunk[take] = 0;
+        shell_print(chunk);
+        off += take;
+    }
 }
 
 static void cmd_write(int argc, char *argv[]) {
