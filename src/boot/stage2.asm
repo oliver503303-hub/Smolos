@@ -112,9 +112,12 @@ stage2_start:
 .kload_loop:
     push    cx                               ; preserve outer chunk counter
 
-    ; Per-chunk retry loop
-    mov     cx, DISK_RETRIES
+    ; Per-chunk retry loop. We track which retry we're on in
+    ; [retry_no] so the diag dump can show "retry = N/3" when the
+    ; chunk eventually gives up.
+    mov     byte [retry_no], 0
 .retry:
+    inc     byte [retry_no]
     mov     si, kernel_dap
     mov     ah, 0x42
     mov     dl, [boot_drive]
@@ -125,7 +128,8 @@ stage2_start:
     xor     ah, ah
     mov     dl, [boot_drive]
     int     0x13
-    loop    .retry
+    cmp     byte [retry_no], DISK_RETRIES
+    jb      .retry
     pop     cx                               ; restore stack before bailing
     jmp     load_err
 
@@ -154,13 +158,65 @@ stage2_start:
     call    enter_long_mode
     ; never returns
 
+; ----------------------------------------------------------------------
+;   load_err — pretty-print the disk failure context before halting.
+;
+; Format (matches the v1.3 P5 spec — one line per field so the diag is
+; legible on a 80x25 BIOS console):
+;
+;   stage2: disk read failed
+;     drive  = 0xNN
+;     lba    = NNNNNNNN
+;     count  = NN
+;     ah     = 0xNN
+;     retry  = N/3
+;
+; Without these fields all you got from a flaky boot was "AH=01" — fine
+; for a developer who knows the DAP layout cold, useless to anyone else.
+; ----------------------------------------------------------------------
 load_err:
-    mov     si, msg_err
+    mov     si, msg_diag_hdr
+    call    print16
+
+    mov     si, msg_diag_drive
+    call    print16
+    mov     al, [boot_drive]
+    call    print_hex8
+    mov     si, msg_crlf
+    call    print16
+
+    mov     si, msg_diag_lba
+    call    print16
+    mov     eax, [kernel_dap + 8]
+    call    print_dec32
+    mov     si, msg_crlf
+    call    print16
+
+    mov     si, msg_diag_count
+    call    print16
+    movzx   eax, word [kernel_dap + 2]
+    call    print_dec32
+    mov     si, msg_crlf
+    call    print16
+
+    mov     si, msg_diag_ah
     call    print16
     mov     al, [last_err]
     call    print_hex8
     mov     si, msg_crlf
     call    print16
+
+    mov     si, msg_diag_retry
+    call    print16
+    movzx   eax, byte [retry_no]
+    call    print_dec32
+    mov     al, '/'
+    call    print_char
+    movzx   eax, byte [disk_retry_max]
+    call    print_dec32
+    mov     si, msg_crlf
+    call    print16
+
 hang16:
     cli
     hlt
@@ -268,6 +324,54 @@ print_hex8:
     mov     ah, 0x0E
     mov     bx, 0x0007
     int     0x10
+    call    dbg_putc
+    ret
+
+; Print AL as a single character via BIOS teletype + debug port.
+print_char:
+    pusha
+    mov     ah, 0x0E
+    mov     bx, 0x0007
+    int     0x10
+    call    dbg_putc
+    popa
+    ret
+
+; Print EAX as an unsigned 32-bit decimal. EAX==0 prints "0"; otherwise
+; we strip leading zeros. We push each digit (low->high) onto the stack,
+; then pop them back in reverse to produce most-significant-first order.
+; NASM auto-emits the 0x66 operand-size prefix so `div ecx` works in
+; 16-bit code.
+print_dec32:
+    pushad
+    mov     ecx, 10
+    xor     edi, edi          ; edi = pushed digit count
+    test    eax, eax
+    jnz     .loop
+    push    word 0            ; EAX==0 -> single '0' digit
+    inc     edi
+    jmp     .emit_setup
+.loop:
+    test    eax, eax
+    jz      .emit_setup
+    xor     edx, edx
+    div     ecx               ; edx = eax % 10, eax = eax / 10
+    push    dx
+    inc     edi
+    jmp     .loop
+.emit_setup:
+    ; Pop and print one digit at a time. Using print_char keeps the
+    ; BIOS bx/ax dance contained.
+.emit_loop:
+    test    edi, edi
+    jz      .done
+    pop     ax
+    add     al, '0'
+    call    print_char
+    dec     edi
+    jmp     .emit_loop
+.done:
+    popad
     ret
 
 ; ----------------------------------------------------------------------
@@ -640,9 +744,11 @@ long_mode_entry:
 ; ----------------------------------------------------------------------
 ;   Data
 ; ----------------------------------------------------------------------
-boot_drive  db 0
-try_mode    dw 0
-last_err    db 0
+boot_drive       db 0
+try_mode         dw 0
+last_err         db 0
+retry_no         db 0
+disk_retry_max   db DISK_RETRIES
 
 msg_s2          db "stage2 entered", 13, 10, 0
 msg_kload       db "loading kernel...", 13, 10, 0
@@ -651,11 +757,19 @@ msg_hdr_ok      db "kernel header ok", 13, 10, 0
 msg_hdr_magic   db "stage2 panic: kernel header magic mismatch (not SMOLKERN)", 13, 10, 0
 msg_hdr_ver     db "stage2 panic: kernel header version unsupported", 13, 10, 0
 msg_lm          db "entering long mode", 13, 10, 0
-msg_err         db "stage2 disk err AH=", 0
 msg_vesa_err    db "VESA mode set failed!", 13, 10, 0
 msg_nocpuid     db "no CPUID!", 13, 10, 0
 msg_nolm        db "no long mode!", 13, 10, 0
 msg_crlf        db 13, 10, 0
+
+; v1.3: rich disk-failure diagnostic. One field per line so it stays
+; legible on a stock 80-column BIOS console.
+msg_diag_hdr    db "stage2: disk read failed", 13, 10, 0
+msg_diag_drive  db "  drive  = 0x", 0
+msg_diag_lba    db "  lba    = ", 0
+msg_diag_count  db "  count  = ", 0
+msg_diag_ah     db "  ah     = 0x", 0
+msg_diag_retry  db "  retry  = ", 0
 
 ; "SMOLKERN" — compared byte-by-byte against the loaded image's first 8
 ; bytes. Defined as raw bytes (not a string + null) so a future renamer
