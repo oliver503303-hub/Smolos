@@ -208,15 +208,22 @@ void kmain(boot_info_t *bi) {
             SMOLOS_NAME, SMOLOS_EDITION_DESKTOP,
             SMOLOS_VERSION_TAG, SMOLOS_BUILD_DATE);
 #endif
-    kprintf("[boot] fb=%p %ux%u %ubpp\n",
-            (void *)bi->fb_addr, bi->width, bi->height, bi->bpp);
+    kprintf("[boot] fb=%p %ux%u %ubpp flags=0x%x\n",
+            (void *)bi->fb_addr, bi->width, bi->height, bi->bpp, bi->flags);
 
     gfx_init(bi);
+    if (boot_text_only()) {
+        tcon_init(bi);
+        tcon_puts(SMOLOS_NAME " " SMOLOS_VERSION_TAG
+                  " - text-only fallback (VESA unavailable)\n");
+        tcon_puts("ramfs (volatile, no GUI)\n\n");
+    }
     pmm_init();
     // Fence off the linear framebuffer before anyone allocates from PMM.
     // On real hardware (and some QEMU VBE modes) the FB lands inside
     // [PMM_BASE..PMM_LIMIT) and would otherwise be handed out to apps.
-    pmm_reserve_range(gfx_fb_phys(), gfx_fb_size());
+    if (!boot_text_only())
+        pmm_reserve_range(gfx_fb_phys(), gfx_fb_size());
     kheap_init();
 
     // Bring up the interrupt machinery (still masked) and install a real
@@ -227,7 +234,7 @@ void kmain(boot_info_t *bi) {
     pic_remap();
 
 #ifdef PIHOLE_BUILD
-    draw_pihole_splash();
+    if (!boot_text_only()) draw_pihole_splash();
     // No login on the Pi-hole edition — it's headless. The username
     // string is only used to label the legacy text shell, which we
     // don't spawn either; "pihole" is purely cosmetic for kprintf.
@@ -236,10 +243,18 @@ void kmain(boot_info_t *bi) {
     for (int i = 0; i < n; i++) g_user[i] = u[i];
     g_user[n] = 0;
 #else
-    // Login is still polled — IRQs are off here.
-    draw_splash();
-    do_login(g_user, sizeof(g_user));
-    kprintf("[boot] login ok, user='%s'\n", g_user);
+    if (boot_text_only()) {
+        // No splash, no login. The text-mode build is a developer /
+        // recovery shell; auto-login as 'user' and skip straight in.
+        const char *u = "user";
+        int un = 0; while (u[un]) { g_user[un] = u[un]; un++; }
+        g_user[un] = 0;
+    } else {
+        // Login is still polled — IRQs are off here.
+        draw_splash();
+        do_login(g_user, sizeof(g_user));
+        kprintf("[boot] login ok, user='%s'\n", g_user);
+    }
 #endif
 
     // Switch to IRQ-driven keyboard now that IDT is up, plus PIT @ 100 Hz.
@@ -268,6 +283,17 @@ void kmain(boot_info_t *bi) {
     // Install the UDP/53 hook + reset stats before any tasks start so
     // that the very first inbound DNS query lands on the real handler.
     pihole_init();
+#endif
+
+#ifndef PIHOLE_BUILD
+    if (boot_text_only()) {
+        // No scheduler in text-only mode — PIT IRQ is unmasked but the
+        // tick handler is harmless without a sched_start. Run the text
+        // shell directly on the boot stack and never return.
+        extern void text_shell_run(void);
+        text_shell_run();
+        for (;;) hlt();
+    }
 #endif
 
     // Stand up the scheduler. The window manager owns the desktop and

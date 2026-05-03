@@ -9,13 +9,23 @@
 
 // Boot info struct populated by stage2 at physical address 0x9000.
 // Layout MUST match src/boot/stage2.asm.
+//
+// In graphics mode (the common case) fb_addr points at the VBE LFB,
+// width/height are pixels, and bpp is 24 or 32.
+//
+// In v1.3 text-only fallback (BIOS rejected every VBE mode) bpp=0 and
+// flags bit 0 is set; fb_addr=0xB8000, width=80 (columns), height=25
+// (rows), pitch=160 (bytes per row). The kernel notices the flag and
+// brings up a text shell instead of the graphical desktop.
+#define BOOT_FLAG_TEXT_ONLY 0x1
+
 typedef struct __attribute__((packed)) {
-    uint64_t fb_addr;   // linear framebuffer physical address
-    uint32_t pitch;     // bytes per scanline
-    uint32_t width;     // pixels
-    uint32_t height;    // pixels
-    uint32_t bpp;       // bits per pixel (24 or 32)
-    uint32_t reserved;
+    uint64_t fb_addr;   // linear framebuffer / 0xB8000 physical address
+    uint32_t pitch;     // bytes per scanline / per text row
+    uint32_t width;     // pixels (graphics) or columns (text)
+    uint32_t height;    // pixels (graphics) or rows    (text)
+    uint32_t bpp;       // bits per pixel (24/32) or 0 in text mode
+    uint32_t flags;     // BOOT_FLAG_*
 } boot_info_t;
 
 // Color helpers — input is 0xRRGGBB.
@@ -103,6 +113,16 @@ void    *kzalloc(size_t n);
 void     kfree(void *p);
 uint64_t kheap_total_bytes(void);
 uint64_t kheap_used_bytes(void);
+
+// ----- boot mode query (set by gfx_init based on boot_info flags) -----
+int      boot_text_only(void);
+
+// ----- tcon.c — VGA text-mode console (only used when text_only) -----
+void     tcon_init(boot_info_t *bi);
+void     tcon_clear(void);
+void     tcon_putc(char c);
+void     tcon_puts(const char *s);
+void     tcon_set_attr(uint8_t attr);   // colour byte (0x0F = white on black)
 
 // ----- gfx.c -----
 void     gfx_init(boot_info_t *);

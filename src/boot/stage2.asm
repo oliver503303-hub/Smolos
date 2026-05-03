@@ -420,6 +420,11 @@ check_cpu:
 
 ; ----------------------------------------------------------------------
 ;   VESA setup
+;
+; Walks the candidate VBE mode list and sets the first mode that returns
+; a usable LFB at the requested bit depth. Falls back to setup_text_mode
+; (VGA text 80x25) if no LFB mode works — this is the v1.3 P6 fallback
+; that lets the kernel still come up on BIOSes that flat-out reject VBE.
 ; ----------------------------------------------------------------------
 setup_vesa:
     pusha
@@ -494,15 +499,47 @@ setup_vesa:
     movzx   eax, byte [vbe_mode_info + 25]
     mov     [di+20], eax
 
+    ; flags: bit 0 = text_only. Not text mode here, so 0.
     mov     dword [di+24], 0
 
     popa
     ret
 
 .vesa_fail:
+    ; Don't halt — fall through to VGA text 0x03. The kernel will
+    ; notice the text_only flag and skip gfx/wm.
     mov     si, msg_vesa_err
     call    print16
-    jmp     hang16
+    popa
+    jmp     setup_text_mode
+
+; ----------------------------------------------------------------------
+;   setup_text_mode — VGA text 80x25, 16 colour, framebuffer @ 0xB8000.
+;
+; Boot info layout in text mode:
+;   fb_addr = 0xB8000   (each cell = char byte + attr byte)
+;   pitch   = 160       (80 cols * 2 bytes)
+;   width   = 80        (columns, NOT pixels)
+;   height  = 25        (rows)
+;   bpp     = 0         (signal to gfx_init that this isn't a pixel FB)
+;   flags   = 1         (bit 0 = text_only)
+; ----------------------------------------------------------------------
+setup_text_mode:
+    pusha
+    ; INT 10h AH=00 AL=03: set 80x25 16-colour text mode.
+    mov     ax, 0x0003
+    int     0x10
+
+    mov     di, BOOTINFO_ADDR
+    mov     dword [di],     0xB8000
+    mov     dword [di+4],   0
+    mov     dword [di+8],   160
+    mov     dword [di+12],  80
+    mov     dword [di+16],  25
+    mov     dword [di+20],  0
+    mov     dword [di+24],  1            ; flags: text_only
+    popa
+    ret
 
 ; ----------------------------------------------------------------------
 ;   Enter long mode

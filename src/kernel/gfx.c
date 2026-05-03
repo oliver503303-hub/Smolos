@@ -1,4 +1,10 @@
 // SmolOS framebuffer primitives — pixels, rects, text.
+//
+// In v1.3 text-only fallback (BOOT_FLAG_TEXT_ONLY) we DON'T initialise
+// any framebuffer at all. gfx_w/gfx_h return 0 so every existing
+// `if (W && H)` guard already in the codebase (e.g. panic.c) skips the
+// graphics path. New code should also call boot_text_only() to branch
+// before laying out a window.
 
 #include "kernel.h"
 #include "font.h"
@@ -8,14 +14,24 @@ static uint32_t g_pitch;
 static uint32_t g_width;
 static uint32_t g_height;
 static uint32_t g_bpp;
+static int      g_text_only;
 
 void gfx_init(boot_info_t *bi) {
+    if (bi->flags & BOOT_FLAG_TEXT_ONLY) {
+        g_text_only = 1;
+        // tcon_init owns the text framebuffer. Leave the gfx state at
+        // zero so gfx_w()/gfx_h() return 0 and every consumer skips.
+        return;
+    }
+    g_text_only = 0;
     g_fb     = (volatile uint8_t *)bi->fb_addr;
     g_pitch  = bi->pitch;
     g_width  = bi->width;
     g_height = bi->height;
     g_bpp    = bi->bpp;
 }
+
+int boot_text_only(void) { return g_text_only; }
 
 uint64_t gfx_fb_phys(void)  { return (uint64_t)(uintptr_t)g_fb; }
 uint64_t gfx_fb_size(void)  { return (uint64_t)g_pitch * (uint64_t)g_height; }
