@@ -58,7 +58,11 @@ uint32_t ata_total_sectors(void) { return g_sectors; }
 const char *ata_model(void)  { return g_model; }
 
 int ata_read_sectors(uint32_t lba, uint32_t count, void *buf) {
-    if (!g_present || count == 0 || count > 255) return -1;
+    if (!g_present || !buf || count == 0 || count > 255) return -1;
+    // LBA28 covers 0..2^28-1. Reject anything past that — the drive
+    // would silently use only the bottom 28 bits and read the wrong
+    // sector. Real LBA48 support would require different opcodes.
+    if (lba >= (1u << 28) || (uint64_t)lba + count > (1u << 28)) return -1;
 
     outb(ATA_PRI_DRIVE, 0xE0 | ((lba >> 24) & 0x0F));
     ata_io_wait();
@@ -77,7 +81,8 @@ int ata_read_sectors(uint32_t lba, uint32_t count, void *buf) {
 }
 
 int ata_write_sectors(uint32_t lba, uint32_t count, const void *buf) {
-    if (!g_present || count == 0 || count > 255) return -1;
+    if (!g_present || !buf || count == 0 || count > 255) return -1;
+    if (lba >= (1u << 28) || (uint64_t)lba + count > (1u << 28)) return -1;
 
     outb(ATA_PRI_DRIVE, 0xE0 | ((lba >> 24) & 0x0F));
     ata_io_wait();

@@ -136,11 +136,13 @@ static void cal_op(cal_state_t *s, char op) {
 // integer sqrt via binary search; returns floor(sqrt(n)).
 static int64_t isqrt_i(int64_t n) {
     if (n < 2) return n;
-    int64_t lo = 0, hi = 0x100000000LL, r = 0;
+    int64_t lo = 1, hi = 0x100000000LL, r = 0;
     while (lo <= hi) {
-        int64_t mid = (lo + hi) / 2;
-        if (mid <= n / (mid > 0 ? mid : 1)) { r = mid; lo = mid + 1; }
-        else hi = mid - 1;
+        int64_t mid = lo + (hi - lo) / 2;
+        // mid >= 1 here, so n / mid is well-defined. Use mid <= n/mid
+        // to test mid*mid <= n without risking 64-bit overflow.
+        if (mid <= n / mid) { r = mid; lo = mid + 1; }
+        else                  hi = mid - 1;
     }
     return r;
 }
