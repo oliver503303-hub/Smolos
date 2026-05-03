@@ -20,13 +20,33 @@
 #define BOOT_FLAG_TEXT_ONLY 0x1
 
 typedef struct __attribute__((packed)) {
-    uint64_t fb_addr;   // linear framebuffer / 0xB8000 physical address
-    uint32_t pitch;     // bytes per scanline / per text row
-    uint32_t width;     // pixels (graphics) or columns (text)
-    uint32_t height;    // pixels (graphics) or rows    (text)
-    uint32_t bpp;       // bits per pixel (24/32) or 0 in text mode
-    uint32_t flags;     // BOOT_FLAG_*
+    uint64_t fb_addr;     // linear framebuffer / 0xB8000 physical address
+    uint32_t pitch;       // bytes per scanline / per text row
+    uint32_t width;       // pixels (graphics) or columns (text)
+    uint32_t height;      // pixels (graphics) or rows    (text)
+    uint32_t bpp;         // bits per pixel (24/32) or 0 in text mode
+    uint32_t flags;       // BOOT_FLAG_*
+    uint32_t mmap_addr;   // physical addr of mmap_entry_t[] from INT 15h E820
+    uint32_t mmap_count;  // number of entries (0 = no map; PMM falls back)
 } boot_info_t;
+
+// One entry of the BIOS E820 memory map, as captured by stage2. Layout
+// matches the on-disk INT 15h record (ACPI 3.0+ — first 20 bytes are
+// the legacy struct; +20 is the extended attribute word).
+//
+// type values per ACPI:
+//   1 = usable RAM
+//   2 = reserved
+//   3 = ACPI reclaimable
+//   4 = ACPI NVS
+//   5 = bad memory
+typedef struct __attribute__((packed)) {
+    uint64_t base;
+    uint64_t length;
+    uint32_t type;
+    uint32_t attrs;
+} mmap_entry_t;
+#define MMAP_TYPE_USABLE 1
 
 // Color helpers — input is 0xRRGGBB.
 typedef uint32_t color_t;
@@ -102,6 +122,7 @@ void panic(const char *msg) __attribute__((noreturn));
 // ----- mem.c -----
 #define PAGE_SIZE 4096
 void     pmm_init(void);
+void     pmm_consume_e820(const mmap_entry_t *entries, uint32_t n);
 void     pmm_reserve_range(uint64_t pa, uint64_t size);
 uint64_t pmm_alloc_frame(void);
 void     pmm_free_frame(uint64_t pa);

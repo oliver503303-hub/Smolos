@@ -33,6 +33,17 @@
 %define KERNEL_SECTORS  1024       ; up to 512 KiB of kernel
 %define KERNEL_BUFFER   0x10000    ; low-memory load buffer (real-mode reachable)
 %define BOOTINFO_ADDR   0x9000     ; struct for kernel
+
+; v1.3 P1: BIOS E820 memory map. We dump the BIOS view of physical RAM
+; into a fixed buffer right after the bootinfo struct so the kernel can
+; build its PMM bitmap from real holes instead of assuming flat 1 GiB.
+;
+; Each entry is 24 bytes (ACPI 3.0+ extended size). MMAP_MAX entries fit
+; in 768 bytes — well clear of stage2 (0x8000..0x10000) and the kernel
+; load buffer at 0x10000.
+%define MMAP_ADDR       0x9100
+%define MMAP_MAX        32
+%define MMAP_ENTRY_SZ   24
 ; Page tables live below stage2 (0x8000) and below stage1's stack
 ; (0x7BF0), well clear of the kernel low buffer (0x10000) and the final
 ; kernel load address (0x100000). PMM manages physical memory from
@@ -95,6 +106,10 @@ stage2_start:
     mov     dl, [boot_drive]
     int     0x13
     pop     dx
+
+    ; --- Walk INT 15h E820 to capture the BIOS memory map. Done before
+    ; --- VESA / long-mode setup so we never lose real-mode access.
+    call    do_e820
 
     ; --- Load kernel into low buffer ---
     mov     si, msg_kload
@@ -419,6 +434,63 @@ check_cpu:
     jmp     hang16
 
 ; ----------------------------------------------------------------------
+;   do_e820 — walk INT 15h E820 and store entries at MMAP_ADDR.
+;
+; Out:  [mmap_count] = number of entries written (0..MMAP_MAX).
+;
+; Each entry is 24 bytes:
+;   +0  u64 base
+;   +8  u64 length
+;   +16 u32 type   (1 = usable RAM)
+;   +20 u32 attrs  (ACPI 3.0+; we pre-zero, BIOS may overwrite)
+;
+; Some BIOSes return zero-length entries; we skip them. Some return CF=1
+; on the *first* call meaning "E820 unsupported" — we just record 0 and
+; let the kernel fall back to its legacy flat assumption.
+; ----------------------------------------------------------------------
+do_e820:
+    pusha
+    push    es
+
+    xor     ax, ax
+    mov     es, ax
+    mov     di, MMAP_ADDR
+
+    xor     ebx, ebx                      ; continuation = 0 (start)
+    xor     bp, bp                        ; bp = entry count
+.loop:
+    ; Pre-zero the ACPI 3.0+ extended attrs so a BIOS that doesn't
+    ; touch them leaves a sane "valid + non-volatile cleared" word.
+    mov     dword [es:di + 20], 1
+    mov     edx, 0x534D4150               ; 'SMAP'
+    mov     eax, 0xE820
+    mov     ecx, 24
+    int     0x15
+    jc      .done                         ; first-call CF=1 -> unsupported
+    cmp     eax, 0x534D4150
+    jne     .done
+    cmp     ecx, 20
+    jb      .skip                         ; bogus entry size
+
+    ; Skip zero-length entries (common BIOS quirk).
+    mov     eax, [es:di + 8]
+    or      eax, [es:di + 12]
+    jz      .skip
+
+    add     di, MMAP_ENTRY_SZ
+    inc     bp
+    cmp     bp, MMAP_MAX
+    jae     .done
+.skip:
+    test    ebx, ebx
+    jnz     .loop
+.done:
+    mov     [mmap_count], bp
+    pop     es
+    popa
+    ret
+
+; ----------------------------------------------------------------------
 ;   VESA setup
 ;
 ; Walks the candidate VBE mode list and sets the first mode that returns
@@ -502,6 +574,11 @@ setup_vesa:
     ; flags: bit 0 = text_only. Not text mode here, so 0.
     mov     dword [di+24], 0
 
+    ; v1.3 P1: pass the e820 map.
+    mov     dword [di+28], MMAP_ADDR
+    movzx   eax, word [mmap_count]
+    mov     [di+32], eax
+
     popa
     ret
 
@@ -538,6 +615,10 @@ setup_text_mode:
     mov     dword [di+16],  25
     mov     dword [di+20],  0
     mov     dword [di+24],  1            ; flags: text_only
+    ; v1.3 P1: pass the e820 map (same as the VESA path).
+    mov     dword [di+28],  MMAP_ADDR
+    movzx   eax, word [mmap_count]
+    mov     [di+32], eax
     popa
     ret
 
@@ -786,6 +867,7 @@ try_mode         dw 0
 last_err         db 0
 retry_no         db 0
 disk_retry_max   db DISK_RETRIES
+mmap_count       dw 0
 
 msg_s2          db "stage2 entered", 13, 10, 0
 msg_kload       db "loading kernel...", 13, 10, 0

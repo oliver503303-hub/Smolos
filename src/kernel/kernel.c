@@ -219,6 +219,11 @@ void kmain(boot_info_t *bi) {
         tcon_puts("ramfs (volatile, no GUI)\n\n");
     }
     pmm_init();
+    // v1.3 P1: feed the BIOS E820 map. With a real map, PMM only frees
+    // bits that the BIOS marked as type=1 usable, so PCI MMIO holes
+    // and ACPI reclaim regions never get handed out.
+    pmm_consume_e820((const mmap_entry_t *)(uintptr_t)bi->mmap_addr,
+                     bi->mmap_count);
     // Fence off the linear framebuffer before anyone allocates from PMM.
     // On real hardware (and some QEMU VBE modes) the FB lands inside
     // [PMM_BASE..PMM_LIMIT) and would otherwise be handed out to apps.
