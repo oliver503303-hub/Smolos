@@ -68,6 +68,11 @@ void vmm_map(uint64_t pml4_pa, uint64_t va, uint64_t pa, uint64_t flags) {
 
     if (!(pml4[i4] & PTE_P)) {
         uint64_t t = alloc_table();
+        // PMM exhaustion in the middle of a vmm_map walk used to silently
+        // store 0 as a table address; the next dereference would walk
+        // through phys 0 (real-mode IVT etc.) and corrupt arbitrary memory
+        // before faulting. Make it loud instead.
+        if (!t) panic("vmm_map: PMM exhausted (PDPT)");
         pml4[i4] = t | PTE_P | PTE_RW | (flags & PTE_US);
     } else {
         // ensure US is propagated up if we're mapping a user page
@@ -78,6 +83,7 @@ void vmm_map(uint64_t pml4_pa, uint64_t va, uint64_t pa, uint64_t flags) {
     uint64_t i3 = pdpt_idx(va);
     if (!(pdpt[i3] & PTE_P)) {
         uint64_t t = alloc_table();
+        if (!t) panic("vmm_map: PMM exhausted (PD)");
         pdpt[i3] = t | PTE_P | PTE_RW | (flags & PTE_US);
     } else {
         if (pdpt[i3] & PTE_PS) {
@@ -93,6 +99,7 @@ void vmm_map(uint64_t pml4_pa, uint64_t va, uint64_t pa, uint64_t flags) {
     uint64_t i2 = pd_idx(va);
     if (!(pd[i2] & PTE_P)) {
         uint64_t t = alloc_table();
+        if (!t) panic("vmm_map: PMM exhausted (PT)");
         pd[i2] = t | PTE_P | PTE_RW | (flags & PTE_US);
     } else {
         if (pd[i2] & PTE_PS) {

@@ -131,11 +131,13 @@ static void rect_sub(const sm_entry_t *sub, int *x, int *y, int *w, int *h) {
 }
 
 static void draw_panel(int x, int y, int w, int h) {
-    wm_draw_panel_raised(x, y, w, h);
-    // dark vertical strip on the left (Win98 visual identity)
-    gfx_fill(x + 2, y + 2, SM_GUTTER, h - 4, 0x000080);
-    gfx_text(x + 4, y + h - 30,
-             "SmolOS", COL_WHITE, 0x000080, 2);
+    // v1.0 Ubuntu look: flat aubergine panel with orange brand strip.
+    gfx_fill(x, y, w, h, COL_AUBERGINE);
+    gfx_rect(x, y, w, h, COL_AUBERGINE_MID);
+    gfx_fill(x + 2, y + 2, SM_GUTTER, h - 4, COL_LAUNCHER_BG);
+    gfx_fill(x + 2, y + 2, 4, h - 4, COL_UBUNTU_ORANGE);
+    gfx_text(x + SM_GUTTER - 28, y + h - 28,
+             "Ubuntu", COL_WHITE, COL_LAUNCHER_BG, 1);
 }
 
 static void draw_main(void) {
@@ -148,20 +150,20 @@ static void draw_main(void) {
         int ry = y + 4 + i * SM_ROW_H;
         int rw = w - SM_GUTTER - 8;
         if (i == g_main_hover) {
-            gfx_fill(rx, ry, rw, SM_ROW_H - 2, 0x000080);
+            gfx_fill(rx, ry, rw, SM_ROW_H - 2, COL_UBUNTU_ORANGE);
             const sm_entry_t *e = &main_menu[i];
             if (e->label) gfx_text(rx + 8, ry + (SM_ROW_H - 2 - 8) / 2,
-                                   e->label, COL_WHITE, 0x000080, SM_FONT_SCALE);
+                                   e->label, COL_WHITE, COL_UBUNTU_ORANGE, SM_FONT_SCALE);
         } else if (!main_menu[i].label) {
-            // separator
-            wm_draw_separator_h(rx, ry + SM_ROW_H / 2 - 1, rw);
+            // separator (one orange pixel line)
+            gfx_hline(rx, ry + SM_ROW_H / 2 - 1, rw, COL_AUBERGINE_MID);
         } else {
             gfx_text(rx + 8, ry + (SM_ROW_H - 2 - 8) / 2,
-                     main_menu[i].label, COL_BLACK, COL_LIGHT_GRAY, SM_FONT_SCALE);
+                     main_menu[i].label, COL_WHITE, COL_AUBERGINE, SM_FONT_SCALE);
         }
         if (main_menu[i].kind && !strcmp(main_menu[i].kind, "submenu")) {
-            color_t c = (i == g_main_hover) ? COL_WHITE : COL_BLACK;
-            color_t bg = (i == g_main_hover) ? 0x000080 : COL_LIGHT_GRAY;
+            color_t c = COL_WHITE;
+            color_t bg = (i == g_main_hover) ? COL_UBUNTU_ORANGE : COL_AUBERGINE;
             gfx_text(rx + rw - 16, ry + (SM_ROW_H - 2 - 8) / 2, ">", c, bg, 1);
         }
     }
@@ -171,20 +173,21 @@ static void draw_submenu(void) {
     if (!g_sub_active) return;
     int x, y, w, h;
     rect_sub(g_sub_active, &x, &y, &w, &h);
-    wm_draw_panel_raised(x, y, w, h);
+    gfx_fill(x, y, w, h, COL_AUBERGINE);
+    gfx_rect(x, y, w, h, COL_AUBERGINE_MID);
     int n = sub_count(g_sub_active);
     for (int i = 0; i < n; i++) {
         int rx = x + 4;
         int ry = y + 4 + i * SM_ROW_H;
         int rw = w - 8;
         if (i == g_sub_hover) {
-            gfx_fill(rx, ry, rw, SM_ROW_H - 2, 0x000080);
+            gfx_fill(rx, ry, rw, SM_ROW_H - 2, COL_UBUNTU_ORANGE);
             const sm_entry_t *e = &g_sub_active[i];
             if (e->label) gfx_text(rx + 8, ry + (SM_ROW_H - 2 - 8) / 2,
-                                   e->label, COL_WHITE, 0x000080, 1);
+                                   e->label, COL_WHITE, COL_UBUNTU_ORANGE, 1);
         } else if (g_sub_active[i].label) {
             gfx_text(rx + 8, ry + (SM_ROW_H - 2 - 8) / 2,
-                     g_sub_active[i].label, COL_BLACK, COL_LIGHT_GRAY, 1);
+                     g_sub_active[i].label, COL_WHITE, COL_AUBERGINE, 1);
         }
     }
 }

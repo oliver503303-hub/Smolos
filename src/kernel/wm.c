@@ -19,7 +19,11 @@ static int      g_next_id = 1;
 static int      g_focused = -1;
 static int      g_global_dirty = 1;     // full repaint required
 
-#define MAX_APPS 32
+// Was 32 — silently truncated the registry after the 32nd registration so
+// the last five apps (Maze, Tour, SystemInfo, Files, MusicBox,
+// PCIInspector) never appeared in wm_app_find lookups. Bumped to 64 so
+// the start-menu / desktop launchers can actually find every shipped app.
+#define MAX_APPS 64
 static wm_app_t g_apps[MAX_APPS];
 static int      g_app_count = 0;
 
@@ -224,8 +228,9 @@ void wm_draw_separator_v(int x, int y, int h) {
 }
 
 void wm_draw_titlebar(int x, int y, int w, int h, const char *title, int active) {
-    color_t left  = active ? 0x000080 : 0x808080;
-    color_t right = active ? 0x1084D0 : 0xC0C0C0;
+    // Ubuntu-style chrome: aubergine on focus, cool grey when inactive.
+    color_t left  = active ? COL_AUBERGINE      : 0x707070;
+    color_t right = active ? COL_AUBERGINE_MID  : COL_COOL_GREY;
     gfx_gradient_h(x, y, w, h, left, right);
     gfx_text(x + 6, y + (h - 8) / 2,
              title, COL_WHITE, left, 1);
@@ -250,12 +255,12 @@ static void draw_window(window_t *w) {
     // outer raised panel
     wm_draw_panel_raised(w->x, w->y, w->w, w->h);
 
-    // title bar gradient
+    // title bar gradient — aubergine when focused, grey when not (v1.0 Ubuntu look)
     int tx = w->x + WM_BORDER;
     int ty = w->y + WM_BORDER;
     int tw = w->w - 2 * WM_BORDER;
-    color_t left  = w->focused ? 0x000080 : 0x808080;
-    color_t right = w->focused ? 0x1084D0 : 0xA0A0A0;
+    color_t left  = w->focused ? COL_AUBERGINE     : 0x707070;
+    color_t right = w->focused ? COL_AUBERGINE_MID : COL_COOL_GREY;
     gfx_gradient_h(tx, ty, tw, WM_TITLE_H, left, right);
     gfx_text(tx + 6, ty + (WM_TITLE_H - 8) / 2 + 1,
              w->title, COL_WHITE, left, 1);
@@ -477,37 +482,42 @@ static int start_btn_rect(int *x, int *y, int *w, int *h) {
 static int g_clock_x, g_clock_y, g_clock_w, g_clock_h;
 
 void taskbar_set_clock(const char *s) {
-    gfx_fill(g_clock_x, g_clock_y, g_clock_w, g_clock_h, COL_LIGHT_GRAY);
-    wm_draw_panel_sunken(g_clock_x, g_clock_y, g_clock_w, g_clock_h);
+    // Ubuntu-style top-bar clock: aubergine background, white text.
+    gfx_fill(g_clock_x, g_clock_y, g_clock_w, g_clock_h, COL_AUBERGINE);
     gfx_text(g_clock_x + 8, g_clock_y + (g_clock_h - 8) / 2,
-             s, COL_BLACK, COL_LIGHT_GRAY, 1);
+             s, COL_WHITE, COL_AUBERGINE, 1);
 }
 
 static void draw_taskbar(void) {
     int W = (int)gfx_w(), H = (int)gfx_h();
     int ty = H - WM_TASKBAR_H;
-    gfx_fill(0, ty, W, WM_TASKBAR_H, COL_LIGHT_GRAY);
-    gfx_hline(0, ty, W, COL_WHITE);
+    // Ubuntu Unity-style "launcher" bar: solid dark aubergine with a
+    // brighter top edge. No 3-D bevel — flat is the Ubuntu look.
+    gfx_fill(0, ty, W, WM_TASKBAR_H, COL_AUBERGINE);
+    gfx_hline(0, ty, W, COL_AUBERGINE_MID);
+    gfx_hline(0, ty + 1, W, COL_AUBERGINE_MID);
 
-    // Start button
+    // Start button — Ubuntu logo placeholder (orange tile with three dots).
     int sx, sy, sw, sh;
     start_btn_rect(&sx, &sy, &sw, &sh);
-    wm_draw_panel_raised(sx, sy, sw, sh);
+    gfx_fill(sx, sy, sw, sh, COL_UBUNTU_ORANGE);
+    gfx_rect(sx, sy, sw, sh, COL_UBUNTU_ORANGE_LT);
     int fsz = 14, fx = sx + 6, fy = sy + (sh - fsz) / 2;
-    gfx_fill(fx,         fy,         fsz/2, fsz/2, COL_RED);
-    gfx_fill(fx + fsz/2, fy,         fsz/2, fsz/2, COL_GREEN);
-    gfx_fill(fx,         fy + fsz/2, fsz/2, fsz/2, COL_ELECTRIC);
-    gfx_fill(fx + fsz/2, fy + fsz/2, fsz/2, fsz/2, COL_YELLOW);
-    gfx_text(sx + 28, sy + (sh - 8) / 2, "Start", COL_BLACK, COL_LIGHT_GRAY, 1);
+    // Three white dots in a triangle — minimal Ubuntu Circle of Friends nod.
+    gfx_fill(fx + 2, fy + 1, 3, 3, COL_WHITE);
+    gfx_fill(fx + 9, fy + 4, 3, 3, COL_WHITE);
+    gfx_fill(fx + 2, fy + 8, 3, 3, COL_WHITE);
+    gfx_text(sx + 28, sy + (sh - 8) / 2, "Apps", COL_WHITE, COL_UBUNTU_ORANGE, 1);
 
-    // System tray (clock pill) on the right
+    // System tray (clock pill) on the right — flat aubergine.
     g_clock_w = 90; g_clock_h = sh;
     g_clock_x = W - g_clock_w - 4; g_clock_y = sy;
-    wm_draw_panel_sunken(g_clock_x, g_clock_y, g_clock_w, g_clock_h);
+    gfx_fill(g_clock_x, g_clock_y, g_clock_w, g_clock_h, COL_AUBERGINE);
     gfx_text(g_clock_x + 8, g_clock_y + (g_clock_h - 8) / 2,
-             "--:--:--", COL_BLACK, COL_LIGHT_GRAY, 1);
+             "--:--:--", COL_WHITE, COL_AUBERGINE, 1);
 
-    // Window pills between Start and clock
+    // Window pills between Start and clock — Unity-style flat tiles
+    // with an orange underline on the focused one.
     int px = sx + sw + 6;
     int pmax = g_clock_x - 12;
     for (int i = 0; i < g_z_count; i++) {
@@ -515,12 +525,12 @@ static void draw_taskbar(void) {
         if (!w->used || !w->visible) continue;
         int pw = 140;
         if (px + pw > pmax) break;
+        color_t bg = (w->focused && !w->minimized) ? COL_AUBERGINE_MID : COL_AUBERGINE;
+        gfx_fill(px, sy, pw, sh, bg);
         if (w->focused && !w->minimized)
-            wm_draw_panel_sunken(px, sy, pw, sh);
-        else
-            wm_draw_panel_raised(px, sy, pw, sh);
+            gfx_fill(px, sy + sh - 3, pw, 3, COL_UBUNTU_ORANGE);
         gfx_text_clip(px + 6, sy + (sh - 8) / 2, pw - 12,
-                      w->title, COL_BLACK, COL_LIGHT_GRAY, 1);
+                      w->title, COL_WHITE, bg, 1);
         px += pw + 4;
     }
 }

@@ -9,8 +9,12 @@ static void put_uint(uint64_t v, int base, int upper, int width, char pad) {
     char buf[32];
     int i = 0;
     const char *digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+    // Cap width so a hostile or buggy format like "%999d" can't walk past
+    // the end of `buf`. 31 leaves room for the largest 64-bit decimal
+    // (20 digits) plus padding without ever overflowing the stack buffer.
+    if (width > (int)sizeof(buf) - 1) width = (int)sizeof(buf) - 1;
     if (v == 0) buf[i++] = '0';
-    while (v) { buf[i++] = digits[v % base]; v /= base; }
+    while (v && i < (int)sizeof(buf)) { buf[i++] = digits[v % base]; v /= base; }
     while (i < width) buf[i++] = pad;
     while (i--) serial_putc(buf[i]);
 }
@@ -105,6 +109,9 @@ int ksnprintf(char *out, size_t cap, const char *fmt, ...) {
 
         char numbuf[32];
         int  ni = 0;
+        // Same cap as put_uint: refuse pathological widths that would
+        // walk past numbuf and corrupt the stack.
+        if (width > (int)sizeof(numbuf) - 1) width = (int)sizeof(numbuf) - 1;
 
         switch (*fmt) {
             case 'c': EMIT((char)__builtin_va_arg(ap, int)); break;
@@ -121,7 +128,7 @@ int ksnprintf(char *out, size_t cap, const char *fmt, ...) {
                 // overflow UB (-INT64_MIN as int64_t is undefined).
                 uint64_t uv = neg ? -(uint64_t)v : (uint64_t)v;
                 if (uv == 0) numbuf[ni++] = '0';
-                while (uv) { numbuf[ni++] = '0' + (uv % 10); uv /= 10; }
+                while (uv && ni < (int)sizeof(numbuf)) { numbuf[ni++] = '0' + (uv % 10); uv /= 10; }
                 if (neg) { EMIT('-'); if (width) width--; }
                 while (ni < width) numbuf[ni++] = pad;
                 while (ni--) EMIT(numbuf[ni]);
@@ -130,7 +137,7 @@ int ksnprintf(char *out, size_t cap, const char *fmt, ...) {
             case 'u': {
                 uint64_t v = longflag ? __builtin_va_arg(ap, uint64_t) : __builtin_va_arg(ap, uint32_t);
                 if (v == 0) numbuf[ni++] = '0';
-                while (v) { numbuf[ni++] = '0' + (v % 10); v /= 10; }
+                while (v && ni < (int)sizeof(numbuf)) { numbuf[ni++] = '0' + (v % 10); v /= 10; }
                 while (ni < width) numbuf[ni++] = pad;
                 while (ni--) EMIT(numbuf[ni]);
                 break;
@@ -139,7 +146,7 @@ int ksnprintf(char *out, size_t cap, const char *fmt, ...) {
                 const char *digits = (*fmt == 'X') ? "0123456789ABCDEF" : "0123456789abcdef";
                 uint64_t v = longflag ? __builtin_va_arg(ap, uint64_t) : __builtin_va_arg(ap, uint32_t);
                 if (v == 0) numbuf[ni++] = '0';
-                while (v) { numbuf[ni++] = digits[v & 0xF]; v >>= 4; }
+                while (v && ni < (int)sizeof(numbuf)) { numbuf[ni++] = digits[v & 0xF]; v >>= 4; }
                 while (ni < width) numbuf[ni++] = pad;
                 while (ni--) EMIT(numbuf[ni]);
                 break;

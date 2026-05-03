@@ -13,14 +13,16 @@ void panic(const char *msg) {
     cli();
     kprintf("\n*** KERNEL PANIC: %s ***\n", msg);
 
-    // best-effort blue screen
+    // v1.0: aubergine "purple screen of death" rather than the Win98 BSOD.
     int W = (int)gfx_w(), H = (int)gfx_h();
     if (W && H) {
-        gfx_fill(0, 0, W, H, COL_BLUE);
-        gfx_text(40, 40, "SmolOS - kernel panic", COL_WHITE, COL_BLUE, 3);
-        gfx_text(40, 110, msg, COL_WHITE, COL_BLUE, 2);
+        gfx_fill(0, 0, W, H, COL_AUBERGINE);
+        gfx_fill(0, 0, W, 8, COL_UBUNTU_ORANGE);
+        gfx_fill(0, H - 8, W, 8, COL_UBUNTU_ORANGE);
+        gfx_text(40, 40, "SmolOS - kernel panic", COL_WHITE, COL_AUBERGINE, 3);
+        gfx_text(40, 110, msg, COL_WHITE, COL_AUBERGINE, 2);
         gfx_text(40, H - 60,
-            "System halted. Power-cycle to reboot.", COL_WHITE, COL_BLUE, 1);
+            "System halted. Power-cycle to reboot.", COL_COOL_GREY, COL_AUBERGINE, 1);
     }
     for (;;) hlt();
 }

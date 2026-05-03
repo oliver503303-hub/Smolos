@@ -23,98 +23,93 @@ static const char *logo[] = {
 
 static void draw_splash(void) {
     int W = (int)gfx_w(), H = (int)gfx_h();
-    gfx_clear(COL_TEAL);
+    // Aubergine background — kept very minimal so the splash works
+    // identically on real HW, KVM, and slow TCG without display.
+    gfx_clear(COL_AUBERGINE);
 
-    // logo area centered, scale 2 -> each char = 16px wide, 16px tall
-    int scale = 2;
-    int char_w = 8 * scale;
-    int char_h = 8 * scale;
-    int rows = sizeof(logo) / sizeof(logo[0]);
-    int max_cols = strlen_(logo[0]);
-    int logo_w = char_w * max_cols;
-    int logo_h = char_h * rows;
-    int lx = (W - logo_w) / 2;
-    int ly = H / 2 - logo_h - 40;
+    // Brand caption near the top.
+    const char *brand = "SmolOS Ubuntu Edition";
+    int brand_w = strlen_(brand) * 8 * 2;
+    gfx_text_t((W - brand_w) / 2, H / 2 - 40, brand, COL_WHITE, 2);
 
-    for (int i = 0; i < rows; i++)
-        gfx_text_t(lx, ly + i * char_h, logo[i], COL_WHITE, scale);
+    // Version + tagline below.
+    const char *tag = "v1.0  -  starting up...";
+    int tag_w = strlen_(tag) * 8;
+    gfx_text_t((W - tag_w) / 2, H / 2, tag, COL_COOL_GREY, 1);
 
-    // tagline
-    const char *tag = "Starting up...";
-    int tag_w = strlen_(tag) * 8 * 2;
-    gfx_text_t((W - tag_w) / 2, ly + logo_h + 20, tag, COL_WHITE, 2);
-
-    // progress bar frame
-    int pbw = 400, pbh = 24;
+    // Brief animated orange bar so the screen shows life. Kept short
+    // so do_login is reachable quickly on every backend.
+    int pbw = 400, pbh = 8;
     int px = (W - pbw) / 2;
-    int py = ly + logo_h + 80;
-    gfx_fill(px, py, pbw, pbh, COL_LIGHT_GRAY);
-    gfx_bevel(px, py, pbw, pbh, true);
-
-    // animate bar fill from 0 to 100%
-    for (int p = 0; p <= pbw - 4; p += 8) {
-        gfx_fill(px + 2, py + 2, p, pbh - 4, COL_ELECTRIC);
-        delay(2000000);
+    int py = H / 2 + 30;
+    for (int step = 0; step <= 8; step++) {
+        gfx_fill(px, py, pbw * step / 8, pbh, COL_UBUNTU_ORANGE);
+        delay(50000);
     }
-    delay(20000000);
 }
 
 // ----------------------------------------------------------------------
 // Login screen
 // ----------------------------------------------------------------------
 static void draw_login_chrome(int W, int H, const char *user, const char *pwmask) {
-    gfx_clear(COL_TEAL);
+    // Aubergine background — Ubuntu greeter look.
+    gfx_clear(COL_AUBERGINE);
+    // Top brand strip
+    gfx_fill(0, 0, W, 32, COL_AUBERGINE_DARK);
+    gfx_text(20, 12, "SmolOS Ubuntu Edition v1.0", COL_WHITE, COL_AUBERGINE_DARK, 1);
+    gfx_fill(W - 100, 0, 100, 32, COL_UBUNTU_ORANGE);
+    gfx_text(W - 90, 12, "v1.0", COL_WHITE, COL_UBUNTU_ORANGE, 2);
 
     // login dialog box
-    int bw = 480, bh = 240;
+    int bw = 520, bh = 280;
     int bx = (W - bw) / 2;
     int by = (H - bh) / 2;
 
-    gfx_fill(bx, by, bw, bh, COL_LIGHT_GRAY);
-    gfx_bevel(bx, by, bw, bh, false);
+    gfx_fill(bx, by, bw, bh, COL_AUBERGINE_MID);
+    gfx_rect(bx, by, bw, bh, COL_UBUNTU_ORANGE);
 
     // title bar
-    int tbh = 24;
-    gfx_fill(bx + 3, by + 3, bw - 6, tbh, COL_BLUE);
-    gfx_text(bx + 10, by + 11, "Welcome to SmolOS", COL_WHITE, COL_BLUE, 1);
+    int tbh = 32;
+    gfx_fill(bx, by, bw, tbh, COL_AUBERGINE_DARK);
+    gfx_text(bx + 14, by + 12, "Sign in to SmolOS", COL_WHITE, COL_AUBERGINE_DARK, 1);
 
     // labels
-    gfx_text(bx + 30, by + 60,  "Username:", COL_BLACK, COL_LIGHT_GRAY, 2);
-    gfx_text(bx + 30, by + 110, "Password:", COL_BLACK, COL_LIGHT_GRAY, 2);
+    gfx_text(bx + 30, by + 70,  "Username:", COL_WHITE, COL_AUBERGINE_MID, 2);
+    gfx_text(bx + 30, by + 130, "Password:", COL_WHITE, COL_AUBERGINE_MID, 2);
 
     // username field
-    int fx = bx + 200, fy = by + 56;
-    int fw = 240,      fh = 28;
+    int fx = bx + 220, fy = by + 66;
+    int fw = 260,      fh = 28;
     gfx_fill(fx, fy, fw, fh, COL_WHITE);
-    gfx_bevel(fx, fy, fw, fh, true);
+    gfx_rect(fx, fy, fw, fh, COL_UBUNTU_ORANGE);
     gfx_text(fx + 6, fy + 6, user, COL_BLACK, COL_WHITE, 2);
 
     // password field
-    int px = bx + 200, py = by + 106;
+    int px = bx + 220, py = by + 126;
     gfx_fill(px, py, fw, fh, COL_WHITE);
-    gfx_bevel(px, py, fw, fh, true);
+    gfx_rect(px, py, fw, fh, COL_UBUNTU_ORANGE);
     gfx_text(px + 6, py + 6, pwmask, COL_BLACK, COL_WHITE, 2);
 
-    // OK button
-    int ow = 100, oh = 30;
+    // OK button — orange Ubuntu accent
+    int ow = 120, oh = 36;
     int ox = bx + bw - ow - 30;
-    int oy = by + bh - oh - 20;
-    gfx_fill(ox, oy, ow, oh, COL_LIGHT_GRAY);
-    gfx_bevel(ox, oy, ow, oh, false);
-    gfx_text(ox + 36, oy + 8, "OK", COL_BLACK, COL_LIGHT_GRAY, 2);
+    int oy = by + bh - oh - 24;
+    gfx_fill(ox, oy, ow, oh, COL_UBUNTU_ORANGE);
+    gfx_rect(ox, oy, ow, oh, COL_UBUNTU_ORANGE_LT);
+    gfx_text(ox + 36, oy + 12, "Sign In", COL_WHITE, COL_UBUNTU_ORANGE, 1);
 
     // hint
-    gfx_text(bx + 30, by + bh - 28, "Press ENTER to log in",
-             COL_DARK_GRAY, COL_LIGHT_GRAY, 1);
+    gfx_text(bx + 30, by + bh - 32, "Press ENTER to sign in (any password ok)",
+             COL_COOL_GREY, COL_AUBERGINE_MID, 1);
 }
 
 // Returns when login is "successful"; fills `user_out` with the typed username.
 static void do_login(char *user_out, int user_max) {
     int W = (int)gfx_w(), H = (int)gfx_h();
 
-    // pre-filled username "user" (per build config)
-    char user[64] = "user";
-    int  ulen = 4;
+    // pre-filled username "ubuntu" (per v1.0 build config)
+    char user[64] = "ubuntu";
+    int  ulen = 6;
     char pw[64]   = {0};
     int  plen = 0;
     char pwmask[64] = {0};

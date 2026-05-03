@@ -18,7 +18,10 @@ extern void kprintf(const char *, ...);
 
 #define PAGE_SIZE        4096
 #define PMM_BASE         0x00200000ULL    // 2 MiB - leaves stage2 + early tables alone
-#define PMM_LIMIT        0x10000000ULL    // 256 MiB cap (matches QEMU default RAM)
+// v1.0: bumped from 256 MiB to 1 GiB. Stage2 identity-maps the first
+// 4 GiB with 2 MiB huge pages, so the whole [PMM_BASE..PMM_LIMIT) range
+// is reachable from the kernel without us having to walk the page tables.
+#define PMM_LIMIT        0x40000000ULL    // 1 GiB cap
 #define PMM_FRAMES       ((PMM_LIMIT - PMM_BASE) / PAGE_SIZE)
 #define PMM_BITMAP_BYTES (PMM_FRAMES / 8)
 
@@ -125,32 +128,39 @@ uint64_t pmm_free_count_frames(void) { return pmm_free_count; }
 uint64_t pmm_total_frames(void)      { return pmm_total_count; }
 
 // ----------------------------------------------------------------------
-// kmalloc — simple bump allocator inside a 1 MiB chunk we grab from PMM.
-// Good enough for kernel-internal small bookkeeping. Not a real heap.
+// kmalloc — simple bump allocator inside a contiguous chunk we grab from
+// PMM. Good enough for kernel-internal small bookkeeping. Not a real
+// heap. v1.0 bumps the size from 1 MiB to 8 MiB to comfortably absorb
+// the 32-bit bitmap (4 KiB), 1 GiB PMM bookkeeping, and any future
+// user-task PML4s without ever bumping into the cap.
 // ----------------------------------------------------------------------
+#define KHEAP_FRAMES 2048
+#define KHEAP_BYTES  ((size_t)KHEAP_FRAMES * PAGE_SIZE)
+
 static uint8_t *kheap_base;
 static uint8_t *kheap_top;
 static uint8_t *kheap_end;
 
 void kheap_init(void) {
-    // Grab 256 frames = 1 MiB of contiguous heap. The PMM cursor is
-    // monotonic at this point (kheap_init runs once at boot before
-    // anything else allocates), so consecutive frames really are
-    // contiguous. Failing here means the bitmap is broken; panic loudly
-    // rather than letting a NULL kheap_base wander into kmalloc.
+    // Grab KHEAP_FRAMES of contiguous heap. The PMM cursor is monotonic
+    // at this point (kheap_init runs once at boot before anything else
+    // allocates), so consecutive frames really are contiguous. Failing
+    // here means the bitmap is broken; panic loudly rather than letting
+    // a NULL kheap_base wander into kmalloc.
     uint64_t base = pmm_alloc_frame();
     if (!base) panic("kheap_init: PMM returned NULL for first frame");
     uint64_t prev = base;
-    for (int i = 1; i < 256; i++) {
+    for (int i = 1; i < KHEAP_FRAMES; i++) {
         uint64_t f = pmm_alloc_frame();
-        if (!f) panic("kheap_init: PMM exhausted before 1 MiB");
+        if (!f) panic("kheap_init: PMM exhausted before kheap fill");
         if (f != prev + PAGE_SIZE) panic("kheap_init: non-contiguous frames");
         prev = f;
     }
     kheap_base = (uint8_t *)base;
     kheap_top  = kheap_base;
-    kheap_end  = kheap_base + 256 * PAGE_SIZE;
-    kprintf("[kheap] %p .. %p (1 MiB)\n", kheap_base, kheap_end);
+    kheap_end  = kheap_base + KHEAP_BYTES;
+    kprintf("[kheap] %p .. %p (%lu MiB)\n",
+            kheap_base, kheap_end, (unsigned long)(KHEAP_BYTES >> 20));
 }
 
 void *kmalloc(size_t n) {

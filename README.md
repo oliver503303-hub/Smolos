@@ -1,17 +1,22 @@
-# SmolOS
+# SmolOS — Ubuntu Edition v1.0
 
 A small but real custom 64-bit x86 operating system that boots from
-BIOS into a Win98-flavoured graphical desktop with a working window
+BIOS into an Ubuntu-flavoured graphical desktop with a working window
 manager, mouse, persistent on-disk storage, and ~30 built-in apps and
-games.
+games. v1.0 is the first **major** release: 1 GiB-capable PMM, 8 MiB
+SmolFS, the entire chrome reskinned in Ubuntu's aubergine + orange
+palette, a sweep of security/correctness fixes (vmm null-table
+checks, printf width caps, smolfs bounded name compares, kbd reader
+barriers, BSS-zero-trashes-RDI bug in entry.asm), and the wm app
+registry expanded so every shipped app actually shows up.
 
 This started as a teal splash screen and a fake Win98 desktop. It is
 now a full(ish) toy OS:
 
 - **Bootloader** — two stages, BIOS INT 13h LBA reads, VESA linear
-  framebuffer mode set, identity-mapped 1 GiB long-mode entry.
-- **Memory** — 4 KiB-frame bitmap PMM over 256 MiB of RAM, 1 MiB bump
-  kheap for kernel-internal structures.
+  framebuffer mode set, identity-mapped 4 GiB long-mode entry.
+- **Memory** — 4 KiB-frame bitmap PMM over **1 GiB** of RAM, **8 MiB**
+  bump kheap for kernel-internal structures.
 - **GDT + TSS** — kernel/user code+data and a 64-bit TSS.
 - **IDT** — all 256 vectors, named exception decoder; user-mode faults
   kill the offending task, kernel faults blue-screen.
@@ -34,11 +39,12 @@ now a full(ish) toy OS:
   classified by class code and vendor table.
 - **ATA PIO disk driver** — IDENTIFY + 28-bit LBA reads/writes against
   the primary IDE master.
-- **SmolFS** — a tiny persistent on-disk filesystem (superblock + 64
-  inodes + ~2 MiB of data blocks). Files survive reboots when you
-  keep the same disk image. The classic `fs_*` API is layered on top
-  so every existing app gets persistence transparently. Falls back
-  to a ramfs cache when no disk is found.
+- **SmolFS** — a persistent on-disk filesystem (superblock + 128
+  inodes + 8 MiB of data blocks, v1.0 layout). Files survive reboots
+  when you keep the same disk image. The classic `fs_*` API is layered
+  on top so every existing app gets persistence transparently. Falls
+  back to a ramfs cache when no disk is found. v1.0 disk images ship
+  as 64 MiB so SmolFS has plenty of headroom.
 - **PC speaker driver** — PIT channel 2 square-wave tones for `beep`
   and the Music Box keyboard piano.
 - **Random number generator** — RDRAND when the CPU supports it,
@@ -300,8 +306,10 @@ shell, or the `fs_*` syscalls survives reboots — verifiable from
 ## Running in Proxmox
 
 `smolos.iso` is a standard BIOS-bootable ISO. SeaBIOS, no UEFI, IDE
-CD, 256 MiB RAM, no network needed. Add an IDE disk if you want
-SmolFS to persist files between reboots.
+CD. **v1.0 minimum spec**: 1 GiB RAM, 32 GiB host disk. Add an IDE
+disk if you want SmolFS to persist files between reboots — only the
+first 64 MiB are touched, but the v1.0 spec asks for 32 GiB so future
+SmolFS revisions have room to grow without breaking the contract.
 
 ## Licence
 

@@ -34,6 +34,20 @@ typedef uint32_t color_t;
 #define COL_YELLOW     0xFFFF00
 #define COL_GREEN      0x008000
 
+// v1.0 Ubuntu-Edition palette. The desktop chrome — wallpaper, title
+// bars, taskbar, Start menu accent — is rebuilt from these so the
+// running OS looks like an Ubuntu desktop rather than the Win98 default.
+// Source values are the canonical Ubuntu brand colours (aubergine /
+// orange) from design.ubuntu.com.
+#define COL_AUBERGINE      0x2C001E   // primary background / chrome
+#define COL_AUBERGINE_DARK 0x1F0014
+#define COL_AUBERGINE_MID  0x5E2750   // gradient highlight
+#define COL_UBUNTU_ORANGE  0xE95420   // accent / Start button
+#define COL_UBUNTU_ORANGE_LT 0xF29153
+#define COL_WARM_GREY      0x333333   // taskbar text background
+#define COL_COOL_GREY      0xAEA79F   // inactive chrome
+#define COL_LAUNCHER_BG    0x1A0010   // Unity launcher dark
+
 // Keyboard special key codes (returned by kbd_getc / kbd_poll).
 #define KEY_BACKSPACE 0x08
 #define KEY_ENTER     0x0A

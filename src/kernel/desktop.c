@@ -56,33 +56,69 @@ void desktop_init(void) {
     desktop_add_icon("Terminal",     COL_BLACK,      COL_GREEN,      "Terminal");
 }
 
-// Tile a checker pattern over the desktop for a more "Win98 plus!" feel.
+// Ubuntu-flavoured wallpaper: vertical aubergine gradient with a
+// muted orange "warty warthog" sunburst in the lower right. This
+// replaces the Win98 teal checker — same idea, different palette.
 static void draw_wallpaper(void) {
     int W = (int)gfx_w(), H = (int)gfx_h();
-    color_t a = COL_TEAL;
-    color_t b = 0x006060;
-    for (int y = 0; y < H - WM_TASKBAR_H; y += 8) {
-        for (int x = 0; x < W; x += 8) {
-            color_t c = ((x / 8 + y / 8) & 1) ? a : b;
-            gfx_fill(x, y, 8, 8, c);
-        }
+    int desk_h = H - WM_TASKBAR_H;
+
+    // Smooth top-to-bottom aubergine gradient by drawing 4-pixel bands.
+    int bands = desk_h / 4;
+    if (bands < 1) bands = 1;
+    int ar = (COL_AUBERGINE >> 16) & 0xFF;
+    int ag = (COL_AUBERGINE >> 8)  & 0xFF;
+    int ab = (COL_AUBERGINE)       & 0xFF;
+    int br = (COL_AUBERGINE_MID >> 16) & 0xFF;
+    int bg = (COL_AUBERGINE_MID >> 8)  & 0xFF;
+    int bb = (COL_AUBERGINE_MID)       & 0xFF;
+    for (int i = 0; i < bands; i++) {
+        int r = ar + (br - ar) * i / bands;
+        int g = ag + (bg - ag) * i / bands;
+        int b = ab + (bb - ab) * i / bands;
+        color_t c = ((color_t)r << 16) | ((color_t)g << 8) | (color_t)b;
+        gfx_fill(0, i * 4, W, 4, c);
+    }
+    // Trim any rounding remainder at the bottom.
+    int leftover = desk_h - bands * 4;
+    if (leftover > 0) gfx_fill(0, bands * 4, W, leftover, COL_AUBERGINE_MID);
+
+    // Subtle orange diagonal stripe across the bottom-right quadrant
+    // — looks like Ubuntu's brand swoosh without us having to ship a
+    // bitmap. Two stripes, light + dark.
+    int sx = W * 2 / 3;
+    int sw = W / 3;
+    int sy = desk_h * 2 / 3;
+    int sh = desk_h / 3;
+    for (int y = 0; y < sh; y++) {
+        int alpha = (y * 80) / sh;          // 0..80
+        int mix_r = ((COL_AUBERGINE_MID >> 16) & 0xFF) * (100 - alpha) / 100
+                  + ((COL_UBUNTU_ORANGE >> 16) & 0xFF) * alpha / 100;
+        int mix_g = ((COL_AUBERGINE_MID >> 8)  & 0xFF) * (100 - alpha) / 100
+                  + ((COL_UBUNTU_ORANGE >> 8)  & 0xFF) * alpha / 100;
+        int mix_b = ((COL_AUBERGINE_MID)       & 0xFF) * (100 - alpha) / 100
+                  + ((COL_UBUNTU_ORANGE)       & 0xFF) * alpha / 100;
+        color_t c = ((color_t)mix_r << 16) | ((color_t)mix_g << 8) | (color_t)mix_b;
+        // Diagonal: shift x by y so it tilts.
+        int x0 = sx + (sh - y) / 2;
+        int x1 = sx + sw;
+        if (x0 < x1) gfx_fill(x0, sy + y, x1 - x0, 1, c);
     }
 }
 
 static void draw_icon(desktop_icon_t *ic, int selected) {
-    // shadow + face
+    // Ubuntu-style flat icon tile with a small orange accent strip.
     gfx_fill(ic->x + 8, ic->y + 12, 48, 36, ic->face);
-    gfx_bevel(ic->x + 8, ic->y + 12, 48, 36, false);
-    // detail dot
+    gfx_rect(ic->x + 8, ic->y + 12, 48, 36, COL_AUBERGINE_DARK);
     gfx_fill(ic->x + 16, ic->y + 18, 32, 22, ic->detail);
-    gfx_bevel(ic->x + 16, ic->y + 18, 32, 22, true);
+    gfx_fill(ic->x + 8,  ic->y + 44, 48, 4,  COL_UBUNTU_ORANGE);
     // label
     int lw = gfx_text_width(ic->label, 1);
     int lx = ic->x + (ICON_W - lw) / 2;
     int ly = ic->y + 54;
     if (selected) {
-        gfx_fill(lx - 2, ly - 1, lw + 4, 10, COL_BLUE);
-        gfx_text(lx, ly, ic->label, COL_WHITE, COL_BLUE, 1);
+        gfx_fill(lx - 2, ly - 1, lw + 4, 10, COL_UBUNTU_ORANGE);
+        gfx_text(lx, ly, ic->label, COL_WHITE, COL_UBUNTU_ORANGE, 1);
         gfx_dotted_rect(lx - 3, ly - 2, lw + 6, 12, COL_WHITE);
     } else {
         gfx_text_t(lx + 1, ly + 1, ic->label, COL_BLACK, 1);

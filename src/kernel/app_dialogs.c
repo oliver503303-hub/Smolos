@@ -23,12 +23,13 @@ static int about_event(window_t *w, wm_msg_t *m) {
     int bx = cx + cw - bw - 14, by = cy + ch - bh - 14;
     switch (m->type) {
         case WM_EVT_PAINT:
-            // Fake "Microsoft logo" tile on the left
-            gfx_fill(cx + 14, cy + 14, 80, 80, COL_BLUE);
-            gfx_text(cx + 26, cy + 38, "Smol",  COL_WHITE, COL_BLUE, 2);
-            gfx_text(cx + 38, cy + 60, "OS",    COL_WHITE, COL_BLUE, 2);
+            // Aubergine "Ubuntu logo" tile on the left.
+            gfx_fill(cx + 14, cy + 14, 80, 80, COL_AUBERGINE);
+            gfx_fill(cx + 32, cy + 26, 12, 12, COL_UBUNTU_ORANGE);
+            gfx_fill(cx + 56, cy + 50, 12, 12, COL_UBUNTU_ORANGE);
+            gfx_fill(cx + 32, cy + 74, 12, 12, COL_UBUNTU_ORANGE);
             gfx_text(cx + 110, cy + 18, "SmolOS", COL_BLACK, w->bg, 2);
-            gfx_text(cx + 110, cy + 40, "Version 1.0 (Win98 Edition)", COL_BLACK, w->bg, 1);
+            gfx_text(cx + 110, cy + 40, "v1.0 - Ubuntu Edition", COL_BLACK, w->bg, 1);
             gfx_text(cx + 110, cy + 56, "Copyright (C) 2026 Oliver", COL_BLACK, w->bg, 1);
             wm_draw_separator_h(cx + 14, cy + 110, cw - 28);
             gfx_text(cx + 14, cy + 124, "This product is licensed under the MIT license to:", COL_BLACK, w->bg, 1);
