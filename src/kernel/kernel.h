@@ -101,6 +101,8 @@ void     kheap_init(void);
 void    *kmalloc(size_t n);
 void    *kzalloc(size_t n);
 void     kfree(void *p);
+uint64_t kheap_total_bytes(void);
+uint64_t kheap_used_bytes(void);
 
 // ----- gfx.c -----
 void     gfx_init(boot_info_t *);
@@ -155,6 +157,7 @@ void pic_mask(uint8_t irq);
 void pic_unmask(uint8_t irq);
 void pit_init(uint32_t hz);
 uint64_t pit_ticks(void);
+uint64_t pit_irq_count(void);
 
 // ----- task.c -----
 typedef struct task task_t;
@@ -171,6 +174,8 @@ int    task_id(task_t *t);
 int    task_count(void);
 void   task_list_snapshot(int *ids, const char **names, int max);
 void   task_exit(void) __attribute__((noreturn));
+void   task_kill_current(const char *reason) __attribute__((noreturn));
+int    task_addr_is_stack_overflow(uint64_t addr);
 void   task_sleep_ms(uint32_t ms);
 
 // ----- vmm.c / usermode.c -----
@@ -214,6 +219,9 @@ int         cpu_has_sse2(void);
 int         cpu_has_avx(void);
 int         cpu_has_rdrand(void);
 int         cpu_has_hypervisor(void);
+int         cpu_has_smep(void);
+int         cpu_has_smap(void);
+int         cpu_has_nx(void);
 
 // ----- rtc.c -----
 typedef struct {
@@ -289,5 +297,6 @@ int      sfs_write(const char *name, const void *data, uint32_t size);
 int      sfs_read(const char *name, void *out, uint32_t cap);
 int      sfs_unlink(const char *name);
 int      sfs_stat_at(int idx, sfs_stat_t *out);
+int      sfs_sync_clean(void);
 
 #endif

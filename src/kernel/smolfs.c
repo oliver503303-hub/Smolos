@@ -32,7 +32,14 @@ typedef struct __attribute__((packed)) {
     uint32_t data_blocks;
     uint32_t first_data_lba;
     uint32_t mounted_count;
-    uint32_t pad[8];
+    // v1.2: dirty flag + on-disk last-write tick. Set on mount, cleared
+    // by sfs_sync_clean(). If we mount and find it set, the previous
+    // run didn't clean-shut, so we run a quick fsck to validate inode
+    // block lists against the bitmap and reject any inode that
+    // references blocks outside [0, SFS_DATA_BLOCKS).
+    uint32_t dirty;                     // 0 = clean, 1 = mounted-not-synced
+    uint32_t fsck_repairs;              // count of fsck-repaired inodes (cumulative)
+    uint32_t pad[6];
 } sfs_super_t;
 
 typedef struct __attribute__((packed)) {
@@ -175,6 +182,40 @@ static int sfs_format(void) {
     return 0;
 }
 
+// v1.2: lightweight fsck. Walks every inode and checks
+//   - block_count <= SFS_BLOCKS_PER_FILE
+//   - every block index < SFS_DATA_BLOCKS
+//   - size sane vs block_count
+// If any inode is corrupt we mark it free rather than refusing to
+// mount, and bump fsck_repairs in the superblock so an operator can
+// see it happened.
+static uint32_t sfs_fsck(void) {
+    uint32_t repaired = 0;
+    for (int i = 0; i < SFS_INODE_COUNT; i++) {
+        sfs_inode_t in;
+        if (read_inode(i, &in) < 0) continue;
+        if (!in.used) continue;
+        int bad = 0;
+        if (in.block_count > SFS_BLOCKS_PER_FILE) bad = 1;
+        if (in.size > SFS_BLOCKS_PER_FILE * 512u) bad = 1;
+        for (uint32_t j = 0; !bad && j < in.block_count && j < SFS_BLOCKS_PER_FILE; j++) {
+            if (in.blocks[j] >= SFS_DATA_BLOCKS) bad = 1;
+        }
+        // Name terminator must exist within FS_MAX_NAME bytes.
+        int name_ok = 0;
+        for (int j = 0; j < FS_MAX_NAME; j++)
+            if (in.name[j] == 0) { name_ok = 1; break; }
+        if (!name_ok) bad = 1;
+
+        if (bad) {
+            kprintf("[smolfs] fsck: inode %d corrupt — clearing\n", i);
+            memset(&in, 0, sizeof(in));
+            if (write_inode(i, &in) >= 0) repaired++;
+        }
+    }
+    return repaired;
+}
+
 int sfs_mount(void) {
     g_mounted = 0;
     if (!ata_present()) return -1;
@@ -189,8 +230,21 @@ int sfs_mount(void) {
     }
     g_super = *(sfs_super_t *)buf;
 
-    // bump mount count, persist back
+    // If the previous mount didn't reach sfs_sync_clean(), the dirty
+    // bit is still set. Run fsck to make sure no inode points off the
+    // end of the data area before we start handing the FS to apps.
+    int was_dirty = g_super.dirty != 0;
+    if (was_dirty) {
+        kprintf("[smolfs] WARN: dirty mount detected — running fsck\n");
+        uint32_t r = sfs_fsck();
+        g_super.fsck_repairs += r;
+        if (r) kprintf("[smolfs] fsck repaired %u inode(s)\n", (unsigned)r);
+    }
+
+    // bump mount count, set dirty, persist back. We are mounted-not-clean
+    // until the kernel calls sfs_sync_clean() at orderly shutdown.
     g_super.mounted_count++;
+    g_super.dirty = 1;
     memcpy(buf, &g_super, sizeof(g_super));
     ata_write_sectors(SFS_SUPER_LBA, 1, buf);
 
@@ -203,9 +257,22 @@ int sfs_mount(void) {
         if (read_inode(i, &in) < 0) continue;
         if (in.used) n++;
     }
-    kprintf("[smolfs] mounted, magic ok, %u files (mount #%u)\n",
-            n, g_super.mounted_count);
+    kprintf("[smolfs] mounted, magic ok, %u files (mount #%u, %s)\n",
+            n, g_super.mounted_count,
+            was_dirty ? "was dirty" : "clean");
     return 0;
+}
+
+// Mark the superblock clean. Called from the orderly shutdown paths
+// (power_off / power_reboot). On the next mount the dirty flag will
+// be 0 and fsck won't run.
+int sfs_sync_clean(void) {
+    if (!g_mounted) return 0;
+    g_super.dirty = 0;
+    uint8_t buf[512];
+    memset(buf, 0, sizeof(buf));
+    memcpy(buf, &g_super, sizeof(g_super));
+    return ata_write_sectors(SFS_SUPER_LBA, 1, buf);
 }
 
 int sfs_mounted(void)         { return g_mounted; }

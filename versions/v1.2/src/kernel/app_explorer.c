@@ -1,0 +1,301 @@
+// SmolOS — Windows Explorer.
+//
+// Browses the in-memory ramfs as if it were a single drive (C:\).
+// Toolbar with Up/Refresh/View buttons, address bar, file list, status
+// bar. Double-click on a file launches Notepad on it.
+
+#include "kernel.h"
+#include "wm.h"
+
+#define EX_TOOL_H 40
+#define EX_ADDR_H 24
+#define EX_STATUS_H 18
+#define ROW_H     20
+#define ICON_W_   16
+
+extern void notepad_open_file(const char *name);
+
+typedef enum { VIEW_LIST, VIEW_DETAILS, VIEW_LARGE } ex_view_t;
+
+typedef struct {
+    int       selected;          // index of selected file
+    int       scroll;
+    ex_view_t view;
+    char      addr[80];
+} ex_state_t;
+
+static int ex_count(fs_file_t **files, int max) {
+    return fs_list(files, max);
+}
+
+static void ex_draw(window_t *w, ex_state_t *s) {
+    int cx, cy, cw, ch;
+    wm_get_content_rect(w, &cx, &cy, &cw, &ch);
+
+    // Toolbar
+    gfx_fill(cx, cy, cw, EX_TOOL_H, COL_LIGHT_GRAY);
+    static const char *btn_labels[] = { "Back", "Forward", "Up", "Cut", "Copy", "Paste", "Undo", "Delete", "Properties", "Views" };
+    int x = cx + 6, y = cy + 4;
+    for (int i = 0; i < 10; i++) {
+        wm_draw_panel_raised(x, y, 50, 32);
+        gfx_text(x + 4, y + 12, btn_labels[i], COL_BLACK, COL_LIGHT_GRAY, 1);
+        x += 54;
+    }
+
+    // Address bar
+    int ay = cy + EX_TOOL_H;
+    gfx_fill(cx, ay, cw, EX_ADDR_H, COL_LIGHT_GRAY);
+    gfx_text(cx + 6, ay + 8, "Address:", COL_BLACK, COL_LIGHT_GRAY, 1);
+    wm_draw_field(cx + 70, ay + 4, cw - 140, EX_ADDR_H - 8);
+    gfx_text(cx + 76, ay + 8, s->addr, COL_BLACK, COL_WHITE, 1);
+    wm_draw_panel_raised(cx + cw - 60, ay + 4, 54, EX_ADDR_H - 8);
+    gfx_text(cx + cw - 50, ay + 8, "Go", COL_BLACK, COL_LIGHT_GRAY, 1);
+
+    // File list area
+    int ly = cy + EX_TOOL_H + EX_ADDR_H;
+    int lh = ch - EX_TOOL_H - EX_ADDR_H - EX_STATUS_H;
+    gfx_fill(cx, ly, cw, lh, COL_WHITE);
+    wm_draw_panel_sunken(cx, ly, cw, lh);
+
+    fs_file_t *files[FS_MAX_FILES];
+    int n = ex_count(files, FS_MAX_FILES);
+
+    if (s->view == VIEW_LIST || s->view == VIEW_DETAILS) {
+        if (s->view == VIEW_DETAILS) {
+            // header row
+            gfx_fill(cx + 2, ly + 2, cw - 4, 18, COL_LIGHT_GRAY);
+            gfx_text(cx + 26,           ly + 6, "Name",   COL_BLACK, COL_LIGHT_GRAY, 1);
+            gfx_text(cx + cw / 2,       ly + 6, "Size",   COL_BLACK, COL_LIGHT_GRAY, 1);
+            gfx_text(cx + cw / 2 + 80,  ly + 6, "Type",   COL_BLACK, COL_LIGHT_GRAY, 1);
+        }
+        int row_y = ly + (s->view == VIEW_DETAILS ? 22 : 4) - s->scroll * ROW_H;
+        for (int i = 0; i < n; i++) {
+            int yy = row_y + i * ROW_H;
+            if (yy < ly + 2 || yy + ROW_H > ly + lh - 2) continue;
+            int hl = (i == s->selected);
+            color_t bg = hl ? 0x000080 : COL_WHITE;
+            color_t fg = hl ? COL_WHITE : COL_BLACK;
+            if (hl) gfx_fill(cx + 2, yy, cw - 4, ROW_H, 0x000080);
+            // tiny file icon
+            gfx_fill(cx + 6, yy + 2, ICON_W_, ICON_W_, COL_WHITE);
+            gfx_rect(cx + 6, yy + 2, ICON_W_, ICON_W_, COL_BLACK);
+            gfx_text(cx + 26, yy + 4, files[i]->name, fg, bg, 1);
+            if (s->view == VIEW_DETAILS) {
+                char buf[24];
+                ksnprintf(buf, sizeof(buf), "%u B", files[i]->size);
+                gfx_text(cx + cw / 2, yy + 4, buf, fg, bg, 1);
+                gfx_text(cx + cw / 2 + 80, yy + 4, "Text", fg, bg, 1);
+            }
+        }
+    } else if (s->view == VIEW_LARGE) {
+        int per_row = (cw - 16) / 80;
+        if (per_row < 1) per_row = 1;
+        for (int i = 0; i < n; i++) {
+            int row = i / per_row, col = i % per_row;
+            int xx = cx + 8 + col * 80;
+            int yy = ly + 8 + row * 80;
+            if (yy + 80 > ly + lh) continue;
+            if (i == s->selected) gfx_fill(xx - 2, yy - 2, 64, 80, 0x000080);
+            gfx_fill(xx + 8, yy, 48, 56, COL_LIGHT_GRAY);
+            gfx_bevel(xx + 8, yy, 48, 56, false);
+            gfx_text(xx, yy + 60, files[i]->name,
+                     i == s->selected ? COL_WHITE : COL_BLACK,
+                     i == s->selected ? 0x000080 : COL_WHITE, 1);
+        }
+    }
+
+    // Status bar
+    int sb_y = cy + ch - EX_STATUS_H;
+    gfx_fill(cx, sb_y, cw, EX_STATUS_H, COL_LIGHT_GRAY);
+    wm_draw_separator_h(cx, sb_y, cw);
+    char status[80];
+    ksnprintf(status, sizeof(status), "  %d object(s)", n);
+    gfx_text(cx + 6, sb_y + 5, status, COL_BLACK, COL_LIGHT_GRAY, 1);
+}
+
+static int ex_event(window_t *w, wm_msg_t *m) {
+    ex_state_t *s = (ex_state_t *)w->user;
+    int cx, cy, cw, ch;
+    wm_get_content_rect(w, &cx, &cy, &cw, &ch);
+    (void)ch;
+
+    switch (m->type) {
+        case WM_EVT_PAINT: ex_draw(w, s); return 0;
+        case WM_EVT_MOUSE_DOWN: {
+            // toolbar buttons
+            int x = cx + 6, y = cy + 4;
+            for (int i = 0; i < 10; i++) {
+                if (m->x >= x && m->x < x + 50 && m->y >= y && m->y < y + 32) {
+                    if (i == 9) {
+                        s->view = (s->view + 1) % 3;
+                        wm_invalidate(w);
+                    } else if (i == 7) {
+                        // Delete selected
+                        fs_file_t *files[FS_MAX_FILES];
+                        int n = ex_count(files, FS_MAX_FILES);
+                        if (s->selected >= 0 && s->selected < n) {
+                            fs_unlink(files[s->selected]->name);
+                            wm_invalidate(w);
+                        }
+                    }
+                    return 0;
+                }
+                x += 54;
+            }
+            // file list area click
+            int ly = cy + EX_TOOL_H + EX_ADDR_H;
+            int lh = ch - EX_TOOL_H - EX_ADDR_H - EX_STATUS_H;
+            if (m->y >= ly && m->y < ly + lh) {
+                fs_file_t *files[FS_MAX_FILES];
+                int n = ex_count(files, FS_MAX_FILES);
+                int row = (m->y - ly - 4) / ROW_H;
+                if (row >= 0 && row < n) {
+                    static int last_row = -1;
+                    static uint64_t last_tick;
+                    int prev = s->selected;
+                    s->selected = row;
+                    uint64_t now = pit_ticks();
+                    if (last_row == row && now - last_tick < 50 && prev == row) {
+                        notepad_open_file(files[row]->name);
+                    }
+                    last_row = row; last_tick = now;
+                    wm_invalidate(w);
+                }
+            }
+            return 0;
+        }
+        case WM_EVT_KEY:
+            if (m->ch == KEY_ENTER) {
+                fs_file_t *files[FS_MAX_FILES];
+                int n = ex_count(files, FS_MAX_FILES);
+                if (s->selected >= 0 && s->selected < n)
+                    notepad_open_file(files[s->selected]->name);
+            }
+            return 0;
+        case WM_EVT_CLOSE: kfree(s); return 0;
+        default: return 0;
+    }
+}
+
+void explorer_launch(void) {
+    ex_state_t *s = (ex_state_t *)kzalloc(sizeof(*s));
+    if (!s) return;
+    s->selected = 0;
+    s->view = VIEW_DETAILS;
+    int n = 0;
+    while ("C:\\"[n]) { s->addr[n] = "C:\\"[n]; n++; }
+    s->addr[n] = 0;
+    int W = (int)gfx_w(), H = (int)gfx_h();
+    int w = 600, h = 380;
+    wm_create("Exploring - C:\\", (W - w) / 2 + 30, (H - h) / 2 - 40,
+              w, h, COL_LIGHT_GRAY, ex_event, s);
+}
+
+// "My Computer" reuses Explorer.
+void mycomputer_launch(void) { explorer_launch(); }
+
+// Recycle Bin: empty list.
+typedef struct { int dummy; } rb_state_t;
+static int rb_event(window_t *w, wm_msg_t *m) {
+    rb_state_t *s = (rb_state_t *)w->user;
+    int cx, cy, cw, ch;
+    wm_get_content_rect(w, &cx, &cy, &cw, &ch);
+    switch (m->type) {
+        case WM_EVT_PAINT:
+            gfx_fill(cx, cy, cw, ch, COL_WHITE);
+            wm_draw_panel_sunken(cx, cy, cw, ch);
+            gfx_text(cx + 16, cy + 16, "The Recycle Bin is empty.",
+                     COL_BLACK, COL_WHITE, 1);
+            return 0;
+        case WM_EVT_CLOSE: kfree(s); return 0;
+        default: return 0;
+    }
+}
+void recyclebin_launch(void) {
+    rb_state_t *s = (rb_state_t *)kzalloc(sizeof(*s));
+    if (!s) return;
+    int W = (int)gfx_w(), H = (int)gfx_h();
+    wm_create("Recycle Bin", (W - 380) / 2, (H - 220) / 2,
+              380, 220, COL_LIGHT_GRAY, rb_event, s);
+}
+
+// Network Neighborhood lives in app_network.c.
+extern void network_launch(void);
+
+// Find dialog
+typedef struct {
+    char    pattern[40];
+    int     cur;
+    int     count;
+    char    results[FS_MAX_FILES][FS_MAX_NAME];
+} fd_state_t;
+
+static int fd_event(window_t *w, wm_msg_t *m) {
+    fd_state_t *s = (fd_state_t *)w->user;
+    int cx, cy, cw, ch;
+    wm_get_content_rect(w, &cx, &cy, &cw, &ch);
+    int field_y = cy + 14;
+    int field_h = 22;
+    int btn_x = cx + cw - 90, btn_y = field_y, btn_w = 80, btn_h = field_h;
+    int list_y = cy + 50;
+
+    switch (m->type) {
+        case WM_EVT_PAINT: {
+            gfx_fill(cx, cy, cw, ch, COL_LIGHT_GRAY);
+            gfx_text(cx + 12, field_y + 6, "Named:", COL_BLACK, COL_LIGHT_GRAY, 1);
+            wm_draw_field(cx + 70, field_y, cw - 70 - btn_w - 16, field_h);
+            gfx_text(cx + 76, field_y + 6, s->pattern, COL_BLACK, COL_WHITE, 1);
+            int caret = cx + 76 + 8 * s->cur;
+            gfx_vline(caret, field_y + 4, field_h - 8, COL_BLACK);
+            wm_draw_button(btn_x, btn_y, btn_w, btn_h, "Find Now", 0);
+            wm_draw_panel_sunken(cx + 8, list_y, cw - 16, ch - 60);
+            gfx_fill(cx + 9, list_y + 1, cw - 18, ch - 62, COL_WHITE);
+            for (int i = 0; i < s->count; i++) {
+                gfx_text(cx + 18, list_y + 8 + i * 14,
+                         s->results[i], COL_BLACK, COL_WHITE, 1);
+            }
+            return 0;
+        }
+        case WM_EVT_KEY:
+            if (m->ch == KEY_BACKSPACE) {
+                if (s->cur > 0) { s->pattern[--s->cur] = 0; wm_invalidate(w); }
+            } else if (m->ch == KEY_ENTER) {
+                fs_file_t *files[FS_MAX_FILES];
+                int n = fs_list(files, FS_MAX_FILES);
+                s->count = 0;
+                for (int i = 0; i < n && s->count < FS_MAX_FILES; i++) {
+                    if (s->pattern[0] == 0 || strchr(files[i]->name, s->pattern[0])) {
+                        int k = 0;
+                        while (files[i]->name[k] && k < FS_MAX_NAME - 1) {
+                            s->results[s->count][k] = files[i]->name[k]; k++;
+                        }
+                        s->results[s->count][k] = 0;
+                        s->count++;
+                    }
+                }
+                wm_invalidate(w);
+            } else if (m->ch >= 0x20 && m->ch <= 0x7E && s->cur < (int)sizeof(s->pattern) - 1) {
+                s->pattern[s->cur++] = m->ch;
+                s->pattern[s->cur] = 0;
+                wm_invalidate(w);
+            }
+            return 0;
+        case WM_EVT_MOUSE_DOWN:
+            if (m->x >= btn_x && m->x < btn_x + btn_w &&
+                m->y >= btn_y && m->y < btn_y + btn_h) {
+                wm_msg_t k = { .type = WM_EVT_KEY, .ch = KEY_ENTER };
+                fd_event(w, &k);
+            }
+            return 0;
+        case WM_EVT_CLOSE: kfree(s); return 0;
+        default: return 0;
+    }
+}
+
+void find_launch(void) {
+    fd_state_t *s = (fd_state_t *)kzalloc(sizeof(*s));
+    if (!s) return;
+    int W = (int)gfx_w(), H = (int)gfx_h();
+    wm_create("Find: Files named", (W - 480) / 2, (H - 320) / 2,
+              480, 320, COL_LIGHT_GRAY, fd_event, s);
+}

@@ -100,6 +100,14 @@ static uint64_t g_dhcp_last_send_tick;
 static uint32_t g_dhcp_offered_ip;
 static uint32_t g_dhcp_server_ip;
 static int      g_dhcp_attempts;
+// v1.2: track the lease and the last seen link state so we can rebind
+// after a carrier transition or refresh before the lease expires.
+// Without this the box would happily run on a stale lease for the
+// whole uptime — fine on QEMU's user-mode (which never expires the
+// lease anyway), but real-world DHCP servers do recycle.
+static uint64_t g_dhcp_lease_tick;          // tick at bind time
+static uint32_t g_dhcp_lease_secs;          // most-recent lease length, default 3600
+static int      g_link_was_up;              // last seen link_up() value
 
 // ARP cache: 8 entries, simple LRU on insert.
 typedef struct { uint32_t ip; uint8_t mac[6]; uint8_t valid; } arp_ent_t;
@@ -534,17 +542,24 @@ static void handle_dhcp_reply(const uint8_t *upayload, uint32_t plen) {
         dhcp_send(3 /* REQUEST */, yiaddr, server);
         g_dhcp_state = 2;
         g_dhcp_last_send_tick = pit_ticks();
-    } else if (type == 5 /* ACK */ && g_dhcp_state == 2) {
+    } else if (type == 5 /* ACK */ && (g_dhcp_state == 2 || g_dhcp_state == 4)) {
         g_ip      = yiaddr;
         g_netmask = subnet;
         g_gateway = router;
         g_dns     = dns;
         g_dhcp_state = 3;
+        g_dhcp_lease_tick = pit_ticks();
+        // Lease length isn't exposed by our minimal option parser; pin
+        // a reasonable default so we re-request before the typical
+        // 1-hour QEMU/Linux lease drops us. Real lease-time parsing
+        // is a follow-up.
+        if (g_dhcp_lease_secs == 0) g_dhcp_lease_secs = 3600;
         char ips[24], gws[24], dns_s[24];
         net_ip_str(g_ip, ips, sizeof(ips));
         net_ip_str(g_gateway, gws, sizeof(gws));
         net_ip_str(g_dns, dns_s, sizeof(dns_s));
-        kprintf("[net] DHCP bound: ip=%s gw=%s dns=%s\n", ips, gws, dns_s);
+        kprintf("[net] DHCP bound: ip=%s gw=%s dns=%s lease=%us\n",
+                ips, gws, dns_s, (unsigned)g_dhcp_lease_secs);
     }
 }
 
@@ -738,14 +753,44 @@ void net_proto_init(void) {
     g_dhcp_attempts = 0;
     for (int i = 0; i < ARP_N; i++) g_arp[i].valid = 0;
     g_dns_state = 0;
+    g_dhcp_lease_secs = 0;
+    g_dhcp_lease_tick = 0;
+    g_link_was_up = net_present() ? net_link_up() : 0;
 }
 
 void net_proto_tick(void) {
-    if (!net_present() || !net_link_up()) return;
+    if (!net_present()) return;
+
+    int link = net_link_up();
+    // Carrier transition handling. Two cases:
+    //   - link went down: drop the bound state so a future link-up
+    //     restarts DHCP from scratch instead of running with a stale
+    //     IP. Without this a brief NIC reset on QEMU leaves the box
+    //     thinking it still owns its old address.
+    //   - link came back up: kick DHCP off again immediately.
+    if (link != g_link_was_up) {
+        if (!link) {
+            kprintf("[net] link down\n");
+            if (g_dhcp_state == 3) {
+                kprintf("[net] dropping DHCP lease (link lost)\n");
+                g_ip = g_netmask = g_gateway = g_dns = 0;
+            }
+            g_dhcp_state = 0;
+        } else {
+            kprintf("[net] link up\n");
+            g_dhcp_state = 0;
+            g_dhcp_xid = rand32();
+            g_dhcp_last_send_tick = 0;
+        }
+        g_link_was_up = link;
+    }
+    if (!link) return;
 
     uint64_t now = pit_ticks();
 
     // DHCP state machine. PIT @ 100 Hz, so 200 ticks = 2 s.
+    // States: 0 init, 1 discover sent, 2 request sent (offer phase),
+    //         3 bound, 4 renewing.
     if (g_dhcp_state != 3) {
         if (now - g_dhcp_last_send_tick > 200 || g_dhcp_state == 0) {
             if (g_dhcp_state == 0 || g_dhcp_state == 1) {
@@ -753,9 +798,22 @@ void net_proto_tick(void) {
                 g_dhcp_state = 1;
             } else if (g_dhcp_state == 2) {
                 dhcp_send(3 /* REQUEST */, g_dhcp_offered_ip, g_dhcp_server_ip);
+            } else if (g_dhcp_state == 4) {
+                dhcp_send(3 /* REQUEST */, g_ip, g_dhcp_server_ip);
             }
             g_dhcp_last_send_tick = now;
             g_dhcp_attempts++;
+        }
+    } else {
+        // Bound. RFC 2131 says renew at 50% of lease (T1). PIT @ 100 Hz
+        // -> ticks per second is 100. Trigger the renew once the
+        // halfway point has passed.
+        uint64_t half_ticks = (uint64_t)g_dhcp_lease_secs * 100 / 2;
+        if (g_dhcp_lease_secs > 0 &&
+            now - g_dhcp_lease_tick > half_ticks) {
+            kprintf("[net] DHCP renewing (lease half elapsed)\n");
+            g_dhcp_state = 4;
+            g_dhcp_last_send_tick = 0;     // force next tick to send REQUEST
         }
     }
 

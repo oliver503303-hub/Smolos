@@ -289,19 +289,116 @@ or `libm` lands.
 
 ## Tier list of severity
 
-| Tier | Issue                                  | When it bites               |
-| ---- | -------------------------------------- | --------------------------- |
-| S    | Stack leak on `task_exit`              | After ~1 hour of normal use |
-| S    | No syscall pointer validation          | First malicious user binary |
-| A    | No locking in PMM/kheap                | Heavy task spawn/exit churn |
-| A    | Framebuffer not PMM-reserved           | After enough allocations    |
-| A    | No double-fault IST                    | Any kernel stack overflow   |
-| B    | No guard pages                         | Random corruption surfaces  |
-| B    | `task_sleep_ms` rounds down            | Animations skip frames      |
-| B    | ATA PIO on WM task                     | Desktop stutters on save    |
-| C    | FPU not saved on context switch        | Latent — no app uses it yet |
-| C    | SmolFS not crash-safe                  | Power loss during write     |
-| C    | `-Werror` not set                      | Lets future bugs in         |
+| Tier | Issue                                  | When it bites               | Status (v1.2) |
+| ---- | -------------------------------------- | --------------------------- | ------------- |
+| S    | Stack leak on `task_exit`              | After ~1 hour of normal use | fixed (v1.0 — stack pool) |
+| S    | No syscall pointer validation          | First malicious user binary | fixed (v0.3) |
+| A    | No locking in PMM/kheap                | Heavy task spawn/exit churn | fixed (v1.0) |
+| A    | Framebuffer not PMM-reserved           | After enough allocations    | fixed (v1.0) |
+| A    | No double-fault IST                    | Any kernel stack overflow   | fixed (v1.0) |
+| A    | kheap exhaustion → panic               | Slow leak anywhere          | **fixed (v1.2 — growable heap)** |
+| A    | Kernel-side fault → panic              | Any non-critical task bug   | **fixed (v1.2 — page-fault triage)** |
+| A    | No kernel watchdog                     | Scheduler jam stays jammed  | **fixed (v1.2 — `kwd` task)** |
+| B    | No guard pages                         | Random corruption surfaces  | partial (v1.2 — stack canaries) |
+| B    | `task_sleep_ms` rounds down            | Animations skip frames      | fixed (v1.0) |
+| B    | ATA hang stalls calling task forever   | Slow/dead disk              | **fixed (v1.2 — wall-clock timeout + SRST)** |
+| B    | No CR0.WP / SMEP / NX                  | Silent kernel corruption    | **fixed (v1.2 — protections enabled)** |
+| B    | DHCP one-shot, no renew, no link-state | Long-uptime / NIC reset     | **fixed (v1.2 — RFC 2131 T1 + carrier track)** |
+| B    | Panic loses message if printf is broken| Diagnose-when-it-matters    | **fixed (v1.2 — direct-serial panic mirror)** |
+| C    | FPU not saved on context switch        | Latent — no app uses it yet | open |
+| C    | SmolFS not crash-safe                  | Power loss during write     | **partial (v1.2 — dirty flag + fsck-on-mount)** |
+| C    | `-Werror` not set                      | Lets future bugs in         | open |
+
+## v1.2 hardening — what changed and why
+
+The v1.2 release lands a focused stability rollup. Each item below
+maps to one of the failure modes in the table above.
+
+### Page-fault triage (`isr.c`)
+
+Kernel-mode faults used to unconditionally panic. v1.2 splits the
+case:
+
+- NMI / `#DF` / `#MC` → still panic (genuinely unrecoverable).
+- Page fault whose CR2 looks like a stack overflow (just below the
+  running task's stack base, or inside the canary zone) →
+  `task_kill_current("kernel stack overflow")`.
+- Any other kernel-mode fault inside a non-critical kernel task →
+  `task_kill_current(<exception name>)`. Critical tasks (`idle`,
+  `wm`, `pihole`, `piwd`) still panic because the rest of the
+  system can't continue without them.
+
+The result: a mis-typed pointer in a worker task no longer kills
+the whole box.
+
+### Stack canaries (`task.c`)
+
+Each pool entry carries a 16-byte canary at its lowest address;
+`switch_to` validates it on every context switch. A stack
+overflow that walks past the bottom of the stack now logs the
+offender's name on serial and panics with a directed message,
+instead of corrupting the next slot in `g_stack_pool`. Without an
+MMU page we can mark not-present, the canary is the next-best
+lazy detector.
+
+### Growable kheap (`mem.c`)
+
+The bump heap is now a chain of segments. `kheap_init` accepts
+whatever maximum-contiguous PMM run it can get (down to a 1 MiB
+floor); `kmalloc` grows on demand by chaining additional 1 MiB
+chunks when the active segment fills. NULL is only returned when
+PMM is genuinely empty. `kheap_init` no longer panics on a
+fragmented PMM bitmap.
+
+### Kernel watchdog (`kwatchdog.c`)
+
+A new `kwd` task samples `pit_irq_count()` every second. If the
+counter doesn't advance for 20 s it calls `power_reboot()`. While
+healthy it logs a heartbeat (`[kwd] kernel alive: …`) every 30 s
+so a headless or framebuffer-wedged box still tells the operator
+it's alive. Best-effort: if it can't spawn the kernel logs a
+warning and continues.
+
+### Page protections (`cpu.c`)
+
+`cpu_init` enables `CR0.WP`, `EFER.NXE`, and `CR4.SMEP` when
+CPUID advertises support, and reports SMAP availability. SMAP is
+deliberately not enforced — the syscall path reads user buffers
+directly and would need STAC/CLAC wrappers; that's a follow-up.
+
+### ATA timeout-with-abort (`ata.c`)
+
+Disk polls run on a wall-clock budget (`pit_ticks()`-derived):
+5 s for normal reads/writes, 2 s for IDENTIFY at boot. On timeout
+the driver pulses SRST on the device control port to clear a
+stuck BSY bit. A bad sector takes the FS read path down for
+*one* call, not forever.
+
+### virtio-net link tracking + DHCP renew (`net_proto.c`)
+
+- Detects link-up→down: drops bound state so a brief carrier loss
+  doesn't leave us claiming our old IP.
+- Detects link-down→up: restarts DHCP with a fresh xid.
+- When bound, re-issues `DHCPREQUEST` at the 50% mark of the
+  configured lease (RFC 2131 T1) using a new "renewing" state.
+
+Default lease length is pinned at 3600 s pending option-51 parsing.
+
+### SmolFS dirty flag + fsck-on-mount (`smolfs.c`)
+
+Superblock gained a `dirty` flag (set on mount, cleared by
+`sfs_sync_clean()` during orderly shutdown) and a `fsck_repairs`
+counter. On a dirty mount we run a small fsck: validate every
+inode's `block_count`, `size`, name terminator, and block
+pointers; any inode that fails is zeroed. A bad shutdown can no
+longer brick the file table.
+
+### Direct-serial panic (`panic.c`)
+
+`panic()` writes `*** KERNEL PANIC: <msg> ***` to COM1 byte-by-byte
+via raw `outb`, *before* touching kprintf or gfx. A panic caused
+by a corrupted printf path or a wedged framebuffer still reaches
+the operator over serial.
 
 ## What's already good and shouldn't change
 
