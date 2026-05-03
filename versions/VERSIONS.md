@@ -16,15 +16,45 @@ The version number scheme is `vMAJOR.MINOR`:
 Each `vX.Y/` folder contains:
 
 - `README.md`   — short description of what's in this version.
-- `proxmox.md`  — exact steps to boot it on Proxmox.
+- `proxmox.md`  — exact steps to boot it on Proxmox (required: include
+                  the full VM spec — CPU, RAM, disk, NIC — not just a
+                  pointer to another file).
 - `specs.md`    — minimum and recommended hardware/VM specs.
 - `changes.md`  — what changed compared to the previous version
                   (features, bug fixes, known issues).
+- `BUILD.md`    — step-by-step instructions for building the ISO from
+                  source (toolchain install, `make` targets, common
+                  errors, expected outputs). **Mandatory from v0.4
+                  onward** — no more "see the top-level Makefile"
+                  hand-waving. A first-timer must be able to follow
+                  this file alone and reproduce the shipped binary.
+- `Makefile`    — a copy of the build Makefile, frozen at this
+                  release. Future kernels may refactor it; the
+                  release-shipped copy stays runnable forever.
+- `src/`        — full source tree as it was at this release
+                  (`src/boot/` + `src/kernel/`). **Mandatory from v0.4
+                  onward.** Old version dirs without a `src/` are
+                  recoverable by `git checkout <commit>`, but new
+                  releases ship the source inline so the version
+                  folder is a complete, self-contained snapshot.
 - `smolos.iso`  — the BIOS-bootable El-Torito ISO.
 - `smolos.img`  — the raw bootable disk image (where present).
 
 If a version's binary isn't shipped (e.g. it predates this folder),
 the README will say so explicitly.
+
+### Why both source and BUILD.md per version
+
+A version folder should be a hermetic snapshot. Six months from now,
+someone landing on `versions/v0.3/` should be able to read four files
+and have a running OS, without spelunking through git history or
+guessing which Makefile target produces the right ISO. The Proxmox
+spec lives in `proxmox.md` so a copy/paste of the VM config works
+without leaving the folder.
+
+Folders that already meet the spec (source + BUILD.md + complete
+proxmox.md): :)
+- `versions/v0.4/` :)
 
 ## Releases
 
@@ -33,7 +63,7 @@ the README will say so explicitly.
 | v0.1    | 2026-04-?? | yes | no  | Pre-network baseline: WM, ~30 apps, SmolFS.          |
 | v0.2    | 2026-05-03 | yes | yes | virtio-net + reliability fixes from STABILITY.md.    |
 | v0.3    | 2026-05-03 | yes | yes | Bug-fix rollup: syscall ptr validation, PMM cursor, build hygiene. |
-| v0.4    | 2026-05-03 | yes | yes | 30-bug sweep: PML4 leak, snake OOB, isqrt, ext-keys, PIT div0, +25 more. |
+| v0.4    | 2026-05-03 | yes | yes | 30-bug sweep: PML4 leak, snake OOB, isqrt, ext-keys, PIT div0, +25 more. :) |
 
 Newer releases append rows below. **Do not rewrite the older rows** —
 treat this table as append-only history.
@@ -44,8 +74,15 @@ treat this table as append-only history.
 2. Pick the next version number (see scheme above).
 3. `mkdir versions/vX.Y`.
 4. Copy `build/smolos.iso` and `build/smolos.img` into it.
-5. Write `README.md`, `proxmox.md`, `specs.md`, `changes.md` for the
-   new folder. The simplest path is to copy the four files from the
-   previous version and edit. Keep them short and concrete.
-6. Append a row to the table above. Don't edit the old rows.
-7. Commit with a message like `Release v0.X — <short summary>`.
+5. Snapshot the source: `cp -r src versions/vX.Y/src && cp Makefile
+   versions/vX.Y/Makefile`.
+6. Write `README.md`, `proxmox.md`, `specs.md`, `changes.md`, and
+   `BUILD.md` for the new folder. Easiest path is to copy the five
+   files from the previous version and edit. Keep them short and
+   concrete; `proxmox.md` must spell out the full VM spec (BIOS, CPU,
+   RAM, disk, NIC) and `BUILD.md` must include toolchain install
+   commands plus the `make` invocation that produced the shipped ISO.
+7. Append a row to the table above with a smiley after the headline if
+   the folder ships source + BUILD.md (so future readers know which
+   versions are fully self-contained). Don't edit the old rows.
+8. Commit with a message like `Release v0.X — <short summary>`.
