@@ -219,9 +219,16 @@ void kmain(boot_info_t *bi) {
     extern void wm_main_task(void *);
     extern void idle_task(void *);
     extern void net_task(void *);
-    task_spawn_kernel("idle", idle_task,  0);
-    task_spawn_kernel("wm",   wm_main_task, (void *)g_user);
-    if (net_present()) task_spawn_kernel("net", net_task, 0);
+    // Treat boot-time spawn failure as fatal: with an idle or WM task
+    // missing the system has no way to make progress, and the previous
+    // behaviour (silent NULL return) just produced confusing
+    // downstream symptoms hours later.
+    if (!task_spawn_kernel("idle", idle_task, 0))
+        panic("boot: cannot spawn idle task");
+    if (!task_spawn_kernel("wm", wm_main_task, (void *)g_user))
+        panic("boot: cannot spawn wm task");
+    if (net_present() && !task_spawn_kernel("net", net_task, 0))
+        kprintf("[boot] warning: net task spawn failed, continuing offline\n");
     sched_start();
 }
 
