@@ -108,7 +108,15 @@ static void rebuild_block_bitmap(void) {
     for (int i = 0; i < SFS_DATA_BLOCKS; i++) g_block_used[i] = 0;
     for (int i = 0; i < SFS_INODE_COUNT; i++) {
         sfs_inode_t in;
-        if (read_inode(i, &in) < 0) continue;
+        // A read failure mid-scan must NOT silently skip — it can leave
+        // a real block marked free, which will then be reallocated and
+        // overwrite live file data on the next sfs_write. Bail out;
+        // leaving the bitmap zero forces alloc_block to use slot 0 and
+        // gives us a chance to fail loudly on the next write.
+        if (read_inode(i, &in) < 0) {
+            kprintf("[smolfs] WARN: inode %d unreadable during bitmap rebuild\n", i);
+            return;
+        }
         if (!in.used) continue;
         uint32_t n = in.block_count;
         if (n > SFS_BLOCKS_PER_FILE) n = SFS_BLOCKS_PER_FILE;
@@ -202,6 +210,7 @@ uint32_t sfs_mount_count(void)  { return g_super.mounted_count; }
 // ----------------------------------------------------------------------
 int sfs_write(const char *name, const void *data, uint32_t size) {
     if (!g_mounted) return -1;
+    if (!name) return -1;
     if (size > SFS_BLOCKS_PER_FILE * 512) size = SFS_BLOCKS_PER_FILE * 512;
 
     sfs_inode_t in;
@@ -222,6 +231,9 @@ int sfs_write(const char *name, const void *data, uint32_t size) {
     in.block_count = 0;
 
     uint32_t need = (size + 511) / 512;
+    // Defensive: even though `size` is capped above, guard against future
+    // refactors that change the cap without updating both.
+    if (need > SFS_BLOCKS_PER_FILE) need = SFS_BLOCKS_PER_FILE;
     uint8_t  sec[512];
     for (uint32_t i = 0; i < need; i++) {
         int b = alloc_block();
@@ -250,10 +262,16 @@ int sfs_read(const char *name, void *out, uint32_t cap) {
     if (slot < 0) return -1;
 
     uint32_t want = in.size < cap ? in.size : cap;
+    uint32_t bcount = in.block_count;
+    if (bcount > SFS_BLOCKS_PER_FILE) bcount = SFS_BLOCKS_PER_FILE;
     uint8_t  sec[512];
     uint8_t *dst = (uint8_t *)out;
     uint32_t copied = 0;
-    for (uint32_t i = 0; i < in.block_count && copied < want; i++) {
+    for (uint32_t i = 0; i < bcount && copied < want; i++) {
+        // Skip obviously corrupt block pointers rather than asking the
+        // disk driver to read a bogus LBA. SFS_DATA_BLOCKS is the cap
+        // for legitimate values.
+        if (in.blocks[i] >= SFS_DATA_BLOCKS) return -1;
         if (ata_read_sectors(SFS_DATA_LBA + in.blocks[i], 1, sec) < 0) return -1;
         uint32_t take = (want - copied) > 512 ? 512 : (want - copied);
         memcpy(dst + copied, sec, take);

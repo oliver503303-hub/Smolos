@@ -15,7 +15,19 @@
 static fs_file_t g_files[FS_MAX_FILES];
 static int       g_using_disk = 0;
 
+static int name_ok(const char *name) {
+    if (!name) return 0;
+    // Reject names that don't fit in fs_file_t::name. strncmp on a
+    // longer name would also miss a real match, so it's a correctness
+    // check as well as a defensive bound.
+    for (int i = 0; i < FS_MAX_NAME; i++) {
+        if (name[i] == 0) return 1;
+    }
+    return 0;
+}
+
 static fs_file_t *find_slot(const char *name) {
+    if (!name_ok(name)) return 0;
     for (int i = 0; i < FS_MAX_FILES; i++)
         if (g_files[i].used && !strcmp(g_files[i].name, name))
             return &g_files[i];
@@ -102,6 +114,7 @@ int fs_uses_disk(void) { return g_using_disk; }
 fs_file_t *fs_find(const char *name) { return find_slot(name); }
 
 fs_file_t *fs_create(const char *name) {
+    if (!name_ok(name)) return 0;
     fs_file_t *f = find_slot(name);
     if (f) { f->size = 0; return f; }
     f = find_free();

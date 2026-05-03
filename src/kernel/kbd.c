@@ -38,9 +38,13 @@ static volatile uint32_t rb_tail = 0;
 static volatile bool     irq_mode = false;
 
 void kbd_push(char c) {
+    // Order matters: store the byte before bumping head so a reader
+    // that observes the new head sees a valid byte. The compiler
+    // barrier prevents the writes from being reordered.
     uint32_t next = (rb_head + 1) % RBSZ;
     if (next == rb_tail) return;        // drop on overflow
     rb[rb_head] = c;
+    __asm__ __volatile__("" ::: "memory");
     rb_head = next;
 }
 
@@ -51,8 +55,34 @@ static char rb_pop(void) {
     return c;
 }
 
+// Track an in-flight 0xE0 prefix so the next byte is treated as an
+// extended scancode (arrow keys, Home/End, Page Up/Down, etc.). Without
+// this the press for an arrow key drops the modifier bit and lands on
+// some unrelated low scancode.
+static bool e0_prefix = false;
+
 // Convert one scancode byte to ASCII (or 0). Updates modifier state.
 static char translate(uint8_t sc) {
+    if (sc == 0xE0) { e0_prefix = true; return 0; }
+    if (e0_prefix) {
+        bool release = (sc & 0x80) != 0;
+        uint8_t base = sc & 0x7F;
+        e0_prefix = false;
+        if (release) return 0;
+        // Map a handful of useful extended keys; everything else swallowed.
+        switch (base) {
+            case 0x48: return KEY_UP;
+            case 0x50: return KEY_DOWN;
+            case 0x4B: return KEY_LEFT;
+            case 0x4D: return KEY_RIGHT;
+            case 0x47: return KEY_HOME;
+            case 0x4F: return KEY_END;
+            case 0x49: return KEY_PGUP;
+            case 0x51: return KEY_PGDN;
+            case 0x53: return KEY_DELETE;
+            default:   return 0;
+        }
+    }
     if (sc == 0x2A || sc == 0x36) { shift_down = true;  return 0; }
     if (sc == 0xAA || sc == 0xB6) { shift_down = false; return 0; }
     if (sc == 0x1D)               { ctrl_down  = true;  return 0; }

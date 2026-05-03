@@ -10,6 +10,11 @@
 static volatile uint64_t g_ticks = 0;
 
 void pit_init(uint32_t hz) {
+    // The 8253 divisor is 16-bit. Clamp the requested rate to the range
+    // it can actually express (~18.2 Hz .. PIT_FREQ Hz) and reject 0 so
+    // we don't hit a divide-by-zero on an obviously bad caller.
+    if (hz == 0)        hz = 100;
+    if (hz > PIT_FREQ)  hz = PIT_FREQ;
     uint32_t divisor = PIT_FREQ / hz;
     if (divisor > 0xFFFF) divisor = 0xFFFF;
     if (divisor < 1)      divisor = 1;

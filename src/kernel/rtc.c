@@ -49,9 +49,17 @@ void rtc_read(rtc_time_t *t) {
         hour = ((hour & 0x7F) + 12) % 24;
     }
 
+    // Some BIOSes don't expose the ACPI century register at all and
+    // CMOS register 0x32 reads back garbage (0xFF, 0x00, etc.). Sanity-
+    // check the value and otherwise pin the century to 2000s. Without
+    // this guard a junk century like 0x12 made `year` jump to ~1212.
     int year;
     if (cent >= 19 && cent <= 21) year = cent * 100 + yr;
     else                          year = 2000 + yr;        // assume 21st century
+
+    // RTC year-of-century is 0..99; clamp so a corrupt CMOS read can't
+    // produce a wildly out-of-range year.
+    if (yr > 99) year = 2000 + (yr % 100);
 
     t->second = sec;
     t->minute = min;

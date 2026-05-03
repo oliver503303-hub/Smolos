@@ -285,9 +285,20 @@ void task_exit(void) {
         stack_pool_put(t->stack_base);
         t->stack_base = 0;
         t->state = TASK_FREE;
+        // Drop the cached cr3 so the next switch_to is forced to write
+        // CR3 even if it picks a task whose pml4 happens to equal the
+        // exited task's. Without this, switch_to's TLB-skip can leave us
+        // running on a freed address space briefly.
+        g_current_cr3 = 0;
     }
     sti();
-    for (;;) sched_yield();
+    // Park: yield to the scheduler, then halt until an IRQ wakes us. We
+    // shouldn't ever come back (state==FREE so pick_next will not pick
+    // us), but if we do, hlt prevents a 100% CPU spin.
+    for (;;) {
+        sched_yield();
+        __asm__ __volatile__("hlt");
+    }
 }
 
 void sched_start(void) {

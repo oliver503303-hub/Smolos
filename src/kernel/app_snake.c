@@ -51,10 +51,14 @@ static void sn_step(sn_state_t *s) {
     for (int i = 0; i < s->len; i++)
         if (s->body[i].x == nh.x && s->body[i].y == nh.y) { s->gameover = 1; return; }
     int eat = (nh.x == s->food_x && nh.y == s->food_y);
-    for (int i = s->len; i > 0; i--) s->body[i] = s->body[i - 1];
+    int max_len = (int)(sizeof(s->body) / sizeof(s->body[0]));
+    // Clamp the shift so we never write past s->body[] when the snake
+    // has filled the entire arena (len == SN_W*SN_H).
+    int shift = s->len < max_len - 1 ? s->len : max_len - 1;
+    for (int i = shift; i > 0; i--) s->body[i] = s->body[i - 1];
     s->body[0] = nh;
     if (eat) {
-        s->len++;
+        if (s->len < max_len) s->len++;
         s->score += 10;
         if (s->score > s->high) s->high = s->score;
         sn_place_food(s);

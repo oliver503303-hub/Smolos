@@ -83,9 +83,10 @@ void pmm_reserve_range(uint64_t pa, uint64_t size) {
 
 uint64_t pmm_alloc_frame(void) {
     uint64_t flags = irq_save_cli();
+    uint64_t pa = 0;
     // Two-pass scan: first from the cursor to the end, then from 0 to
     // the cursor. Common case is the first pass hits immediately.
-    for (int pass = 0; pass < 2; pass++) {
+    for (int pass = 0; pass < 2 && !pa; pass++) {
         uint64_t start = pass == 0 ? pmm_cursor : 0;
         uint64_t end   = pass == 0 ? PMM_FRAMES : pmm_cursor;
         for (uint64_t i = start; i < end; i++) {
@@ -93,16 +94,17 @@ uint64_t pmm_alloc_frame(void) {
                 bm_set(i);
                 pmm_free_count--;
                 pmm_cursor = i + 1;
-                uint64_t pa = PMM_BASE + i * PAGE_SIZE;
-                irq_restore(flags);
-                uint8_t *p = (uint8_t *)pa;
-                for (int j = 0; j < PAGE_SIZE; j++) p[j] = 0;
-                return pa;
+                pa = PMM_BASE + i * PAGE_SIZE;
+                break;
             }
         }
     }
     irq_restore(flags);
-    return 0;
+    if (pa) {
+        uint8_t *p = (uint8_t *)pa;
+        for (int j = 0; j < PAGE_SIZE; j++) p[j] = 0;
+    }
+    return pa;
 }
 
 void pmm_free_frame(uint64_t pa) {
@@ -131,9 +133,20 @@ static uint8_t *kheap_top;
 static uint8_t *kheap_end;
 
 void kheap_init(void) {
-    // Grab 256 frames = 1 MiB of contiguous heap.
+    // Grab 256 frames = 1 MiB of contiguous heap. The PMM cursor is
+    // monotonic at this point (kheap_init runs once at boot before
+    // anything else allocates), so consecutive frames really are
+    // contiguous. Failing here means the bitmap is broken; panic loudly
+    // rather than letting a NULL kheap_base wander into kmalloc.
     uint64_t base = pmm_alloc_frame();
-    for (int i = 1; i < 256; i++) (void)pmm_alloc_frame();
+    if (!base) panic("kheap_init: PMM returned NULL for first frame");
+    uint64_t prev = base;
+    for (int i = 1; i < 256; i++) {
+        uint64_t f = pmm_alloc_frame();
+        if (!f) panic("kheap_init: PMM exhausted before 1 MiB");
+        if (f != prev + PAGE_SIZE) panic("kheap_init: non-contiguous frames");
+        prev = f;
+    }
     kheap_base = (uint8_t *)base;
     kheap_top  = kheap_base;
     kheap_end  = kheap_base + 256 * PAGE_SIZE;
@@ -157,10 +170,16 @@ void *kmalloc(size_t n) {
 }
 
 void *kzalloc(size_t n) {
-    void *p = kmalloc(n);
+    // Compute the rounded size once so the zero-fill matches what
+    // kmalloc actually reserved. The previous code recomputed the round
+    // independently of kmalloc's, which was correct by coincidence and
+    // would silently desync if kmalloc's alignment ever changed.
+    if (n == 0) return 0;
+    size_t aligned = (n + 15) & ~(size_t)15;
+    void *p = kmalloc(aligned);
     if (p) {
         uint8_t *b = (uint8_t *)p;
-        for (size_t i = 0; i < ((n + 15) & ~(size_t)15); i++) b[i] = 0;
+        for (size_t i = 0; i < aligned; i++) b[i] = 0;
     }
     return p;
 }
