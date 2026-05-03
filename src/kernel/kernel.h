@@ -66,6 +66,7 @@ void panic(const char *msg) __attribute__((noreturn));
 // ----- mem.c -----
 #define PAGE_SIZE 4096
 void     pmm_init(void);
+void     pmm_reserve_range(uint64_t pa, uint64_t size);
 uint64_t pmm_alloc_frame(void);
 void     pmm_free_frame(uint64_t pa);
 uint64_t pmm_free_count_frames(void);
@@ -79,6 +80,8 @@ void     kfree(void *p);
 void     gfx_init(boot_info_t *);
 uint32_t gfx_w(void);
 uint32_t gfx_h(void);
+uint64_t gfx_fb_phys(void);
+uint64_t gfx_fb_size(void);
 void     gfx_clear(color_t);
 void     gfx_fill(int, int, int, int, color_t);
 void     gfx_rect(int, int, int, int, color_t);

@@ -102,28 +102,38 @@ $(BUILD)/smolos.iso: $(BUILD)/smolos.img
 	    -o $@ \
 	    $(BUILD)/iso
 
+# Default network: virtio-net with QEMU's user-mode SLIRP stack.
+# DHCP server lives at 10.0.2.2, DNS at 10.0.2.3. The guest gets
+# 10.0.2.15 and full outbound NAT to the host's network.
+NIC_FLAGS := -nic user,model=virtio-net-pci
+
 # `make run` boots the raw .img as a writeable IDE disk. This is the
 # supported path because BIOS exposes 512-byte sectors there, matching
 # our bootloaders' assumptions. CD/El Torito boot (make run-cd) currently
 # does not work — see boot/boot.asm comment for the sector-size issue.
 run: $(BUILD)/smolos.img
-	$(QEMU) -drive format=raw,file=$<,if=ide -m 256 -serial stdio
+	$(QEMU) -drive format=raw,file=$<,if=ide -m 256 -serial stdio $(NIC_FLAGS)
 
 # Legacy: boot the ISO from CD. Currently broken on QEMU/SeaBIOS because
 # the no-emul El Torito path presents 2048-byte sectors and our stage1
 # can't reliably re-read stage2/kernel from the CD. Kept for future fixes.
 run-cd: $(BUILD)/smolos.iso
-	$(QEMU) -cdrom $< -m 256 -boot d -serial stdio
+	$(QEMU) -cdrom $< -m 256 -boot d -serial stdio $(NIC_FLAGS)
 
 run-img: $(BUILD)/smolos.img
-	$(QEMU) -drive format=raw,file=$<,if=ide -m 256 -serial stdio
+	$(QEMU) -drive format=raw,file=$<,if=ide -m 256 -serial stdio $(NIC_FLAGS)
 
 # Boot the ISO but mount the .img as a writeable IDE disk so SmolFS
 # can persist files between reboots.
 run-disk: $(BUILD)/smolos.iso $(BUILD)/smolos.img
 	$(QEMU) -cdrom $(BUILD)/smolos.iso \
 	        -drive format=raw,file=$(BUILD)/smolos.img,if=ide \
-	        -m 256 -boot d -serial stdio
+	        -m 256 -boot d -serial stdio $(NIC_FLAGS)
+
+# `make run-nonet` is the same path as `make run` but without a NIC,
+# matching the pre-network behaviour for parity testing.
+run-nonet: $(BUILD)/smolos.img
+	$(QEMU) -drive format=raw,file=$<,if=ide -m 256 -serial stdio
 
 clean:
 	rm -rf $(BUILD)

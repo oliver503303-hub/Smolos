@@ -56,6 +56,14 @@ static gdt_desc_t  g_gdt[GDT_ENTRIES];
 static tss_t       g_tss;
 static gdt_ptr_t   g_gdt_ptr;
 static uint8_t     g_kernel_stack[16 * 1024] __attribute__((aligned(16)));
+// Dedicated stack for the double-fault handler. If a kernel stack
+// overflow walks off a task stack into nothing, the CPU can still take
+// #DF on this known-good stack via TSS IST1 instead of triple-faulting.
+static uint8_t     g_df_stack[4 * 1024]    __attribute__((aligned(16)));
+
+uint64_t tss_ist1_top(void) {
+    return (uint64_t)&g_df_stack[sizeof(g_df_stack)];
+}
 
 static void set_entry(int i, uint8_t access, uint8_t flags) {
     g_gdt[i].limit_low = 0xFFFF;
@@ -88,6 +96,8 @@ void gdt_init(void) {
     for (size_t i = 0; i < sizeof(g_tss); i++) ((uint8_t *)&g_tss)[i] = 0;
     g_tss.iomap_base = sizeof(g_tss);
     g_tss.rsp0 = (uint64_t)&g_kernel_stack[sizeof(g_kernel_stack)];
+    // IST1 hosts the double-fault handler — see idt_init.
+    g_tss.ist[0] = (uint64_t)&g_df_stack[sizeof(g_df_stack)];
 
     tss_desc_t *td = (tss_desc_t *)&g_gdt[5];
     uint64_t base = (uint64_t)&g_tss;

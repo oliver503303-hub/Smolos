@@ -5,6 +5,7 @@
 extern void pit_tick(void);
 extern void kbd_irq_handler(void);
 extern void sched_tick(void);
+extern void net_irq_handler(void);
 
 typedef struct __attribute__((packed)) {
     uint64_t rax, rbx, rcx, rdx, rsi, rdi, rbp;
@@ -32,6 +33,11 @@ void irq_dispatch(isr_frame_t *f) {
             break;
         case 12:                // PS/2 mouse
             mouse_irq_handler();
+            break;
+        case 9:                 // virtio-net (some QEMU configs)
+        case 10:                // virtio-net (some QEMU configs)
+        case 11:                // virtio-net (default for QEMU q35/i440fx)
+            net_irq_handler();
             break;
         default:
             break;

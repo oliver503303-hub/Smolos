@@ -17,6 +17,9 @@ void gfx_init(boot_info_t *bi) {
     g_bpp    = bi->bpp;
 }
 
+uint64_t gfx_fb_phys(void)  { return (uint64_t)(uintptr_t)g_fb; }
+uint64_t gfx_fb_size(void)  { return (uint64_t)g_pitch * (uint64_t)g_height; }
+
 uint32_t gfx_w(void) { return g_width; }
 uint32_t gfx_h(void) { return g_height; }
 

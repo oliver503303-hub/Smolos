@@ -219,34 +219,8 @@ void recyclebin_launch(void) {
               380, 220, COL_LIGHT_GRAY, rb_event, s);
 }
 
-// Network Neighborhood
-typedef struct { int dummy; } nn_state_t;
-static int nn_event(window_t *w, wm_msg_t *m) {
-    nn_state_t *s = (nn_state_t *)w->user;
-    int cx, cy, cw, ch;
-    wm_get_content_rect(w, &cx, &cy, &cw, &ch);
-    switch (m->type) {
-        case WM_EVT_PAINT:
-            gfx_fill(cx, cy, cw, ch, COL_WHITE);
-            wm_draw_panel_sunken(cx, cy, cw, ch);
-            gfx_text(cx + 16, cy + 16,
-                     "Network Neighborhood is empty.",
-                     COL_BLACK, COL_WHITE, 1);
-            gfx_text(cx + 16, cy + 32,
-                     "(SmolOS has no network stack — yet.)",
-                     COL_DARK_GRAY, COL_WHITE, 1);
-            return 0;
-        case WM_EVT_CLOSE: kfree(s); return 0;
-        default: return 0;
-    }
-}
-void network_launch(void) {
-    nn_state_t *s = (nn_state_t *)kzalloc(sizeof(*s));
-    if (!s) return;
-    int W = (int)gfx_w(), H = (int)gfx_h();
-    wm_create("Network Neighborhood", (W - 380) / 2, (H - 220) / 2,
-              380, 220, COL_LIGHT_GRAY, nn_event, s);
-}
+// Network Neighborhood lives in app_network.c.
+extern void network_launch(void);
 
 // Find dialog
 typedef struct {
