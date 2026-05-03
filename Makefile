@@ -28,7 +28,8 @@ SRC   := src
 
 CFLAGS  := -ffreestanding -fno-stack-protector -fno-pic -mno-red-zone \
            -mno-mmx -mno-sse -mno-sse2 -mcmodel=kernel \
-           -Wall -Wextra -O2 -nostdlib -fno-builtin -std=gnu11
+           -Wall -Wextra -Wstrict-prototypes -Wshadow \
+           -O2 -nostdlib -fno-builtin -std=gnu11
 LDFLAGS := -nostdlib -static -T $(SRC)/kernel/linker.ld
 
 C_SRCS   := $(wildcard $(SRC)/kernel/*.c)

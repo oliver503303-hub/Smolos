@@ -257,8 +257,17 @@ void task_sleep_ms(uint32_t ms) {
     if (ms > 0 && ticks == 0) ticks = 1;
 
     if (!g_started) {
+        // Pre-scheduler: PIT IRQs may not be unmasked yet, so
+        // pit_ticks() can stand still and a pure busy-loop here would
+        // deadlock the boot. Cap the spin at a sensible upper bound
+        // (~10M pause iterations ≈ tens of ms on QEMU) so we always
+        // make progress.
         uint64_t end = pit_ticks() + ticks;
-        while (pit_ticks() < end) { __asm__ __volatile__("pause"); }
+        uint64_t guard = 0;
+        while (pit_ticks() < end && guard < (uint64_t)10 * 1000 * 1000) {
+            __asm__ __volatile__("pause");
+            guard++;
+        }
         return;
     }
     task_t *t = task_current();

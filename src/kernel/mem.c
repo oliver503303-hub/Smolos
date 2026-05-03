@@ -25,6 +25,11 @@ extern void kprintf(const char *, ...);
 static uint8_t pmm_bitmap[PMM_BITMAP_BYTES];
 static uint64_t pmm_free_count;
 static uint64_t pmm_total_count;
+// Bump cursor for the bitmap walk. We always start the search from
+// the last successful allocation index, falling back to a full pass
+// only if the tail comes up empty. With ~65k frames this turns a
+// per-allocation O(n) walk into amortised O(1).
+static uint64_t pmm_cursor;
 
 static inline uint64_t irq_save_cli(void) {
     uint64_t flags;
@@ -78,17 +83,22 @@ void pmm_reserve_range(uint64_t pa, uint64_t size) {
 
 uint64_t pmm_alloc_frame(void) {
     uint64_t flags = irq_save_cli();
-    for (uint64_t i = 0; i < PMM_FRAMES; i++) {
-        if (!bm_test(i)) {
-            bm_set(i);
-            pmm_free_count--;
-            uint64_t pa = PMM_BASE + i * PAGE_SIZE;
-            irq_restore(flags);
-            // zero the frame so callers get clean memory (outside the
-            // critical section — the bit is already ours)
-            uint8_t *p = (uint8_t *)pa;
-            for (int j = 0; j < PAGE_SIZE; j++) p[j] = 0;
-            return pa;
+    // Two-pass scan: first from the cursor to the end, then from 0 to
+    // the cursor. Common case is the first pass hits immediately.
+    for (int pass = 0; pass < 2; pass++) {
+        uint64_t start = pass == 0 ? pmm_cursor : 0;
+        uint64_t end   = pass == 0 ? PMM_FRAMES : pmm_cursor;
+        for (uint64_t i = start; i < end; i++) {
+            if (!bm_test(i)) {
+                bm_set(i);
+                pmm_free_count--;
+                pmm_cursor = i + 1;
+                uint64_t pa = PMM_BASE + i * PAGE_SIZE;
+                irq_restore(flags);
+                uint8_t *p = (uint8_t *)pa;
+                for (int j = 0; j < PAGE_SIZE; j++) p[j] = 0;
+                return pa;
+            }
         }
     }
     irq_restore(flags);
@@ -102,6 +112,9 @@ void pmm_free_frame(uint64_t pa) {
     if (bm_test(i)) {
         bm_clear(i);
         pmm_free_count++;
+        // Bias the next allocation toward this just-freed slot so we
+        // re-use freshly-released memory before scanning further.
+        if (i < pmm_cursor) pmm_cursor = i;
     }
     irq_restore(flags);
 }

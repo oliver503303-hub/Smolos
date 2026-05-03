@@ -42,6 +42,24 @@ enum {
 
 extern void shell_print(const char *s);
 
+// Reject pointers from a ring-3 caller that overlap the kernel's
+// identity-mapped lower half. User mappings in this kernel live in
+// canonical upper-half range (>= 1 << 47) — see usertest.c. Anything
+// below that is kernel territory or unmapped, so it's never valid for
+// a syscall buffer. We also catch pointer + length overflow.
+//
+// This is the smallest validator that actually buys us something: a
+// malicious or buggy user binary can no longer point sys_fsread at a
+// kernel address and have us write to it.
+static int user_ptr_ok(uint64_t p, uint64_t n) {
+    if (n == 0) return 1;
+    uint64_t end = p + n;
+    if (end < p) return 0;                        // overflow
+    if (p < 0x0000400000000000ULL) return 0;      // kernel lower half
+    if (p >= 0xFFFF800000000000ULL) return 0;     // canonical upper kernel
+    return 1;
+}
+
 static int sys_exit(int64_t code) {
     (void)code;
     extern void task_exit(void);
@@ -52,6 +70,7 @@ static int sys_exit(int64_t code) {
 static int sys_write(int fd, const char *buf, uint64_t n) {
     (void)fd;
     if (!buf) return -1;
+    if (!user_ptr_ok((uint64_t)buf, n < 4096 ? n : 4096)) return -1;
     for (uint64_t i = 0; i < n && i < 4096; i++) {
         char c = buf[i];
         if (c == 0) break;
@@ -63,6 +82,7 @@ static int sys_write(int fd, const char *buf, uint64_t n) {
 static int sys_read(int fd, char *buf, uint64_t n) {
     (void)fd;
     if (!buf || n == 0) return 0;
+    if (!user_ptr_ok((uint64_t)buf, n)) return -1;
     char c = kbd_getc();
     buf[0] = c;
     return 1;
@@ -83,14 +103,22 @@ static int sys_getpid(void) {
 }
 
 static int sys_fsread(const char *name, char *buf, uint64_t cap) {
+    if (!name || !buf) return -1;
+    if (!user_ptr_ok((uint64_t)name, FS_MAX_NAME)) return -1;
+    if (!user_ptr_ok((uint64_t)buf,  cap)) return -1;
     return fs_read(name, buf, (uint32_t)cap);
 }
 
 static int sys_fswrite(const char *name, const char *buf, uint64_t n) {
+    if (!name || !buf) return -1;
+    if (!user_ptr_ok((uint64_t)name, FS_MAX_NAME)) return -1;
+    if (!user_ptr_ok((uint64_t)buf,  n)) return -1;
     return fs_write(name, buf, (uint32_t)n);
 }
 
 static int sys_fslist(char *buf, uint64_t cap) {
+    if (!buf) return -1;
+    if (!user_ptr_ok((uint64_t)buf, cap)) return -1;
     fs_file_t *files[16];
     int n = fs_list(files, 16);
     uint64_t off = 0;
@@ -109,6 +137,7 @@ static uint64_t sys_time(void) {
 
 static int sys_puts_gfx(const char *s) {
     if (!s) return -1;
+    if (!user_ptr_ok((uint64_t)s, 1)) return -1;
     shell_print(s);
     return 0;
 }
@@ -138,6 +167,7 @@ static int sys_reboot(void) {
 
 static int sys_disk_info(uint32_t *out) {
     if (!out) return -1;
+    if (!user_ptr_ok((uint64_t)out, 4 * sizeof(uint32_t))) return -1;
     out[0] = ata_present();
     out[1] = ata_total_sectors();
     out[2] = sfs_used_blocks();
