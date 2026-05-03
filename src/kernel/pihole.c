@@ -29,6 +29,7 @@
 #include "pihole.h"
 #include "io.h"
 #include "pihole_blocklist.h"
+#include "smolos/version.h"
 
 // ============================================================
 // Blocklist.
@@ -498,8 +499,9 @@ static void draw_panel(void) {
     int W = (int)gfx_w(), H = (int)gfx_h();
     gfx_clear(COL_AUBERGINE);
     gfx_fill(0, 0, W, 32, COL_AUBERGINE_DARK);
-    gfx_text(20, 12, "SmolOS Pi-hole Edition v1.0", COL_WHITE,
-             COL_AUBERGINE_DARK, 1);
+    gfx_text(20, 12,
+             SMOLOS_NAME " " SMOLOS_EDITION_PIHOLE " " SMOLOS_VERSION_TAG,
+             COL_WHITE, COL_AUBERGINE_DARK, 1);
     gfx_fill(W - 160, 0, 160, 32, COL_UBUNTU_ORANGE);
     gfx_text(W - 150, 12, "DNS sinkhole", COL_WHITE, COL_UBUNTU_ORANGE, 1);
 

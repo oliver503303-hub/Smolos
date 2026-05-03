@@ -2,6 +2,7 @@
 
 #include "kernel.h"
 #include "wm.h"
+#include "smolos/version.h"
 
 #define LINE_H   12
 #define MAX_COLS 96
@@ -107,7 +108,12 @@ static void t_run(term_state_t *s, char *line) {
         ksnprintf(b, sizeof(b), "up %lu seconds", (unsigned long)(pit_ticks() / 100));
         t_print(s, b);
     } else if (!strcmp(argv[0], "ver")) {
-        t_print(s, "SmolOS Ubuntu Edition (kernel build " __DATE__ ")");
+        char vb[96];
+        ksnprintf(vb, sizeof(vb),
+                  "%s %s %s (build %s)",
+                  SMOLOS_NAME, SMOLOS_EDITION_DESKTOP, SMOLOS_VERSION_TAG,
+                  SMOLOS_BUILD_DATE);
+        t_print(s, vb);
     } else if (!strcmp(argv[0], "echo")) {
         char buf[MAX_COLS + 1]; int n = 0;
         for (int i = 1; i < argc; i++) {

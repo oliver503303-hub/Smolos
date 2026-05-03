@@ -3,6 +3,7 @@
 // and can spawn a ring-3 user program to demonstrate the syscall path.
 
 #include "kernel.h"
+#include "smolos/version.h"
 
 #define CON_X        16
 #define CON_Y        420
@@ -331,7 +332,14 @@ static void run_command(char *line) {
         ksnprintf(b, sizeof(b), "up %lu seconds", (unsigned long)s);
         shell_print(b);
     }
-    else if (!strcmp(argv[0], "ver"))     shell_print("SmolOS Ubuntu Edition v1.0 - 64-bit, 1 GiB PMM, 8 MiB SmolFS, virtio-net, ring-3");
+    else if (!strcmp(argv[0], "ver")) {
+        char vb[120];
+        ksnprintf(vb, sizeof(vb),
+                  "%s %s %s (build %s) - 64-bit kernel, SmolFS, virtio-net, ring-3",
+                  SMOLOS_NAME, SMOLOS_EDITION_DESKTOP, SMOLOS_VERSION_TAG,
+                  SMOLOS_BUILD_DATE);
+        shell_print(vb);
+    }
     else if (!strcmp(argv[0], "echo")) {
         char buf[MAX_COLS + 1];
         int n = 0;

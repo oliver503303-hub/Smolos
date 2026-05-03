@@ -36,7 +36,8 @@ SRC   := src
 CFLAGS  := -ffreestanding -fno-stack-protector -fno-pic -mno-red-zone \
            -mno-mmx -mno-sse -mno-sse2 -mcmodel=kernel \
            -Wall -Wextra -Wstrict-prototypes -Wshadow \
-           -O2 -nostdlib -fno-builtin -std=gnu11
+           -O2 -nostdlib -fno-builtin -std=gnu11 \
+           -Iinclude
 LDFLAGS := -nostdlib -static -T $(SRC)/kernel/linker.ld
 
 # `make PIHOLE=1` switches the build onto the headless DNS-sinkhole
@@ -56,10 +57,12 @@ else
 FLAVOUR   := ubuntu
 endif
 
-# Output names carry the flavour so you can tell at a glance which
-# binary you're holding.
-ISO := $(BUILD)/smolos-$(FLAVOUR).iso
-IMG := $(BUILD)/smolos-$(FLAVOUR).img
+# Output names carry the version + flavour so you can tell at a glance
+# which binary you're holding. Version comes from the single source of
+# truth in include/smolos/version.h via grep so we never duplicate it.
+SMOLOS_VERSION := $(shell awk '/SMOLOS_VERSION_STR/ { gsub("\"",""); print $$3; exit }' include/smolos/version.h)
+ISO := $(BUILD)/smolos-$(SMOLOS_VERSION)-$(FLAVOUR).iso
+IMG := $(BUILD)/smolos-$(SMOLOS_VERSION)-$(FLAVOUR).img
 
 ALL_C    := $(wildcard $(SRC)/kernel/*.c)
 ASM_SRCS := $(wildcard $(SRC)/kernel/*.asm)

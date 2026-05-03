@@ -9,6 +9,7 @@
 #include "kernel.h"
 #include "io.h"
 #include "net.h"
+#include "smolos/version.h"
 #ifdef PIHOLE_BUILD
 #include "pihole.h"
 #endif
@@ -40,12 +41,12 @@ static void draw_splash(void) {
     gfx_clear(COL_AUBERGINE);
 
     // Brand caption near the top.
-    const char *brand = "SmolOS Ubuntu Edition";
+    const char *brand = SMOLOS_NAME " " SMOLOS_EDITION_DESKTOP;
     int brand_w = strlen_(brand) * 8 * 2;
     gfx_text_t((W - brand_w) / 2, H / 2 - 40, brand, COL_WHITE, 2);
 
     // Version + tagline below.
-    const char *tag = "v1.0  -  starting up...";
+    const char *tag = SMOLOS_VERSION_TAG "  -  starting up...";
     int tag_w = strlen_(tag) * 8;
     gfx_text_t((W - tag_w) / 2, H / 2, tag, COL_COOL_GREY, 1);
 
@@ -68,9 +69,10 @@ static void draw_login_chrome(int W, int H, const char *user, const char *pwmask
     gfx_clear(COL_AUBERGINE);
     // Top brand strip
     gfx_fill(0, 0, W, 32, COL_AUBERGINE_DARK);
-    gfx_text(20, 12, "SmolOS Ubuntu Edition v1.0", COL_WHITE, COL_AUBERGINE_DARK, 1);
+    gfx_text(20, 12, SMOLOS_NAME " " SMOLOS_EDITION_DESKTOP " " SMOLOS_VERSION_TAG,
+             COL_WHITE, COL_AUBERGINE_DARK, 1);
     gfx_fill(W - 100, 0, 100, 32, COL_UBUNTU_ORANGE);
-    gfx_text(W - 90, 12, "v1.0", COL_WHITE, COL_UBUNTU_ORANGE, 2);
+    gfx_text(W - 90, 12, SMOLOS_VERSION_TAG, COL_WHITE, COL_UBUNTU_ORANGE, 2);
 
     // login dialog box
     int bw = 520, bh = 280;
@@ -180,8 +182,9 @@ static void draw_pihole_splash(void) {
     int W = (int)gfx_w(), H = (int)gfx_h();
     gfx_clear(COL_AUBERGINE);
     gfx_fill(0, 0, W, 32, COL_AUBERGINE_DARK);
-    gfx_text(20, 12, "SmolOS Pi-hole Edition v1.0", COL_WHITE,
-             COL_AUBERGINE_DARK, 1);
+    gfx_text(20, 12,
+             SMOLOS_NAME " " SMOLOS_EDITION_PIHOLE " " SMOLOS_VERSION_TAG,
+             COL_WHITE, COL_AUBERGINE_DARK, 1);
     gfx_fill(W - 160, 0, 160, 32, COL_UBUNTU_ORANGE);
     gfx_text(W - 150, 12, "DNS sinkhole", COL_WHITE,
              COL_UBUNTU_ORANGE, 1);
@@ -196,9 +199,13 @@ static void draw_pihole_splash(void) {
 void kmain(boot_info_t *bi) {
     serial_init();
 #ifdef PIHOLE_BUILD
-    kprintf("\n=== SmolOS Pi-hole Edition booting ===\n");
+    kprintf("\n=== %s %s %s booting (build %s) ===\n",
+            SMOLOS_NAME, SMOLOS_EDITION_PIHOLE,
+            SMOLOS_VERSION_TAG, SMOLOS_BUILD_DATE);
 #else
-    kprintf("\n=== SmolOS booting ===\n");
+    kprintf("\n=== %s %s %s booting (build %s) ===\n",
+            SMOLOS_NAME, SMOLOS_EDITION_DESKTOP,
+            SMOLOS_VERSION_TAG, SMOLOS_BUILD_DATE);
 #endif
     kprintf("[boot] fb=%p %ux%u %ubpp\n",
             (void *)bi->fb_addr, bi->width, bi->height, bi->bpp);
