@@ -118,7 +118,7 @@ void fs_init(void) {
             for (int i = 0; i < FS_MAX_FILES; i++) if (g_files[i].used) present++;
         }
 
-        kprintf("[fs] SmolFS active, %d files, mount #%u\n",
+        kprintf("[fs] SmolFS on IDE disk, %d files, mount #%u\n",
                 present, sfs_mount_count());
     } else {
         g_using_disk = 0;
@@ -140,7 +140,7 @@ void fs_init(void) {
         seed_ram("motd", "Have a nice day on SmolOS.\n");
 #endif
         seed_ram("license", "MIT License -- do whatever you want with it.\n");
-        kprintf("[fs] ramfs fallback (no disk)\n");
+        kprintf("[fs] ramfs (volatile, no disk)\n");
     }
 }
 

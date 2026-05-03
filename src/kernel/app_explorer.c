@@ -14,6 +14,17 @@
 #define ICON_W_   16
 
 extern void notepad_open_file(const char *name);
+extern void hexview_open_file(const char *name);
+extern int  file_looks_like_text(const fs_file_t *f);
+
+// Dispatch a double-click on a file: text -> Notepad, binary -> HexView.
+// Both windows are read-only enough for non-text data; Notepad just
+// becomes confusing with binary, hence the split.
+static void open_file_smart(fs_file_t *f) {
+    if (!f) return;
+    if (file_looks_like_text(f)) notepad_open_file(f->name);
+    else                          hexview_open_file(f->name);
+}
 
 typedef enum { VIEW_LIST, VIEW_DETAILS, VIEW_LARGE } ex_view_t;
 
@@ -104,12 +115,14 @@ static void ex_draw(window_t *w, ex_state_t *s) {
         }
     }
 
-    // Status bar
+    // Status bar — show object count + which storage we're on.
     int sb_y = cy + ch - EX_STATUS_H;
     gfx_fill(cx, sb_y, cw, EX_STATUS_H, COL_LIGHT_GRAY);
     wm_draw_separator_h(cx, sb_y, cw);
-    char status[80];
-    ksnprintf(status, sizeof(status), "  %d object(s)", n);
+    char status[120];
+    ksnprintf(status, sizeof(status), "  %d object(s)   |   %s",
+              n, fs_uses_disk() ? "SmolFS on IDE disk"
+                                : "ramfs (volatile, no disk)");
     gfx_text(cx + 6, sb_y + 5, status, COL_BLACK, COL_LIGHT_GRAY, 1);
 }
 
@@ -156,7 +169,7 @@ static int ex_event(window_t *w, wm_msg_t *m) {
                     s->selected = row;
                     uint64_t now = pit_ticks();
                     if (last_row == row && now - last_tick < 50 && prev == row) {
-                        notepad_open_file(files[row]->name);
+                        open_file_smart(files[row]);
                     }
                     last_row = row; last_tick = now;
                     wm_invalidate(w);
@@ -169,7 +182,7 @@ static int ex_event(window_t *w, wm_msg_t *m) {
                 fs_file_t *files[FS_MAX_FILES];
                 int n = ex_count(files, FS_MAX_FILES);
                 if (s->selected >= 0 && s->selected < n)
-                    notepad_open_file(files[s->selected]->name);
+                    open_file_smart(files[s->selected]);
             }
             return 0;
         case WM_EVT_CLOSE: kfree(s); return 0;

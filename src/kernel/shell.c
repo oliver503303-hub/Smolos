@@ -106,11 +106,17 @@ static void cmd_help(void) {
     shell_print("  ver            kernel info");
     shell_print("  echo <text>    print arguments");
     shell_print("  free           memory stats");
-    shell_print("  ls             list files in ramfs");
-    shell_print("  cat <name>     print file contents");
+    shell_print("  ls / dir       list files");
+    shell_print("  cat / type <f> print file contents");
+    shell_print("  cp / copy <src> <dst>  duplicate a file");
     shell_print("  write <n> <s>  write string to file");
-    shell_print("  rm <name>      delete file");
+    shell_print("  rm / del <f>   delete file");
     shell_print("  touch <name>   create empty file");
+    shell_print("  mkdir <name>   create directory marker");
+    shell_print("  cd [path]      change working directory");
+    shell_print("  pwd            print working directory");
+    shell_print("  stat <name>    show file metadata");
+    shell_print("  hexdump <name> hex+ASCII dump of a file");
     shell_print("  date           wall clock from CMOS RTC");
     shell_print("  beep [hz] [ms] PC speaker tone");
     shell_print("  rand           random 64-bit number");
@@ -203,6 +209,87 @@ static void cmd_rm(const char *name) {
 static void cmd_touch(const char *name) {
     if (!name) { shell_print("usage: touch <file>"); return; }
     if (!fs_create(name)) shell_print("touch failed");
+}
+
+// SmolFS is a flat namespace; "directories" are an illusion the shell
+// keeps for the user. mkdir creates a zero-byte marker entry whose name
+// ends with '/'. cd/pwd track a path prefix in the shell session; ls
+// then filters by that prefix. Schema-compatible with v1.2 disks.
+static char g_cwd[FS_MAX_NAME] = "/";
+
+static void cmd_cwd_print(void) { shell_print(g_cwd); }
+
+static void cmd_mkdir(const char *name) {
+    if (!name) { shell_print("usage: mkdir <name>"); return; }
+    char marker[FS_MAX_NAME];
+    int n = 0;
+    while (name[n] && n < FS_MAX_NAME - 2) { marker[n] = name[n]; n++; }
+    if (n > 0 && marker[n - 1] != '/') { marker[n++] = '/'; }
+    marker[n] = 0;
+    if (!fs_create(marker)) { shell_print("mkdir failed"); return; }
+    fs_write(marker, "", 0);
+}
+
+static void cmd_cd(const char *path) {
+    if (!path || !*path) { cmd_cwd_print(); return; }
+    if (!strcmp(path, "/")) { g_cwd[0] = '/'; g_cwd[1] = 0; return; }
+    int n = 0;
+    while (path[n] && n < (int)sizeof(g_cwd) - 2) { g_cwd[n] = path[n]; n++; }
+    if (n > 0 && g_cwd[n - 1] != '/') g_cwd[n++] = '/';
+    g_cwd[n] = 0;
+}
+
+static void cmd_cp(int argc, char *argv[]) {
+    if (argc < 3) { shell_print("usage: cp <src> <dst>"); return; }
+    fs_file_t *src = fs_find(argv[1]);
+    if (!src) { shell_print("cp: source not found"); return; }
+    if (fs_write(argv[2], src->data, src->size) < 0)
+        shell_print("cp: write failed");
+}
+
+static void cmd_stat(const char *name) {
+    if (!name) { shell_print("usage: stat <file>"); return; }
+    fs_file_t *f = fs_find(name);
+    if (!f) { shell_print("stat: not found"); return; }
+    char b[120];
+    ksnprintf(b, sizeof(b), "  name : %s", f->name);    shell_print(b);
+    ksnprintf(b, sizeof(b), "  size : %u bytes",         f->size); shell_print(b);
+    ksnprintf(b, sizeof(b), "  store: %s",
+              fs_uses_disk() ? "SmolFS on IDE disk" : "ramfs (volatile)");
+    shell_print(b);
+}
+
+// Stream a hex+ASCII dump in 16-byte rows. Pre-format each row into a
+// stack buffer rather than calling shell_print per cell.
+static void cmd_hexdump(const char *name) {
+    if (!name) { shell_print("usage: hexdump <file>"); return; }
+    fs_file_t *f = fs_find(name);
+    if (!f) { shell_print("hexdump: not found"); return; }
+    char row[80];
+    for (uint32_t off = 0; off < f->size; off += 16) {
+        int p = ksnprintf(row, sizeof(row), "%08x  ", off);
+        // hex columns
+        for (uint32_t i = 0; i < 16; i++) {
+            if (off + i < f->size) {
+                p += ksnprintf(row + p, sizeof(row) - p, "%02x ",
+                               f->data[off + i]);
+            } else {
+                p += ksnprintf(row + p, sizeof(row) - p, "   ");
+            }
+            if (i == 7) p += ksnprintf(row + p, sizeof(row) - p, " ");
+        }
+        // ASCII gutter
+        p += ksnprintf(row + p, sizeof(row) - p, " |");
+        for (uint32_t i = 0; i < 16 && off + i < f->size; i++) {
+            uint8_t c = f->data[off + i];
+            char printable = (c >= 0x20 && c <= 0x7E) ? (char)c : '.';
+            row[p++] = printable;
+            if ((size_t)p >= sizeof(row) - 2) break;
+        }
+        if ((size_t)p < sizeof(row) - 1) row[p++] = '|';
+        row[p] = 0;
+        shell_print(row);
+    }
 }
 
 static void cmd_date(void) {
@@ -352,11 +439,21 @@ static void run_command(char *line) {
         shell_print(buf);
     }
     else if (!strcmp(argv[0], "free"))    cmd_free();
-    else if (!strcmp(argv[0], "ls"))      cmd_ls();
-    else if (!strcmp(argv[0], "cat"))     cmd_cat(argc > 1 ? argv[1] : 0);
+    else if (!strcmp(argv[0], "ls") || !strcmp(argv[0], "dir"))
+                                          cmd_ls();
+    else if (!strcmp(argv[0], "cat") || !strcmp(argv[0], "type"))
+                                          cmd_cat(argc > 1 ? argv[1] : 0);
+    else if (!strcmp(argv[0], "cp") || !strcmp(argv[0], "copy"))
+                                          cmd_cp(argc, argv);
     else if (!strcmp(argv[0], "write"))   cmd_write(argc, argv);
-    else if (!strcmp(argv[0], "rm"))      cmd_rm(argc > 1 ? argv[1] : 0);
+    else if (!strcmp(argv[0], "rm") || !strcmp(argv[0], "del"))
+                                          cmd_rm(argc > 1 ? argv[1] : 0);
     else if (!strcmp(argv[0], "touch"))   cmd_touch(argc > 1 ? argv[1] : 0);
+    else if (!strcmp(argv[0], "mkdir"))   cmd_mkdir(argc > 1 ? argv[1] : 0);
+    else if (!strcmp(argv[0], "cd"))      cmd_cd(argc > 1 ? argv[1] : 0);
+    else if (!strcmp(argv[0], "pwd"))     cmd_cwd_print();
+    else if (!strcmp(argv[0], "stat"))    cmd_stat(argc > 1 ? argv[1] : 0);
+    else if (!strcmp(argv[0], "hexdump")) cmd_hexdump(argc > 1 ? argv[1] : 0);
     else if (!strcmp(argv[0], "date"))    cmd_date();
     else if (!strcmp(argv[0], "beep"))    cmd_beep(argc, argv);
     else if (!strcmp(argv[0], "rand"))    cmd_rand();
