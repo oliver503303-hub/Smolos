@@ -34,7 +34,7 @@ static const sm_entry_t programs_menu[] = {
     {"Volume",      "app", "Volume"},
     {"Image Viewer","app", "ImageViewer"},
     {"System Monitor","app","SystemMonitor"},
-    {"MS-DOS Prompt", "app", "DOSPrompt"},
+    {"Command Prompt", "app", "DOSPrompt"},
     {"System Info",   "app", "SystemInfo"},
     {"PCI Inspector", "app", "PCIInspector"},
     {"Files",         "app", "Files"},

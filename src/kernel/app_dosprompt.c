@@ -1,8 +1,10 @@
-// SmolOS — MS-DOS Prompt theme. Same shell, but in a black box with
-// the "Microsoft(R) Windows 98" header.
+// SmolOS — Command Prompt theme. A black-box shell that looks like a
+// classic DOS box, intentionally branded as our own SmolOS Command
+// Prompt rather than impersonating any vendor.
 
 #include "kernel.h"
 #include "wm.h"
+#include "smolos/version.h"
 
 #define LINE_H   12
 #define MAX_COLS 80
@@ -68,8 +70,10 @@ static void d_run(dos_state_t *s, char *line) {
     } else if (!strncmp(line, "cls", 3)) {
         s->top = s->used = 0;
     } else if (!strncmp(line, "ver", 3)) {
-        d_print(s, "SmolOS [Version 1.00]");
-        d_print(s, "(C) Copyright Oliver 2026.");
+        char vb[80];
+        ksnprintf(vb, sizeof(vb), "SmolOS [Version %s]", SMOLOS_VERSION_STR);
+        d_print(s, vb);
+        d_print(s, "(C) 2026 Oliver");
     } else if (!strncmp(line, "type ", 5)) {
         char buf[FS_MAX_SIZE + 1];
         int n = fs_read(line + 5, buf, FS_MAX_SIZE);
@@ -127,10 +131,13 @@ static int d_event(window_t *w, wm_msg_t *m) {
 void dosprompt_launch(void) {
     dos_state_t *s = (dos_state_t *)kzalloc(sizeof(*s));
     if (!s) return;
-    d_push(s, "Microsoft(R) SmolDOS");
-    d_push(s, "(C)Copyright Oliver 1985-2026.");
+    char banner[64];
+    ksnprintf(banner, sizeof(banner),
+              "SmolOS Command Prompt [Version %s]", SMOLOS_VERSION_STR);
+    d_push(s, banner);
+    d_push(s, "(C) 2026 Oliver");
     d_push(s, "");
     int W = (int)gfx_w(), H = (int)gfx_h();
-    wm_create("MS-DOS Prompt", (W - 540) / 2 + 20, (H - 320) / 2 + 30,
+    wm_create("Command Prompt", (W - 540) / 2 + 20, (H - 320) / 2 + 30,
               540, 320, COL_BLACK, d_event, s);
 }

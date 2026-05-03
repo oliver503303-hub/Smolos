@@ -112,8 +112,9 @@ static void draw_login_chrome(int W, int H, const char *user, const char *pwmask
     gfx_rect(ox, oy, ow, oh, COL_UBUNTU_ORANGE_LT);
     gfx_text(ox + 36, oy + 12, "Sign In", COL_WHITE, COL_UBUNTU_ORANGE, 1);
 
-    // hint
-    gfx_text(bx + 30, by + bh - 32, "Press ENTER to sign in (any password ok)",
+    // hint — make the demo nature of the build explicit so nobody
+    // mistakes this for an authentication boundary.
+    gfx_text(bx + 30, by + bh - 32, "(demo build - any password accepted)",
              COL_COOL_GREY, COL_AUBERGINE_MID, 1);
 }
 
