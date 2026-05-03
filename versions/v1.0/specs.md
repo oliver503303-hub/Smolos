@@ -27,7 +27,7 @@ existing deployments.
 - 1 GiB RAM (matches the PMM cap; more is fine, the cap will use 1
   GiB and ignore the rest).
 - 64 MiB IDE disk for SmolFS persistence — that's the size of the
-  shipped `smolos.img`. Allocating the full 32 GiB minimum is fine
+  shipped `smolos-ubuntu-v1.0.img`. Allocating the full 32 GiB minimum is fine
   if you want to leave room for future SmolFS growth.
 - virtio-net NIC bridged to your network for internet access.
 

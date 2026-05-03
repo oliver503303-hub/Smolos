@@ -1,6 +1,6 @@
 # SmolOS v1.0 — Proxmox VM spec
 
-Boot the shipped `smolos.iso` from the Proxmox CD on a fresh VM with
+Boot the shipped `smolos-ubuntu-v1.0.iso` from the Proxmox CD on a fresh VM with
 the spec below. The OS auto-formats the attached IDE disk on first
 boot and persists files there afterwards (mount # increments per
 boot — visible in the Files app).
@@ -14,7 +14,7 @@ boot — visible in the Files app).
 | CPU            | 1 socket × 1 core, type `kvm64` (or `host` if KVM)      |
 | RAM            | 1024 MiB (this is the v1.0 minimum spec — anything less and the kheap allocator panics) |
 | Boot order     | CD-ROM first, then IDE disk                             |
-| CD-ROM (ide2)  | `local:iso/smolos.iso` (the v1.0 image from this folder)|
+| CD-ROM (ide2)  | `local:iso/smolos-ubuntu-v1.0.iso` (the v1.0 image from this folder)|
 | Hard disk      | IDE bus, ide0 — at least 64 MiB to fit the shipped layout. v1.0 spec asks for 32 GiB to leave room for v1.x SmolFS growth. Unformatted is fine; SmolFS auto-formats on first mount. |
 | Network device | virtio (`virtio-net-pci`). Bridged to vmbr0 if you want internet from the Network app. |
 | Display        | std (default). vmware works too, cirrus is the fallback. |
@@ -27,7 +27,7 @@ boot — visible in the Files app).
 - QEMU 7.x and 8.x with the equivalent CLI:
   ```
   qemu-system-x86_64 \
-      -drive format=raw,file=smolos.img,if=ide \
+      -drive format=raw,file=smolos-ubuntu-v1.0.img,if=ide \
       -m 1024 \
       -nic user,model=virtio-net-pci \
       -boot order=c

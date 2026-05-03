@@ -54,4 +54,19 @@ void net_ip_str(uint32_t ip, char *out, int cap);
 void net_mac_str(const uint8_t *mac, char *out, int cap);
 int  net_parse_ip(const char *s, uint32_t *out);
 
+// Send a UDP datagram. Returns 0 on a queued send, -1 if no link / no IP /
+// no ARP / oversize. Used by built-in UDP services (DHCP, DNS client) and
+// by the Pi-hole edition's DNS responder. host order for src/dst IP.
+int  net_send_udp(uint32_t dst_ip, uint16_t src_port, uint16_t dst_port,
+                  const void *data, uint16_t len);
+
+// Optional UDP RX hook. If non-NULL it is called for every UDP datagram
+// addressed to us; if it returns non-zero the datagram is treated as
+// consumed and the built-in DHCP/DNS-client handlers are skipped. Used by
+// the Pi-hole edition to intercept port 53 queries and forwarder replies.
+typedef int (*net_udp_hook_t)(uint32_t src_ip, uint16_t src_port,
+                              uint16_t dst_port,
+                              const uint8_t *body, uint32_t len);
+void net_set_udp_hook(net_udp_hook_t hook);
+
 #endif

@@ -1,18 +1,30 @@
-// SmolOS kernel — splash, login, Win98 desktop, then drop into shell.
+// SmolOS kernel — splash, login, Ubuntu desktop, then drop into shell.
+//
+// Build modes:
+//   default        - desktop edition: splash, login, WM, ~30 apps.
+//   -DPIHOLE_BUILD - Pi-hole Edition: headless DNS sinkhole. No login,
+//                    no WM; the framebuffer shows a status panel and
+//                    pihole_main_task owns the boot.
 
 #include "kernel.h"
 #include "io.h"
 #include "net.h"
+#ifdef PIHOLE_BUILD
+#include "pihole.h"
+#endif
 
+#ifndef PIHOLE_BUILD
 static void delay(uint64_t loops) {
     for (volatile uint64_t i = 0; i < loops; i++) __asm__ __volatile__("pause");
 }
+#endif
 
 static int strlen_(const char *s) { int n = 0; while (s[n]) n++; return n; }
 
 // ----------------------------------------------------------------------
 // Boot splash: SmolOS logo + progress bar
 // ----------------------------------------------------------------------
+#ifndef PIHOLE_BUILD
 static const char *logo[] = {
     "  SSSSS  M     M  OOOOO  L      OOOOO  SSSSS ",
     " S       MM   MM  O   O  L      O   O  S     ",
@@ -147,6 +159,7 @@ static void do_login(char *user_out, int user_max) {
     for (int i = 0; i < n; i++) user_out[i] = user[i];
     user_out[n] = 0;
 }
+#endif /* !PIHOLE_BUILD */
 
 // The desktop / taskbar / icons are now owned by the WM (wm.c +
 // desktop.c). What remains here is just the boot splash and the
@@ -159,9 +172,34 @@ static char g_user[64] = {0};
 
 const char *current_user(void) { return g_user; }
 
+#ifdef PIHOLE_BUILD
+// Minimal "Pi-hole Edition booting" splash. The full status panel is
+// owned by pihole_main_task and starts repainting once the scheduler
+// is live; this is just the pre-scheduler placeholder.
+static void draw_pihole_splash(void) {
+    int W = (int)gfx_w(), H = (int)gfx_h();
+    gfx_clear(COL_AUBERGINE);
+    gfx_fill(0, 0, W, 32, COL_AUBERGINE_DARK);
+    gfx_text(20, 12, "SmolOS Pi-hole Edition v1.0", COL_WHITE,
+             COL_AUBERGINE_DARK, 1);
+    gfx_fill(W - 160, 0, 160, 32, COL_UBUNTU_ORANGE);
+    gfx_text(W - 150, 12, "DNS sinkhole", COL_WHITE,
+             COL_UBUNTU_ORANGE, 1);
+
+    const char *msg = "headless DNS sinkhole — initialising...";
+    int mw = strlen_(msg) * 8;
+    gfx_text((W - mw) / 2, H / 2 - 10, msg, COL_COOL_GREY,
+             COL_AUBERGINE, 1);
+}
+#endif
+
 void kmain(boot_info_t *bi) {
     serial_init();
+#ifdef PIHOLE_BUILD
+    kprintf("\n=== SmolOS Pi-hole Edition booting ===\n");
+#else
     kprintf("\n=== SmolOS booting ===\n");
+#endif
     kprintf("[boot] fb=%p %ux%u %ubpp\n",
             (void *)bi->fb_addr, bi->width, bi->height, bi->bpp);
 
@@ -180,10 +218,21 @@ void kmain(boot_info_t *bi) {
     idt_init();
     pic_remap();
 
+#ifdef PIHOLE_BUILD
+    draw_pihole_splash();
+    // No login on the Pi-hole edition — it's headless. The username
+    // string is only used to label the legacy text shell, which we
+    // don't spawn either; "pihole" is purely cosmetic for kprintf.
+    int n = 6;
+    const char *u = "pihole";
+    for (int i = 0; i < n; i++) g_user[i] = u[i];
+    g_user[n] = 0;
+#else
     // Login is still polled — IRQs are off here.
     draw_splash();
     do_login(g_user, sizeof(g_user));
     kprintf("[boot] login ok, user='%s'\n", g_user);
+#endif
 
     // Switch to IRQ-driven keyboard now that IDT is up, plus PIT @ 100 Hz.
     kbd_irq_install();
@@ -207,6 +256,12 @@ void kmain(boot_info_t *bi) {
         net_proto_init();
     }
 
+#ifdef PIHOLE_BUILD
+    // Install the UDP/53 hook + reset stats before any tasks start so
+    // that the very first inbound DNS query lands on the real handler.
+    pihole_init();
+#endif
+
     // Stand up the scheduler. The window manager owns the desktop and
     // dispatches input from now on; the legacy text shell is one app
     // among many (Terminal in the Programs menu).
@@ -220,10 +275,24 @@ void kmain(boot_info_t *bi) {
     // downstream symptoms hours later.
     if (!task_spawn_kernel("idle", idle_task, 0))
         panic("boot: cannot spawn idle task");
+
+#ifdef PIHOLE_BUILD
+    // Pi-hole edition: the network is mandatory (a DNS server with no
+    // NIC has nothing to do). Refuse to boot if the NIC didn't come up.
+    if (!net_present())
+        panic("pihole: no NIC detected — install virtio-net-pci");
+    if (!task_spawn_kernel("net", net_task, 0))
+        panic("pihole: cannot spawn net task");
+    if (!task_spawn_kernel("pihole", pihole_main_task, 0))
+        panic("pihole: cannot spawn main task");
+    if (!task_spawn_kernel("piwd", pihole_watchdog_task, 0))
+        kprintf("[boot] warning: pihole watchdog spawn failed\n");
+#else
     if (!task_spawn_kernel("wm", wm_main_task, (void *)g_user))
         panic("boot: cannot spawn wm task");
     if (net_present() && !task_spawn_kernel("net", net_task, 0))
         kprintf("[boot] warning: net task spawn failed, continuing offline\n");
+#endif
     sched_start();
 }
 

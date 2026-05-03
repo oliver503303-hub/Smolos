@@ -7,7 +7,7 @@ desktop with ~30 apps and games. There is no network stack; the
 
 ## What's in this folder
 
-- `smolos.iso` — BIOS-bootable El-Torito ISO (4.4 MiB). This is the
+- `smolos-win98-v0.1.iso` — BIOS-bootable El-Torito ISO (4.4 MiB). This is the
   artifact you give to Proxmox.
 - `smolos.img` — **not shipped for v0.1.** This version predates the
   versioning convention; only the ISO was archived. If you need a

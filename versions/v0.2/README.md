@@ -8,8 +8,8 @@ killed v0.1 after a few dozen app launches.
 
 ## What's in this folder
 
-- `smolos.iso` — BIOS-bootable El-Torito ISO (4.4 MiB).
-- `smolos.img` — raw bootable disk image (4 MiB). Use this if you want
+- `smolos-win98-v0.2.iso` — BIOS-bootable El-Torito ISO (4.4 MiB).
+- `smolos-win98-v0.2.img` — raw bootable disk image (4 MiB). Use this if you want
   SmolFS to persist files between reboots.
 - `proxmox.md` — boot instructions for Proxmox, including the NIC
   setup so the Network app actually has internet.

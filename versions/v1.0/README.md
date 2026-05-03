@@ -72,7 +72,7 @@ grew). v1.0 boots refuse to mount a v0.x disk image: the magic still
 matches but the inode region now extends through LBA 2176 (was 2112),
 so the first sector that used to be a data block is now an inode.
 Format-on-mount kicks in for blank or stale images. Keep your old
-`smolos.img` if you want to run v0.x for comparison.
+`smolos-ubuntu-v1.0.img` if you want to run v0.x for comparison.
 
 ## What does NOT yet work
 
@@ -95,5 +95,5 @@ Everything from v0.4's "known issues remaining" still applies:
 - `changes.md`  — itemised change list vs v0.4.
 - `Makefile`    — frozen build pipeline copy.
 - `src/`        — full kernel + boot source snapshot.
-- `smolos.iso`  — BIOS-bootable El-Torito ISO.
-- `smolos.img`  — raw bootable disk image (64 MiB).
+- `smolos-ubuntu-v1.0.iso`  — BIOS-bootable El-Torito ISO.
+- `smolos-ubuntu-v1.0.img`  — raw bootable disk image (64 MiB).

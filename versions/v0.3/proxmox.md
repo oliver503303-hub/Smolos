@@ -3,11 +3,11 @@
 Setup is identical to v0.2 — see `versions/v0.2/proxmox.md` for the
 full walkthrough. The short version:
 
-1. Upload `versions/v0.3/smolos.iso` to a Proxmox ISO storage.
+1. Upload `versions/v0.3/smolos-win98-v0.3.iso` to a Proxmox ISO storage.
 2. **Create VM**:
    - BIOS: **SeaBIOS** (not OVMF).
    - Machine: **i440fx** (default).
-   - Disk: optionally attach the `smolos.img` (imported via
+   - Disk: optionally attach the `smolos-win98-v0.3.img` (imported via
      `qm importdisk`) as IDE 0 for SmolFS persistence. Otherwise
      remove the default SCSI disk.
    - CPU: 1 core, `kvm64`.
@@ -29,7 +29,7 @@ There are no new boot-time considerations in v0.3.
 
 ## If something breaks
 
-Boot v0.2 from `versions/v0.2/smolos.iso` and confirm whether the
+Boot v0.2 from `versions/v0.2/smolos-win98-v0.3.iso` and confirm whether the
 issue is also present there. If v0.2 is fine and v0.3 is broken,
 that's a regression — open an issue with the serial-console output
 attached.

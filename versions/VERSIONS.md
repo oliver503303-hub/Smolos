@@ -6,14 +6,26 @@ new image and create a new `vX.Y/` folder beside the existing ones.
 Old versions stay around so the user can always boot back to a known
 state.
 
-SmolOS now ships in **two parallel version lines** — both built from
-the same kernel tree, but with different boot behaviour and so
-different binaries:
+SmolOS ships in **three parallel flavour lines** — all built from the
+**single, unified kernel tree**, but each line ships a system that is
+*completely different* from the others. One kernel source, three
+distinct OSes; the build flag picks which one comes out.
 
-1. **`vMAJOR.MINOR`** — the *desktop* edition. Splash, login, WM,
-   ~30 apps. Default build path.
-2. **`pihole-vMAJOR.MINOR`** — the *Pi-hole* edition. Headless DNS
-   sinkhole — no login, no WM. Built with `make PIHOLE=1`.
+1. **`v0.MINOR`** — the *Win98* edition. Win98-flavoured desktop,
+   teal/blue chrome, default username `user`. The legacy line. Built
+   from the v0.x source snapshots (no extra flag).
+2. **`v1.MINOR` and onward** — the *Ubuntu* edition. Ubuntu reskin,
+   aubergine + orange chrome, default username `ubuntu`. The current
+   default build path (`make`).
+3. **`pihole-vMAJOR.MINOR`** — the *Pi-hole* edition. Headless DNS
+   sinkhole — no login, no WM, no apps, just the status panel and the
+   UDP/53 responder. Built with `make PIHOLE=1`.
+
+A v0.x folder must contain **only** the Win98 system. A v1.x folder
+must contain **only** the Ubuntu system. A pihole-vX.Y folder must
+contain **only** the Pi-hole system. Don't ship a folder that mixes
+flavours, and don't ship a binary that boots into a different flavour
+than its folder name implies.
 
 Within each line the version-number rules are:
 
@@ -22,9 +34,9 @@ Within each line the version-number rules are:
 - bump `MINOR` for new features, drivers, or non-trivial bug-fix
   rollups that ship as their own image.
 
-The two lines move independently. `pihole-v1.1` does not need to wait
-for `v1.1`, and vice versa. They share the kernel tree, so a kernel
-fix usually triggers a release on **both** lines.
+The three lines move independently. `pihole-v1.1` does not need to
+wait for `v1.1`, and vice versa. They share the kernel tree, so a
+kernel fix usually triggers a release on **all** active lines.
 
 Each `vX.Y/` folder contains:
 
@@ -50,8 +62,14 @@ Each `vX.Y/` folder contains:
                   recoverable by `git checkout <commit>`, but new
                   releases ship the source inline so the version
                   folder is a complete, self-contained snapshot.
-- `smolos.iso`  — the BIOS-bootable El-Torito ISO.
-- `smolos.img`  — the raw bootable disk image (where present).
+- `smolos-<flavour>-vX.Y.iso` — the BIOS-bootable El-Torito ISO.
+                  Naming carries the flavour and version explicitly:
+                  `smolos-win98-v0.3.iso`, `smolos-ubuntu-v1.0.iso`,
+                  `smolos-pihole-v1.0.iso`. Never ship a bare
+                  `smolos.iso` in a release folder — the filename
+                  alone must say which OS is on the disc.
+- `smolos-<flavour>-vX.Y.img` — the raw bootable disk image (where
+                  present). Same naming rule.
 
 If a version's binary isn't shipped (e.g. it predates this folder),
 the README will say so explicitly.
@@ -71,7 +89,10 @@ proxmox.md): :)
 - `versions/v1.0/` :)
 - `versions/pihole-v1.0/` :)
 
-## Releases — desktop line (`vMAJOR.MINOR`)
+## Releases — Win98 line (`v0.MINOR`)
+
+Win98-flavoured desktop only. Teal/blue chrome, default username
+`user`. No Ubuntu chrome, no Pi-hole code path.
 
 | Version | Date       | ISO | IMG | Headline                                             |
 | ------- | ---------- | --- | --- | ---------------------------------------------------- |
@@ -79,37 +100,66 @@ proxmox.md): :)
 | v0.2    | 2026-05-03 | yes | yes | virtio-net + reliability fixes from STABILITY.md.    |
 | v0.3    | 2026-05-03 | yes | yes | Bug-fix rollup: syscall ptr validation, PMM cursor, build hygiene. |
 | v0.4    | 2026-05-03 | yes | yes | 30-bug sweep: PML4 leak, snake OOB, isqrt, ext-keys, PIT div0, +25 more. :) |
+
+## Releases — Ubuntu line (`v1.MINOR` and onward)
+
+Ubuntu-flavoured desktop only. Aubergine + orange chrome, default
+username `ubuntu`. No Win98 chrome, no Pi-hole code path.
+
+| Version | Date       | ISO | IMG | Headline                                             |
+| ------- | ---------- | --- | --- | ---------------------------------------------------- |
 | v1.0    | 2026-05-03 | yes | yes | Major: 1 GiB PMM / 8 MiB SmolFS / 64 MiB image, Ubuntu reskin, entry.asm BSS bug + 5 more security fixes. :) |
 
 ## Releases — Pi-hole line (`pihole-vMAJOR.MINOR`)
+
+Headless DNS sinkhole only. No login, no WM, no apps. Built with
+`make PIHOLE=1`.
 
 | Version       | Date       | ISO | IMG | Headline                                                              |
 | ------------- | ---------- | --- | --- | --------------------------------------------------------------------- |
 | pihole-v1.0   | 2026-05-03 | yes | yes | First headless DNS-sinkhole release. 43-entry blocklist, suffix-match, upstream forwarder, watchdog auto-reset, passive ARP. Built off the v1.0 kernel. :) |
 
 Newer releases append rows below. **Do not rewrite the older rows** —
-treat both tables as append-only history.
+treat all three tables as append-only history.
 
 ## Workflow when shipping a new version
 
-1. Build the new image: `make` (desktop line) or `make PIHOLE=1`
-   (Pi-hole line).
-2. Pick the next version number on the relevant line (see scheme above).
-3. `mkdir versions/vX.Y` (desktop) or `mkdir versions/pihole-vX.Y`
-   (Pi-hole).
-4. Copy `build/smolos.iso` and `build/smolos.img` into it.
-5. Snapshot the source: `cp -r src versions/<dir>/src && cp Makefile
-   versions/<dir>/Makefile`.
-6. Write `README.md`, `proxmox.md`, `specs.md`, `changes.md`, and
+1. Decide which **flavour line** you are releasing on:
+   - Win98 line (`v0.MINOR`) — ship a Win98-only desktop ISO. Build
+     from a v0.x source snapshot, or rebuild the unified kernel with
+     the Win98 build path.
+   - Ubuntu line (`v1.MINOR` and onward) — ship an Ubuntu-only
+     desktop ISO. Default `make`.
+   - Pi-hole line (`pihole-vX.Y`) — ship a Pi-hole-only headless ISO.
+     `make PIHOLE=1`.
+2. Build the new image with the matching command. The output ISO must
+   contain **only** the chosen flavour — no leftover code paths from
+   the other two lines should be reachable at runtime.
+3. Pick the next version number on the chosen line (see scheme above).
+4. `mkdir versions/vX.Y` (Win98 / Ubuntu) or
+   `mkdir versions/pihole-vX.Y` (Pi-hole).
+5. Copy the build outputs into it, **renaming** them to
+   `smolos-<flavour>-vX.Y.{iso,img}` so the file name alone tells
+   you which OS is on the disc. For example:
+   `cp build/smolos-ubuntu.iso versions/v1.1/smolos-ubuntu-v1.1.iso`
+   or
+   `cp build/smolos-pihole.iso versions/pihole-v1.1/smolos-pihole-v1.1.iso`.
+6. Snapshot the source: `cp -r src versions/<dir>/src && cp Makefile
+   versions/<dir>/Makefile`. The source snapshot is the unified
+   kernel tree as built — the build flag in `BUILD.md` is what makes
+   the resulting ISO flavour-specific.
+7. Write `README.md`, `proxmox.md`, `specs.md`, `changes.md`, and
    `BUILD.md` for the new folder. Easiest path is to copy the five
    files from the previous release on the same line and edit. Keep
    them short and concrete; `proxmox.md` must spell out the full VM
    spec (BIOS, CPU, RAM, disk, NIC) and `BUILD.md` must include
-   toolchain install commands plus the `make` invocation that
-   produced the shipped ISO (mention `PIHOLE=1` for Pi-hole builds).
-7. Append a row to the **right** table above with a smiley after the
+   toolchain install commands plus the exact `make` invocation that
+   produced the shipped ISO (mention `PIHOLE=1` for Pi-hole builds,
+   the Win98 build path for Win98 builds).
+8. Append a row to the **right** table above with a smiley after the
    headline if the folder ships source + BUILD.md (so future readers
    know which versions are fully self-contained). Don't edit the old
    rows.
-8. Commit with a message like `Release v0.X — <short summary>` or
+9. Commit with a message like `Release v0.X — <short summary>`,
+   `Release v1.X — <short summary>`, or
    `Release pihole-v1.X — <short summary>`.

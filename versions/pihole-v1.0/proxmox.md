@@ -1,6 +1,6 @@
 # SmolOS Pi-hole Edition v1.0 — Proxmox VM spec
 
-The shipped `smolos.iso` is the same shape as the desktop v1.0 ISO
+The shipped `smolos-pihole-v1.0.iso` is the same shape as the desktop v1.0 ISO
 (BIOS, no UEFI, El-Torito CD), so the VM spec is essentially identical
 — only the *boot behaviour* changes. No login, no desktop; the VM
 boots in a few seconds straight into the DNS sinkhole status panel.
@@ -14,7 +14,7 @@ boots in a few seconds straight into the DNS sinkhole status panel.
 | CPU            | 1 socket × 1 core, type `kvm64` (or `host` if KVM)      |
 | RAM            | 1024 MiB (v1.0 PMM cap; less and `kheap_init` panics)   |
 | Boot order     | CD-ROM first, then IDE disk                             |
-| CD-ROM (ide2)  | `local:iso/smolos.iso` (the v1.0 image from this folder)|
+| CD-ROM (ide2)  | `local:iso/smolos-pihole-v1.0.iso` (the v1.0 image from this folder)|
 | Hard disk      | IDE bus, ide0 — 32 GiB. Unformatted is fine; SmolFS auto-formats on first mount, but the Pi-hole edition doesn't *need* it (no persistent state in v1.0). The disk is reserved for future blocklist persistence. |
 | Network device | **virtio-net-pci**. **Bridged (vmbr0).** Required: the Pi-hole edition refuses to boot without a NIC. The bridge gives the VM an L2 presence on your LAN so other hosts can point their DNS at it. |
 | Display        | std (default). The framebuffer status panel is rendered here; Proxmox's noVNC viewer is the operator UI. |
@@ -39,7 +39,7 @@ in v1.0 — see the `pihole-v1.x` roadmap in `changes.md`.
 - QEMU 7.x and 8.x with the equivalent CLI:
   ```
   qemu-system-x86_64 \
-      -drive format=raw,file=smolos.img,if=ide \
+      -drive format=raw,file=smolos-pihole-v1.0.img,if=ide \
       -m 1024 \
       -nic user,model=virtio-net-pci,hostfwd=udp::5353-:53 \
       -serial stdio \

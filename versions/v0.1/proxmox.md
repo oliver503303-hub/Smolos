@@ -7,14 +7,14 @@ SmolOS is a BIOS-only legacy OS. UEFI/OVMF firmware will not boot it.
 1. In the Proxmox UI: open the storage that holds your ISOs (`local`
    by default).
 2. Pick the **ISO Images** tab → **Upload** → choose
-   `versions/v0.1/smolos.iso` from this repo.
+   `versions/v0.1/smolos-win98-v0.1.iso` from this repo.
 
 ## Create the VM
 
 1. **Create VM**.
 2. **General** tab — give it a name (e.g. `smolos-v0.1`).
 3. **OS** tab —
-   - ISO image: the `smolos.iso` you just uploaded.
+   - ISO image: the `smolos-win98-v0.1.iso` you just uploaded.
    - Type: `Other`. Version: leave blank.
 4. **System** tab —
    - BIOS: **SeaBIOS** (NOT OVMF/UEFI).

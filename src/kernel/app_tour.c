@@ -1,5 +1,5 @@
-// SmolOS — "Tour Windows 98" wizard. A multi-page introduction window
-// with Back/Next/Skip buttons, like the original Welcome program.
+// SmolOS — "Tour Ubuntu Edition" wizard. A multi-page introduction
+// window with Back/Next/Skip buttons.
 
 #include "kernel.h"
 #include "wm.h"
@@ -20,16 +20,16 @@ static const tour_page_t pages[MAX_PAGES] = {
     {"Welcome to SmolOS",
      "This is a tour of the system.\n"
      "Click Next to flip through the major features\n"
-     "of your new Win98-style operating system.\n"
+     "of your new Ubuntu-style operating system.\n"
      "\n"
      "Click Skip to close the wizard at any time.",
      COL_BLUE},
     {"The Desktop",
-     "The teal background you're staring at is your\n"
+     "The aubergine background you're staring at is your\n"
      "desktop. Right-click it to get a context menu.\n"
      "Double-click any icon to launch the app.\n"
      "Drag any window's title bar to move it.",
-     COL_TEAL},
+     COL_AUBERGINE},
     {"The Start Menu",
      "Click the Start button at the bottom-left to\n"
      "open the Start menu. Hover over Programs to\n"

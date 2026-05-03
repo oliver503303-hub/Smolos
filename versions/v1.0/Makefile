@@ -32,8 +32,55 @@ CFLAGS  := -ffreestanding -fno-stack-protector -fno-pic -mno-red-zone \
            -O2 -nostdlib -fno-builtin -std=gnu11
 LDFLAGS := -nostdlib -static -T $(SRC)/kernel/linker.ld
 
-C_SRCS   := $(wildcard $(SRC)/kernel/*.c)
+# `make PIHOLE=1` switches the build onto the headless DNS-sinkhole
+# flavour. We don't just flip a #define — we also swap which .c files
+# get compiled in, so the resulting binary contains *only* the
+# Pi-hole flavour's code. No desktop chrome, no WM, no app_*.c
+# strings leak into the Pi-hole ISO. Same the other way: the desktop
+# build doesn't link pihole.c.
+#
+# This is the "unified kernel, separate systems" rule from
+# versions/AGENTS.md — one source tree, three flavours, but the
+# running binary is fully one of them.
+ifeq ($(PIHOLE),1)
+CFLAGS    += -DPIHOLE_BUILD
+FLAVOUR   := pihole
+else
+FLAVOUR   := ubuntu
+endif
+
+# Output names carry the flavour so you can tell at a glance which
+# binary you're holding.
+ISO := $(BUILD)/smolos-$(FLAVOUR).iso
+IMG := $(BUILD)/smolos-$(FLAVOUR).img
+
+ALL_C    := $(wildcard $(SRC)/kernel/*.c)
 ASM_SRCS := $(wildcard $(SRC)/kernel/*.asm)
+
+# Desktop-only sources — only linked into the Win98 / Ubuntu
+# flavours. Excluded from the Pi-hole binary so its strings table
+# can't possibly mention Notepad / Paint / Solitaire / etc.
+DESKTOP_C := $(SRC)/kernel/wm.c \
+             $(SRC)/kernel/desktop.c \
+             $(SRC)/kernel/startmenu.c \
+             $(SRC)/kernel/contextmenu.c \
+             $(SRC)/kernel/dialog.c \
+             $(SRC)/kernel/apps.c \
+             $(SRC)/kernel/shell.c \
+             $(wildcard $(SRC)/kernel/app_*.c)
+
+# Pi-hole-only sources — only linked into the Pi-hole flavour.
+# Excluded from the desktop binary so it can't accidentally answer
+# DNS or expose blocklist strings.
+PIHOLE_C := $(SRC)/kernel/pihole.c
+
+ifeq ($(PIHOLE),1)
+EXCLUDE_C := $(DESKTOP_C)
+else
+EXCLUDE_C := $(PIHOLE_C)
+endif
+
+C_SRCS := $(filter-out $(EXCLUDE_C),$(ALL_C))
 
 C_OBJS   := $(patsubst $(SRC)/kernel/%.c,$(BUILD)/%.o,$(C_SRCS))
 ASM_OBJS := $(patsubst $(SRC)/kernel/%.asm,$(BUILD)/%.o,$(ASM_SRCS))
@@ -43,7 +90,7 @@ KERNEL_OBJS := $(BUILD)/entry.o $(filter-out $(BUILD)/entry.o,$(ASM_OBJS) $(C_OB
 
 .PHONY: all run run-img run-disk clean dirs
 
-all: $(BUILD)/smolos.iso $(BUILD)/smolos.img
+all: $(ISO) $(IMG)
 
 dirs:
 	@mkdir -p $(BUILD)
@@ -79,7 +126,7 @@ $(BUILD)/kernel.bin: $(BUILD)/kernel.elf
 # Image is 64 MiB so SmolFS has plenty of room and stays inside LBA28.
 # The v1.0 minimum-spec 32 GiB host disk is for the *host*, not what
 # the OS itself writes — booting only ever touches the first 64 MiB.
-$(BUILD)/smolos.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin $(BUILD)/kernel.bin
+$(IMG): $(BUILD)/boot.bin $(BUILD)/stage2.bin $(BUILD)/kernel.bin
 	dd if=/dev/zero of=$@ bs=512 count=131072 status=none
 	dd if=$(BUILD)/boot.bin   of=$@ bs=512 conv=notrunc status=none
 	dd if=$(BUILD)/stage2.bin of=$@ bs=512 seek=1  conv=notrunc status=none
@@ -94,9 +141,9 @@ $(BUILD)/smolos.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin $(BUILD)/kernel.bin
 # stage1) at 0x7C00; stage2 and the kernel are then read by stage1/stage2
 # via INT 13h LBA in 512-byte units, which SeaBIOS presents correctly for
 # this drive.
-$(BUILD)/smolos.iso: $(BUILD)/smolos.img
+$(ISO): $(IMG)
 	@mkdir -p $(BUILD)/iso
-	cp $(BUILD)/smolos.img $(BUILD)/iso/smolos.img
+	cp $(IMG) $(BUILD)/iso/smolos.img
 	$(XORRISO) -as mkisofs \
 	    -V "SMOLOS" \
 	    -b smolos.img \
@@ -114,29 +161,55 @@ NIC_FLAGS := -nic user,model=virtio-net-pci
 # supported path because BIOS exposes 512-byte sectors there, matching
 # our bootloaders' assumptions. CD/El Torito boot (make run-cd) currently
 # does not work — see boot/boot.asm comment for the sector-size issue.
-run: $(BUILD)/smolos.img
+run: $(IMG)
 	$(QEMU) -drive format=raw,file=$<,if=ide -m 1024 -serial stdio $(NIC_FLAGS)
 
 # Legacy: boot the ISO from CD. Currently broken on QEMU/SeaBIOS because
 # the no-emul El Torito path presents 2048-byte sectors and our stage1
 # can't reliably re-read stage2/kernel from the CD. Kept for future fixes.
-run-cd: $(BUILD)/smolos.iso
+run-cd: $(ISO)
 	$(QEMU) -cdrom $< -m 1024 -boot d -serial stdio $(NIC_FLAGS)
 
-run-img: $(BUILD)/smolos.img
+run-img: $(IMG)
 	$(QEMU) -drive format=raw,file=$<,if=ide -m 1024 -serial stdio $(NIC_FLAGS)
 
 # Boot the ISO but mount the .img as a writeable IDE disk so SmolFS
 # can persist files between reboots.
-run-disk: $(BUILD)/smolos.iso $(BUILD)/smolos.img
-	$(QEMU) -cdrom $(BUILD)/smolos.iso \
-	        -drive format=raw,file=$(BUILD)/smolos.img,if=ide \
+run-disk: $(ISO) $(IMG)
+	$(QEMU) -cdrom $(ISO) \
+	        -drive format=raw,file=$(IMG),if=ide \
 	        -m 1024 -boot d -serial stdio $(NIC_FLAGS)
 
 # `make run-nonet` is the same path as `make run` but without a NIC,
 # matching the pre-network behaviour for parity testing.
-run-nonet: $(BUILD)/smolos.img
+run-nonet: $(IMG)
 	$(QEMU) -drive format=raw,file=$<,if=ide -m 1024 -serial stdio
+
+# --- Per-flavour convenience targets ---
+# These force a clean rebuild before switching flavours so you can
+# never end up with a half-Ubuntu / half-Pi-hole binary from stale
+# .o files cached with the wrong -DPIHOLE_BUILD setting.
+#
+# `make ubuntu` -> Ubuntu desktop only. Output: smolos-ubuntu.{iso,img}
+# `make pihole` -> Pi-hole headless only. Output: smolos-pihole.{iso,img}
+.PHONY: ubuntu pihole run-pihole
+
+ubuntu:
+	$(MAKE) clean
+	$(MAKE) all
+
+pihole:
+	$(MAKE) clean
+	$(MAKE) PIHOLE=1 all
+
+# Boot the Pi-hole edition under QEMU and forward host:5353 -> guest:53
+# so a host `dig @127.0.0.1 -p 5353 ads.example.com` round-trips
+# through the sinkhole. virtio-net + slirp DHCP is identical to the
+# desktop edition.
+run-pihole: pihole
+	$(QEMU) -drive format=raw,file=$(BUILD)/smolos-pihole.img,if=ide \
+	        -m 1024 -serial stdio \
+	        -nic user,model=virtio-net-pci,hostfwd=udp::5353-:53
 
 clean:
 	rm -rf $(BUILD)

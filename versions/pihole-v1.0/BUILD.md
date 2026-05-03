@@ -2,7 +2,7 @@
 
 This file is **self-contained**: a first-timer who has only this
 folder should be able to follow it and reproduce the shipped
-`smolos.iso` byte-for-byte (modulo ISO timestamps in the volume
+`smolos-pihole-v1.0.iso` byte-for-byte (modulo ISO timestamps in the volume
 descriptor). All sources live under `src/` here; the frozen
 `Makefile` is in this folder. No `git checkout` required.
 
@@ -29,7 +29,7 @@ Then:
 make CC=gcc LD=ld OBJCOPY=objcopy PIHOLE=1
 ```
 
-This is the path used by the build that produced the `smolos.iso`
+This is the path used by the build that produced the `smolos-pihole-v1.0.iso`
 shipped in this folder.
 
 ### Option B — cross-compiled `x86_64-elf-` toolchain
@@ -63,16 +63,16 @@ Expected outputs:
 | `build/boot.bin`      | 512 B       | MBR boot sector                              |
 | `build/stage2.bin`    | 32 KiB      | Stage-2 loader                               |
 | `build/kernel.bin`    | ~165 KiB    | Flat 64-bit Pi-hole kernel                   |
-| `build/smolos.img`    | 64 MiB      | Raw bootable disk image (SmolFS auto-format) |
-| `build/smolos.iso`    | ~64 MiB     | El Torito BIOS-bootable CD image             |
+| `build/smolos-pihole.img`    | 64 MiB      | Raw bootable disk image (SmolFS auto-format) |
+| `build/smolos-pihole.iso`    | ~64 MiB     | El Torito BIOS-bootable CD image             |
 
 Diff against the shipped binaries:
 
 ```bash
-cmp build/smolos.iso smolos.iso
+cmp build/smolos-pihole.iso smolos-pihole-v1.0.iso
 # (will diff in the few volume-descriptor timestamp bytes; the
 #  boot sector + stage2 + kernel + SmolFS image areas should match)
-cmp build/kernel.bin <(dd if=smolos.img bs=512 skip=65 count=1024 \
+cmp build/kernel.bin <(dd if=smolos-pihole-v1.0.img bs=512 skip=65 count=1024 \
                          status=none | head -c $(stat -c%s build/kernel.bin))
 # (should be byte-identical)
 ```
@@ -87,7 +87,7 @@ Or manually:
 
 ```bash
 qemu-system-x86_64 \
-    -drive format=raw,file=build/smolos.img,if=ide \
+    -drive format=raw,file=build/smolos-pihole.img,if=ide \
     -m 1024 -serial stdio \
     -nic user,model=virtio-net-pci,hostfwd=udp::5353-:53
 ```
@@ -102,7 +102,7 @@ dig @127.0.0.1 -p 5353 example.com                 # forwarded
 ## 4. Run on Proxmox
 
 See `proxmox.md` for the full VM spec. Summary: BIOS, kvm64, 1 GiB
-RAM, virtio-net bridged, IDE CD = `local:iso/smolos.iso`, IDE disk
+RAM, virtio-net bridged, IDE CD = `local:iso/smolos-pihole-v1.0.iso`, IDE disk
 32 GiB.
 
 ## Common errors

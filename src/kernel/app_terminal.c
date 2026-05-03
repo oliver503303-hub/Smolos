@@ -107,7 +107,7 @@ static void t_run(term_state_t *s, char *line) {
         ksnprintf(b, sizeof(b), "up %lu seconds", (unsigned long)(pit_ticks() / 100));
         t_print(s, b);
     } else if (!strcmp(argv[0], "ver")) {
-        t_print(s, "SmolOS Win98 Edition (kernel build " __DATE__ ")");
+        t_print(s, "SmolOS Ubuntu Edition (kernel build " __DATE__ ")");
     } else if (!strcmp(argv[0], "echo")) {
         char buf[MAX_COLS + 1]; int n = 0;
         for (int i = 1; i < argc; i++) {

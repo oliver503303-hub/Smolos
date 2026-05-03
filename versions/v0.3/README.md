@@ -6,8 +6,8 @@ v0.2 still works the same way.
 
 ## What's in this folder
 
-- `smolos.iso` — BIOS-bootable El-Torito ISO (4.4 MiB).
-- `smolos.img` — raw bootable disk image (4 MiB).
+- `smolos-win98-v0.3.iso` — BIOS-bootable El-Torito ISO (4.4 MiB).
+- `smolos-win98-v0.3.img` — raw bootable disk image (4 MiB).
 - `proxmox.md` — boot instructions for Proxmox.
 - `specs.md` — minimum and recommended VM specs.
 - `changes.md` — what changed vs v0.2.
