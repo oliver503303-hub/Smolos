@@ -287,8 +287,13 @@ static void handle_icmp(const ip_hdr_t *ip, const uint8_t *payload, uint32_t ple
         return;
     }
     if (icmp->type == 0 && g_ping_outstanding) {
-        // Echo reply for our outstanding ping.
-        if (ntohs(icmp->id) == g_ping_id && src_ip == g_ping_target) {
+        // Echo reply for our outstanding ping. Match id, seq AND source —
+        // otherwise a stale reply from a previous burst (or another
+        // host on the LAN happening to echo our id) would close out the
+        // current request with a bogus RTT.
+        if (ntohs(icmp->id) == g_ping_id &&
+            ntohs(icmp->seq) == g_ping_seq &&
+            src_ip == g_ping_target) {
             uint64_t now = pit_ticks();
             uint64_t elapsed = now - g_ping_send_tick;
             g_ping_last_ms = (uint32_t)(elapsed * 10);   // PIT @ 100 Hz
@@ -657,7 +662,10 @@ int net_ping(uint32_t dest_ip) {
     g_ping_last_ms = 0;
     g_ping_outstanding = 1;
     g_ping_replied = 0;
-    return send_ping(dest_ip, g_ping_id, g_ping_seq) > 0 ? 1 : 1;
+    // Previously the ternary always returned 1, which made every send
+    // path look successful even when ARP was still unresolved (and
+    // send_ping had returned -1). Surface the real result.
+    return send_ping(dest_ip, g_ping_id, g_ping_seq) > 0 ? 1 : 0;
 }
 
 uint32_t net_ping_last_ms(void) { return g_ping_last_ms; }

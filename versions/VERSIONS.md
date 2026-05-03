@@ -33,6 +33,7 @@ the README will say so explicitly.
 | v0.1    | 2026-04-?? | yes | no  | Pre-network baseline: WM, ~30 apps, SmolFS.          |
 | v0.2    | 2026-05-03 | yes | yes | virtio-net + reliability fixes from STABILITY.md.    |
 | v0.3    | 2026-05-03 | yes | yes | Bug-fix rollup: syscall ptr validation, PMM cursor, build hygiene. |
+| v0.4    | 2026-05-03 | yes | yes | 30-bug sweep: PML4 leak, snake OOB, isqrt, ext-keys, PIT div0, +25 more. |
 
 Newer releases append rows below. **Do not rewrite the older rows** —
 treat this table as append-only history.

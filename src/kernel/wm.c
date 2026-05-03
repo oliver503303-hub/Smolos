@@ -52,6 +52,7 @@ static int find_free(void) {
 static void z_push(int idx) {
     for (int i = 0; i < g_z_count; i++)
         if (g_z_order[i] == idx) return;
+    if (g_z_count >= WM_MAX_WINDOWS) return;     // out of slots, drop
     g_z_order[g_z_count++] = idx;
 }
 
@@ -328,10 +329,12 @@ static hit_t hit_test(window_t *w, int x, int y, int *out_idx) {
 // Topmost window covering (x, y), or -1.
 static int topmost_at(int x, int y) {
     for (int i = g_z_count - 1; i >= 0; i--) {
-        window_t *w = &g_windows[g_z_order[i]];
-        if (!w->visible || w->minimized) continue;
+        int zi = g_z_order[i];
+        if (zi < 0 || zi >= WM_MAX_WINDOWS) continue;
+        window_t *w = &g_windows[zi];
+        if (!w->used || !w->visible || w->minimized) continue;
         if (x >= w->x && y >= w->y &&
-            x < w->x + w->w && y < w->y + w->h) return g_z_order[i];
+            x < w->x + w->w && y < w->y + w->h) return zi;
     }
     return -1;
 }
