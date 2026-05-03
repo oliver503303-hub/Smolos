@@ -29,11 +29,12 @@ typedef struct __attribute__((packed)) {
 static idt_entry_t g_idt[256];
 static idt_ptr_t   g_idt_ptr;
 
-static void set_gate(int vec, uint64_t handler, uint16_t sel, uint8_t type, uint8_t dpl) {
+static void set_gate(int vec, uint64_t handler, uint16_t sel,
+                     uint8_t type, uint8_t dpl, uint8_t ist) {
     idt_entry_t *e = &g_idt[vec];
     e->off_low   = (uint16_t)(handler & 0xFFFF);
     e->selector  = sel;
-    e->ist       = 0;
+    e->ist       = ist & 0x7;
     e->type_attr = (uint8_t)(0x80 | ((dpl & 3) << 5) | (type & 0x0F));
     e->off_mid   = (uint16_t)((handler >> 16) & 0xFFFF);
     e->off_high  = (uint32_t)((handler >> 32) & 0xFFFFFFFF);
@@ -43,13 +44,16 @@ static void set_gate(int vec, uint64_t handler, uint16_t sel, uint8_t type, uint
 void idt_init(void) {
     for (int i = 0; i < 256; i++) {
         // type 0xE = 64-bit interrupt gate, DPL 0
-        set_gate(i, (uint64_t)isr_stub_table[i], 0x08, 0xE, 0);
+        set_gate(i, (uint64_t)isr_stub_table[i], 0x08, 0xE, 0, 0);
     }
+    // #DF (vector 8) runs on IST1 so a kernel stack overflow can still
+    // raise an exception on a known-good stack instead of triple-faulting.
+    set_gate(8, (uint64_t)isr_stub_table[8], 0x08, 0xE, 0, 1);
     // syscall vector (0x80) needs DPL=3 so user mode can int it
-    set_gate(0x80, (uint64_t)isr_stub_table[0x80], 0x08, 0xE, 3);
+    set_gate(0x80, (uint64_t)isr_stub_table[0x80], 0x08, 0xE, 3, 0);
 
     g_idt_ptr.limit = sizeof(g_idt) - 1;
     g_idt_ptr.base  = (uint64_t)&g_idt;
     idt_load((uint64_t)&g_idt_ptr);
-    kprintf("[idt] 256 vectors installed\n");
+    kprintf("[idt] 256 vectors installed (#DF on IST1)\n");
 }

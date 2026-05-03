@@ -6,8 +6,13 @@
 //   0x00100000 - ...         Heap and free physical frames
 //
 // We allocate 4 KiB physical frames out of [HEAP_BASE .. HEAP_END).
+//
+// All public entry points disable IRQs across bitmap/heap mutations so
+// a PIT tick that lands mid-allocation can't race a second allocator
+// call into double-issuing the same frame or over-bumping the heap.
 
 #include "kernel.h"
+#include "io.h"
 
 extern void kprintf(const char *, ...);
 
@@ -20,6 +25,15 @@ extern void kprintf(const char *, ...);
 static uint8_t pmm_bitmap[PMM_BITMAP_BYTES];
 static uint64_t pmm_free_count;
 static uint64_t pmm_total_count;
+
+static inline uint64_t irq_save_cli(void) {
+    uint64_t flags;
+    __asm__ __volatile__("pushfq; pop %0; cli" : "=r"(flags) :: "memory");
+    return flags;
+}
+static inline void irq_restore(uint64_t flags) {
+    __asm__ __volatile__("push %0; popfq" :: "r"(flags) : "memory", "cc");
+}
 
 static void bm_set(uint64_t i)   { pmm_bitmap[i / 8] |=  (1u << (i % 8)); }
 static void bm_clear(uint64_t i) { pmm_bitmap[i / 8] &= ~(1u << (i % 8)); }
@@ -36,28 +50,60 @@ void pmm_init(void) {
             (unsigned long)PMM_LIMIT);
 }
 
+// Mark [pa, pa+size) as in-use. Used to fence off the linear framebuffer
+// and any other physical region we don't want PMM handing out.
+void pmm_reserve_range(uint64_t pa, uint64_t size) {
+    if (size == 0) return;
+    uint64_t start = pa & ~(PAGE_SIZE - 1ULL);
+    uint64_t end   = (pa + size + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1ULL);
+    uint64_t reserved = 0;
+    uint64_t flags = irq_save_cli();
+    for (uint64_t a = start; a < end; a += PAGE_SIZE) {
+        if (a < PMM_BASE || a >= PMM_LIMIT) continue;
+        uint64_t i = (a - PMM_BASE) / PAGE_SIZE;
+        if (!bm_test(i)) {
+            bm_set(i);
+            pmm_free_count--;
+            reserved++;
+        }
+    }
+    irq_restore(flags);
+    if (reserved) {
+        kprintf("[pmm] reserved %lu frames at 0x%lx..0x%lx\n",
+                (unsigned long)reserved,
+                (unsigned long)start,
+                (unsigned long)end);
+    }
+}
+
 uint64_t pmm_alloc_frame(void) {
+    uint64_t flags = irq_save_cli();
     for (uint64_t i = 0; i < PMM_FRAMES; i++) {
         if (!bm_test(i)) {
             bm_set(i);
             pmm_free_count--;
             uint64_t pa = PMM_BASE + i * PAGE_SIZE;
-            // zero the frame so callers get clean memory
+            irq_restore(flags);
+            // zero the frame so callers get clean memory (outside the
+            // critical section — the bit is already ours)
             uint8_t *p = (uint8_t *)pa;
             for (int j = 0; j < PAGE_SIZE; j++) p[j] = 0;
             return pa;
         }
     }
+    irq_restore(flags);
     return 0;
 }
 
 void pmm_free_frame(uint64_t pa) {
     if (pa < PMM_BASE || pa >= PMM_LIMIT) return;
     uint64_t i = (pa - PMM_BASE) / PAGE_SIZE;
+    uint64_t flags = irq_save_cli();
     if (bm_test(i)) {
         bm_clear(i);
         pmm_free_count++;
     }
+    irq_restore(flags);
 }
 
 uint64_t pmm_free_count_frames(void) { return pmm_free_count; }
@@ -82,10 +128,18 @@ void kheap_init(void) {
 }
 
 void *kmalloc(size_t n) {
+    if (n == 0) return 0;
     n = (n + 15) & ~(size_t)15;
-    if (kheap_top + n > kheap_end) return 0;
+    uint64_t flags = irq_save_cli();
+    if (kheap_top + n > kheap_end) {
+        irq_restore(flags);
+        // Loud failure beats silent NULL — the bump heap going dry is a
+        // structural bug (something is leaking, not a transient).
+        panic("kmalloc: heap exhausted");
+    }
     void *r = kheap_top;
     kheap_top += n;
+    irq_restore(flags);
     return r;
 }
 
@@ -98,5 +152,7 @@ void *kzalloc(size_t n) {
     return p;
 }
 
-// We don't really free, but accept the call to make APIs nicer.
+// We don't really free; the bump heap doesn't support it. Kept as a
+// no-op so call sites read naturally. The big repeat-allocator (task
+// stacks) uses its own pool — see task.c.
 void kfree(void *p) { (void)p; }

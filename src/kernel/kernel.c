@@ -2,6 +2,7 @@
 
 #include "kernel.h"
 #include "io.h"
+#include "net.h"
 
 static void delay(uint64_t loops) {
     for (volatile uint64_t i = 0; i < loops; i++) __asm__ __volatile__("pause");
@@ -171,6 +172,10 @@ void kmain(boot_info_t *bi) {
 
     gfx_init(bi);
     pmm_init();
+    // Fence off the linear framebuffer before anyone allocates from PMM.
+    // On real hardware (and some QEMU VBE modes) the FB lands inside
+    // [PMM_BASE..PMM_LIMIT) and would otherwise be handed out to apps.
+    pmm_reserve_range(gfx_fb_phys(), gfx_fb_size());
     kheap_init();
 
     // Bring up the interrupt machinery (still masked) and install a real
@@ -202,15 +207,35 @@ void kmain(boot_info_t *bi) {
     fs_init();
     mouse_init();
 
+    // Network bring-up: detect virtio-net, init driver + protocols.
+    if (net_init() == 0) {
+        net_proto_init();
+    }
+
     // Stand up the scheduler. The window manager owns the desktop and
     // dispatches input from now on; the legacy text shell is one app
     // among many (Terminal in the Programs menu).
     sched_init();
     extern void wm_main_task(void *);
     extern void idle_task(void *);
+    extern void net_task(void *);
     task_spawn_kernel("idle", idle_task,  0);
     task_spawn_kernel("wm",   wm_main_task, (void *)g_user);
+    if (net_present()) task_spawn_kernel("net", net_task, 0);
     sched_start();
+}
+
+void net_task(void *arg) {
+    (void)arg;
+    // Drain RX, run protocol timers. 100 Hz tick is fine for our needs;
+    // virtio-net IRQ also calls net_poll indirectly via the flag the
+    // handler sets, but we poll unconditionally to stay correct even if
+    // we miss an interrupt.
+    for (;;) {
+        net_poll();
+        net_proto_tick();
+        task_sleep_ms(20);
+    }
 }
 
 void idle_task(void *arg) {

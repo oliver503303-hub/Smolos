@@ -47,6 +47,32 @@ static volatile int g_started = 0;
 static uint64_t g_kernel_pml4 = 0;
 static uint64_t g_current_cr3 = 0;
 
+// Stack pool — TASK_MAX preallocated 16 KiB stacks reused across spawn/exit.
+// The bump kheap can't free, so we reuse instead. Without this every
+// app launch leaks 16 KiB and the heap dies after ~64 spawns.
+static uint8_t  g_stack_pool[TASK_MAX][TASK_STACK_SZ] __attribute__((aligned(16)));
+static uint8_t  g_stack_used[TASK_MAX];
+
+static uint8_t *stack_pool_get(void) {
+    for (int i = 0; i < TASK_MAX; i++) {
+        if (!g_stack_used[i]) {
+            g_stack_used[i] = 1;
+            return g_stack_pool[i];
+        }
+    }
+    return 0;
+}
+
+static void stack_pool_put(uint8_t *s) {
+    if (!s) return;
+    for (int i = 0; i < TASK_MAX; i++) {
+        if (g_stack_pool[i] == s) {
+            g_stack_used[i] = 0;
+            return;
+        }
+    }
+}
+
 extern void task_switch(uint64_t *save_rsp_to, uint64_t load_rsp_from, uint64_t pml4_pa);
 
 // Trampoline (task_switch.asm) calls this when a task's entry returns.
@@ -78,7 +104,7 @@ task_t *task_spawn_kernel(const char *name, void (*entry)(void *), void *arg) {
     while (name[n] && n < TASK_NAME_LEN - 1) { t->name[n] = name[n]; n++; }
     t->name[n] = 0;
 
-    t->stack_base = (uint8_t *)kmalloc(TASK_STACK_SZ);
+    t->stack_base = stack_pool_get();
     if (!t->stack_base) { t->state = TASK_FREE; return 0; }
 
     // Build initial stack frame so the first task_switch into us pops a
@@ -114,7 +140,7 @@ task_t *task_spawn_user(const char *name, uint64_t entry,
     while (name[n] && n < TASK_NAME_LEN - 1) { t->name[n] = name[n]; n++; }
     t->name[n] = 0;
 
-    t->stack_base = (uint8_t *)kmalloc(TASK_STACK_SZ);
+    t->stack_base = stack_pool_get();
     if (!t->stack_base) { t->state = TASK_FREE; return 0; }
 
     uint64_t *sp = (uint64_t *)(t->stack_base + TASK_STACK_SZ);
@@ -247,7 +273,9 @@ void task_exit(void) {
     task_t *t = task_current();
     if (t) {
         kprintf("[sched] task '%s' exited\n", t->name);
-        t->state = TASK_FREE;          // free slot (stack leaks for now)
+        stack_pool_put(t->stack_base);
+        t->stack_base = 0;
+        t->state = TASK_FREE;
     }
     sti();
     for (;;) sched_yield();
