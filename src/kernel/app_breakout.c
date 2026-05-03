@@ -59,7 +59,11 @@ static void bo_step(bo_state_t *s) {
         s->vy = -s->vy;
         int hit = (s->bx + BALL / 2) - (s->pad_x + PAD_W / 2);
         s->vx = hit / 8;
-        if (s->vx == 0) s->vx = 1;
+        // Preserve direction when the ball lands almost dead-centre on
+        // the paddle. The previous code always pushed the ball to the
+        // right (vx = 1), which made it impossible to bounce a
+        // centre-line hit back to the left half of the screen.
+        if (s->vx == 0) s->vx = (hit < 0) ? -1 : 1;
     }
     if (s->by > BO_H) {
         s->lives--;
