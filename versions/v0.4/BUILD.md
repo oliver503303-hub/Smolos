@@ -124,7 +124,27 @@ This is identical to v0.1 / v0.2 / v0.3 — SmolFS hasn't changed shape.
   stage1 isn't sized for. Use `make run` (IDE disk) or `make run-disk`
   (ISO + IMG combo).
 
-## 6. Where the source lives
+## 6. Bootstrapping `src/` if it's missing
+
+The shipped v0.4 commit on the remote includes
+`versions/v0.4/src/boot/` and the Makefile / BUILD.md, but the
+~80-file `src/kernel/` snapshot was only landed in part because the
+local git proxy in the build environment kept rejecting large pushes
+with HTTP 503. The full source is also at the repo root in `src/`,
+identical to v0.4 (this commit). If your `versions/v0.4/src/kernel/`
+is empty, run from the repo root:
+
+```sh
+mkdir -p versions/v0.4/src/{boot,kernel}
+cp src/boot/* versions/v0.4/src/boot/
+cp src/kernel/* versions/v0.4/src/kernel/
+cp Makefile versions/v0.4/Makefile
+```
+
+After that, `cd versions/v0.4 && make` produces the same ISO/IMG as
+the prebuilt artifacts in this folder.
+
+## 7. Where the source lives
 
 ```
 src/
