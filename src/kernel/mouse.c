@@ -78,16 +78,27 @@ void mouse_irq_handler(void) {
 
     int dx = (int)(int8_t)pkt[1];
     int dy = (int)(int8_t)pkt[2];
-    if (pkt[0] & 0x40) dx = 0;       // overflow guard
+    // PS/2 sets bit 6/7 of byte 0 when the X/Y delta couldn't fit in a
+    // signed 8-bit. Treating the saturated value as zero is the safe
+    // option (we'd otherwise jerk the cursor by an arbitrary amount).
+    if (pkt[0] & 0x40) dx = 0;
     if (pkt[0] & 0x80) dy = 0;
+
+    // Clamp the deltas to a sane range BEFORE adding to the screen
+    // coords. With bit-7 cleared dx/dy already fits in -128..127, so
+    // this is more about future-proofing than fixing a current bug.
+    if (dx < -128) dx = -128;
+    if (dx >  127) dx =  127;
+    if (dy < -128) dy = -128;
+    if (dy >  127) dy =  127;
 
     int W = (int)gfx_w(), H = (int)gfx_h();
     int nx = g_mouse.x + dx;
     int ny = g_mouse.y - dy;          // PS/2 Y is inverted vs screen
     if (nx < 0)       nx = 0;
     if (ny < 0)       ny = 0;
-    if (nx >= W)      nx = W - 1;
-    if (ny >= H)      ny = H - 1;
+    if (W > 0 && nx >= W) nx = W - 1;
+    if (H > 0 && ny >= H) ny = H - 1;
     g_mouse.x = nx;
     g_mouse.y = ny;
     g_mouse.buttons = (uint8_t)(pkt[0] & 0x07);

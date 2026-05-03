@@ -16,8 +16,16 @@ static void put_uint(uint64_t v, int base, int upper, int width, char pad) {
 }
 
 static void put_int(int64_t v, int width, char pad) {
-    if (v < 0) { serial_putc('-'); v = -v; if (width) width--; }
-    put_uint((uint64_t)v, 10, 0, width, pad);
+    // Negate via uint64_t so INT64_MIN doesn't trip signed overflow UB.
+    uint64_t mag;
+    if (v < 0) {
+        serial_putc('-');
+        if (width) width--;
+        mag = -(uint64_t)v;
+    } else {
+        mag = (uint64_t)v;
+    }
+    put_uint(mag, 10, 0, width, pad);
 }
 
 void kvprintf(const char *fmt, __builtin_va_list ap) {
@@ -109,7 +117,9 @@ int ksnprintf(char *out, size_t cap, const char *fmt, ...) {
             case 'd': case 'i': {
                 int64_t v = longflag ? __builtin_va_arg(ap, int64_t) : __builtin_va_arg(ap, int32_t);
                 int neg = v < 0;
-                uint64_t uv = neg ? (uint64_t)(-v) : (uint64_t)v;
+                // Negate via uint64_t so INT64_MIN doesn't trip signed
+                // overflow UB (-INT64_MIN as int64_t is undefined).
+                uint64_t uv = neg ? -(uint64_t)v : (uint64_t)v;
                 if (uv == 0) numbuf[ni++] = '0';
                 while (uv) { numbuf[ni++] = '0' + (uv % 10); uv /= 10; }
                 if (neg) { EMIT('-'); if (width) width--; }
