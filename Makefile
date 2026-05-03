@@ -85,6 +85,7 @@ DESKTOP_C := $(SRC)/kernel/wm.c \
              $(SRC)/kernel/dialog.c \
              $(SRC)/kernel/apps.c \
              $(SRC)/kernel/shell.c \
+             $(SRC)/kernel/tshell.c \
              $(wildcard $(SRC)/kernel/app_*.c)
 
 # Pi-hole-only sources — only linked into the Pi-hole flavour.
