@@ -1,0 +1,76 @@
+                  How to boot SmolOS in a virtual machine
+                  =======================================
+
+Both artefacts (smolos.iso and smolos.img) are 64-bit BIOS-boot images.
+There is no UEFI support yet. Tested on QEMU and VirtualBox; other
+hypervisors that emulate a SeaBIOS / IDE disk should work too.
+
+
+QEMU — boot the ISO (read-only CD; ramfs only)
+----------------------------------------------
+    qemu-system-x86_64 -cdrom smolos.iso -m 1024 -boot d -serial stdio
+
+  --- explanation ---
+  -cdrom smolos.iso     attach the ISO as a CD
+  -m 1024               1 GiB of guest RAM (matches PMM upper bound)
+  -boot d               boot from CD
+  -serial stdio         pipe the kernel serial log to your terminal
+
+
+QEMU — boot the writable IMG (SmolFS persists)
+----------------------------------------------
+    qemu-system-x86_64 -drive format=raw,file=smolos.img,if=ide \\
+                       -m 1024 -serial stdio
+
+  Files you create/edit in the running OS are written back to
+  smolos.img, so the next boot sees the same state.
+
+
+QEMU — boot the ISO but ALSO attach a writable IDE disk
+-------------------------------------------------------
+    qemu-system-x86_64 -cdrom smolos.iso \\
+                       -drive format=raw,file=smolos.img,if=ide \\
+                       -m 1024 -boot d -serial stdio
+
+  Useful when you want the CD's read-only kernel image plus a real
+  disk for SmolFS persistence.
+
+
+VirtualBox — create a new VM
+----------------------------
+  1. New VM, type "Other", version "Other/Unknown (64-bit)".
+  2. Memory: 1024 MB.
+  3. Disk: SKIP for the ISO-only path; or attach smolos.img as a raw
+     IDE hard disk for the persistent path. (Use the VBoxManage CLI:
+        VBoxManage convertfromraw smolos.img smolos.vdi --format VDI
+     then attach the .vdi as IDE Primary Master.)
+  4. Storage: attach smolos.iso as the IDE Secondary CD/DVD.
+  5. System -> Boot order: CD/DVD, then Hard Disk.
+  6. Start. The boot banner appears within a few seconds.
+
+
+Recovery — VESA fails on this BIOS
+----------------------------------
+SmolOS v1.3 falls back to VGA text mode 0x03 (80x25, 16 colour) if no
+VBE LFB mode works. The boot info carries a text_only flag; the kernel
+spawns a small recovery shell instead of the graphical desktop.
+
+If you want to test the fallback explicitly under QEMU, force the
+guest into a VESA-less SeaBIOS:
+    qemu-system-x86_64 -M pc -vga std -bios seabios-novbe.rom ...
+or boot with -nographic, which never advertises a VBE mode.
+
+
+Disk failure diagnostics
+------------------------
+On a disk-read failure during boot, stage2 prints:
+
+    stage2: disk read failed
+      drive  = 0xNN
+      lba    = NNNNNNNN
+      count  = NN
+      ah     = 0xNN
+      retry  = N/3
+
+before halting. ah = the BIOS INT 13h status byte; retry = which of
+the three internal retries was the last to fail.
