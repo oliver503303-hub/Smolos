@@ -12,21 +12,25 @@ global _start
 section .entry
 _start:
     cli
-    mov     rsp, stack_top
-    mov     rbp, rsp
-    ; The kernel image (boot.bin/stage2.bin/kernel.bin) only contains
-    ; PROGBITS sections; .bss is left as raw memory.  QEMU zeroes RAM
-    ; on power-on so the existing kernel got away with reading BSS as
-    ; zero, but real hardware does not guarantee that. Zero it here
-    ; before any C code runs.
-    push    rdi                     ; preserve boot_info pointer
+    ; v1.0: zero BSS BEFORE establishing the stack. The previous code
+    ; pushed RDI onto the (BSS-resident) stack and then `rep stosb` over
+    ; the entire BSS — which silently overwrote the pushed bootinfo
+    ; pointer with 0. The subsequent pop fed kmain a NULL `bi`, so
+    ; bi->fb_addr was actually *(IVT[0]) = 0xF000FF53F000FF53. We just
+    ; got lucky on QEMU previously (BSS was smaller and the framebuffer
+    ; happened to live where the IVT pointed).
+    ;
+    ; We preserve RDI in R12 (callee-saved, no memory traffic) across
+    ; the BSS clear, then restore it into RDI for the kmain ABI call.
+    mov     r12, rdi
     mov     rdi, __bss_start
     mov     rcx, __bss_end
     sub     rcx, rdi
     xor     eax, eax
     rep stosb
-    pop     rdi
-    ; rdi already holds bootinfo from stage 2
+    mov     rsp, stack_top
+    mov     rbp, rsp
+    mov     rdi, r12                ; bootinfo pointer for kmain
     call    kmain
 .halt:
     hlt

@@ -55,6 +55,7 @@ without leaving the folder.
 Folders that already meet the spec (source + BUILD.md + complete
 proxmox.md): :)
 - `versions/v0.4/` :)
+- `versions/v1.0/` :)
 
 ## Releases
 
@@ -64,6 +65,7 @@ proxmox.md): :)
 | v0.2    | 2026-05-03 | yes | yes | virtio-net + reliability fixes from STABILITY.md.    |
 | v0.3    | 2026-05-03 | yes | yes | Bug-fix rollup: syscall ptr validation, PMM cursor, build hygiene. |
 | v0.4    | 2026-05-03 | yes | yes | 30-bug sweep: PML4 leak, snake OOB, isqrt, ext-keys, PIT div0, +25 more. :) |
+| v1.0    | 2026-05-03 | yes | yes | Major: 1 GiB PMM / 8 MiB SmolFS / 64 MiB image, Ubuntu reskin, entry.asm BSS bug + 5 more security fixes. :) |
 
 Newer releases append rows below. **Do not rewrite the older rows** —
 treat this table as append-only history.

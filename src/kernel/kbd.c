@@ -50,7 +50,11 @@ void kbd_push(char c) {
 
 static int rb_empty(void) { return rb_head == rb_tail; }
 static char rb_pop(void) {
+    // Mirror the producer-side barrier: read the byte before publishing
+    // the new tail so a concurrent writer that observes the bumped tail
+    // can't reuse the slot while we're still reading from it.
     char c = rb[rb_tail];
+    __asm__ __volatile__("" ::: "memory");
     rb_tail = (rb_tail + 1) % RBSZ;
     return c;
 }

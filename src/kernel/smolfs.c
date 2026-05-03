@@ -12,12 +12,17 @@
 
 #include "kernel.h"
 
+// v1.0 bumps the on-disk geometry. The old layout (64 inodes, 4096 data
+// blocks = 2 MiB) was tiny next to the v1.0 minimum-spec 32 GiB host
+// disk. We now ship 128 inodes and 16384 data blocks (8 MiB of file
+// data) so apps actually have room to save real work. The sfs_inode_t
+// struct stays exactly one sector — its `pad[]` formula auto-adjusts.
 #define SFS_MAGIC          0x5346534F4C4F4D53ULL   // "SMOLOFSF" little-endian
 #define SFS_SUPER_LBA      2048
 #define SFS_INODE_LBA      2049
-#define SFS_INODE_COUNT    64
-#define SFS_DATA_LBA       (SFS_INODE_LBA + SFS_INODE_COUNT)   // 2113
-#define SFS_DATA_BLOCKS    4096                                 // 2 MiB of data
+#define SFS_INODE_COUNT    128
+#define SFS_DATA_LBA       (SFS_INODE_LBA + SFS_INODE_COUNT)   // 2177
+#define SFS_DATA_BLOCKS    16384                                // 8 MiB of data
 #define SFS_BLOCKS_PER_FILE  100                                // ~50 KiB/file
 
 typedef struct __attribute__((packed)) {
@@ -80,11 +85,28 @@ static int write_inode(int slot, const sfs_inode_t *in) {
     return ata_write_sectors(SFS_INODE_LBA + slot, 1, in);
 }
 
+// Compare a NUL-terminated `name` against the on-disk `disk` field, which
+// is FS_MAX_NAME bytes that may or may not be NUL-terminated (a corrupt
+// or hostile disk image could omit the terminator). Bounded so we never
+// walk past the inode struct into `blocks[]`.
+static int name_eq_bounded(const char *name, const char *disk) {
+    for (int i = 0; i < FS_MAX_NAME; i++) {
+        char a = name[i];
+        char b = disk[i];
+        if (a != b) return 0;
+        if (a == 0) return 1;
+    }
+    // disk[] ran out of bytes without a NUL — only matches a name that is
+    // exactly FS_MAX_NAME chars long with no terminator, which we don't
+    // accept. Treat as not-equal.
+    return 0;
+}
+
 static int find_inode_by_name(const char *name, sfs_inode_t *out) {
     for (int i = 0; i < SFS_INODE_COUNT; i++) {
         sfs_inode_t in;
         if (read_inode(i, &in) < 0) return -1;
-        if (in.used && !strcmp(in.name, name)) {
+        if (in.used && name_eq_bounded(name, in.name)) {
             if (out) *out = in;
             return i;
         }

@@ -69,16 +69,18 @@ $(BUILD)/kernel.bin: $(BUILD)/kernel.elf
 	$(OBJCOPY) -O binary $< $@
 
 # --- disk image ---
-# Layout (sectors of 512 bytes):
-#   sector  0          : boot.bin (MBR, 512 B)
-#   sectors 1..64      : stage2.bin (32 KiB, padded by NASM)
-#   sectors 65..1088   : kernel.bin (up to 512 KiB)
-#   sector  2048       : SmolFS superblock
-#   sectors 2049..2112 : SmolFS inode table (64 inodes * 512 B)
-#   sectors 2113..     : SmolFS data blocks (~2 MiB usable)
-# Image is sized so SmolFS has room to grow.
+# v1.0 layout (sectors of 512 bytes):
+#   sector  0           : boot.bin (MBR, 512 B)
+#   sectors 1..64       : stage2.bin (32 KiB, padded by NASM)
+#   sectors 65..1088    : kernel.bin (up to 512 KiB)
+#   sector  2048        : SmolFS superblock
+#   sectors 2049..2176  : SmolFS inode table (128 inodes * 512 B)
+#   sectors 2177..18560 : SmolFS data blocks (8 MiB usable)
+# Image is 64 MiB so SmolFS has plenty of room and stays inside LBA28.
+# The v1.0 minimum-spec 32 GiB host disk is for the *host*, not what
+# the OS itself writes — booting only ever touches the first 64 MiB.
 $(BUILD)/smolos.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin $(BUILD)/kernel.bin
-	dd if=/dev/zero of=$@ bs=512 count=8192 status=none
+	dd if=/dev/zero of=$@ bs=512 count=131072 status=none
 	dd if=$(BUILD)/boot.bin   of=$@ bs=512 conv=notrunc status=none
 	dd if=$(BUILD)/stage2.bin of=$@ bs=512 seek=1  conv=notrunc status=none
 	dd if=$(BUILD)/kernel.bin of=$@ bs=512 seek=65 conv=notrunc status=none
@@ -113,28 +115,28 @@ NIC_FLAGS := -nic user,model=virtio-net-pci
 # our bootloaders' assumptions. CD/El Torito boot (make run-cd) currently
 # does not work — see boot/boot.asm comment for the sector-size issue.
 run: $(BUILD)/smolos.img
-	$(QEMU) -drive format=raw,file=$<,if=ide -m 256 -serial stdio $(NIC_FLAGS)
+	$(QEMU) -drive format=raw,file=$<,if=ide -m 1024 -serial stdio $(NIC_FLAGS)
 
 # Legacy: boot the ISO from CD. Currently broken on QEMU/SeaBIOS because
 # the no-emul El Torito path presents 2048-byte sectors and our stage1
 # can't reliably re-read stage2/kernel from the CD. Kept for future fixes.
 run-cd: $(BUILD)/smolos.iso
-	$(QEMU) -cdrom $< -m 256 -boot d -serial stdio $(NIC_FLAGS)
+	$(QEMU) -cdrom $< -m 1024 -boot d -serial stdio $(NIC_FLAGS)
 
 run-img: $(BUILD)/smolos.img
-	$(QEMU) -drive format=raw,file=$<,if=ide -m 256 -serial stdio $(NIC_FLAGS)
+	$(QEMU) -drive format=raw,file=$<,if=ide -m 1024 -serial stdio $(NIC_FLAGS)
 
 # Boot the ISO but mount the .img as a writeable IDE disk so SmolFS
 # can persist files between reboots.
 run-disk: $(BUILD)/smolos.iso $(BUILD)/smolos.img
 	$(QEMU) -cdrom $(BUILD)/smolos.iso \
 	        -drive format=raw,file=$(BUILD)/smolos.img,if=ide \
-	        -m 256 -boot d -serial stdio $(NIC_FLAGS)
+	        -m 1024 -boot d -serial stdio $(NIC_FLAGS)
 
 # `make run-nonet` is the same path as `make run` but without a NIC,
 # matching the pre-network behaviour for parity testing.
 run-nonet: $(BUILD)/smolos.img
-	$(QEMU) -drive format=raw,file=$<,if=ide -m 256 -serial stdio
+	$(QEMU) -drive format=raw,file=$<,if=ide -m 1024 -serial stdio
 
 clean:
 	rm -rf $(BUILD)

@@ -331,7 +331,7 @@ static void run_command(char *line) {
         ksnprintf(b, sizeof(b), "up %lu seconds", (unsigned long)s);
         shell_print(b);
     }
-    else if (!strcmp(argv[0], "ver"))     shell_print("SmolOS Persistent Edition - 64-bit, SmolFS on ATA, PCI, RTC, PC speaker, ring-3");
+    else if (!strcmp(argv[0], "ver"))     shell_print("SmolOS Ubuntu Edition v1.0 - 64-bit, 1 GiB PMM, 8 MiB SmolFS, virtio-net, ring-3");
     else if (!strcmp(argv[0], "echo")) {
         char buf[MAX_COLS + 1];
         int n = 0;
