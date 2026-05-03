@@ -116,8 +116,29 @@ void serial_puts(const char *s);
 void kprintf(const char *fmt, ...);
 int  ksnprintf(char *out, size_t cap, const char *fmt, ...);
 
+// ----- isr frame (shared with panic) -----
+// Layout matches what isr_common pushes (see src/kernel/isr_stubs.asm).
+typedef struct __attribute__((packed)) {
+    uint64_t rax, rbx, rcx, rdx, rsi, rdi, rbp;
+    uint64_t r8, r9, r10, r11, r12, r13, r14, r15;
+    uint64_t vector;
+    uint64_t error;
+    uint64_t rip;
+    uint64_t cs;
+    uint64_t rflags;
+    uint64_t rsp;
+    uint64_t ss;
+} isr_frame_t;
+
 // ----- panic.c -----
-void panic(const char *msg) __attribute__((noreturn));
+// `panic` is a macro that stamps __FILE__/__LINE__ into the dump.
+// panic_at captures live registers via inline asm and renders.
+// panic_from_exception is called by isr.c with the saved frame so the
+// dump shows the actual values at the fault, not panic_at's own.
+void panic_at(const char *file, int line, const char *msg) __attribute__((noreturn));
+void panic_from_exception(const isr_frame_t *f, const char *file,
+                          int line, const char *msg) __attribute__((noreturn));
+#define panic(msg) panic_at(__FILE__, __LINE__, (msg))
 
 // ----- mem.c -----
 #define PAGE_SIZE 4096

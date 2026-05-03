@@ -35,6 +35,7 @@ SRC   := src
 
 CFLAGS  := -ffreestanding -fno-stack-protector -fno-pic -mno-red-zone \
            -mno-mmx -mno-sse -mno-sse2 -mcmodel=kernel \
+           -fno-omit-frame-pointer \
            -Wall -Wextra -Wstrict-prototypes -Wshadow \
            -O2 -nostdlib -fno-builtin -std=gnu11 \
            -Iinclude
