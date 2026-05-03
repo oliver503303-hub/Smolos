@@ -263,13 +263,17 @@ You should see:
                        |
                        v
 [stage 2, real mode]
-   - INT 13h LBA reads kernel sectors to 0x10000 (8 chunks of 64 KiB)
+   - INT 13h LBA reads kernel sectors to 0x10000 (low buffer; 8 chunks
+     of 64 KiB) — BIOS calls can only reach <1 MiB
+   - verifies the SMOLKERN boot-header magic + version (panics if bad)
    - INT 10h AX=4F02h sets a VESA linear-framebuffer mode
    - writes a boot_info_t struct to 0x9000
-   - builds a 4-level page table at 0x70000 (identity-mapped 1 GiB,
-     2 MiB huge pages)
+   - enters 32-bit protected mode, verifies CRC32 of the kernel image,
+     copies it from the low buffer to its real load address (0x100000),
+     builds a 4-level page table at 0x1000..0x6FFF (identity-mapped
+     4 GiB, 2 MiB huge pages)
    - loads a long-mode GDT, enables PAE+LME+PG, far-jumps into 64-bit
-   - mov rdi, 0x9000 ; jmp 0x10000
+   - mov rdi, 0x9000 ; jmp <header.entry_addr> (kernel at >= 1 MiB)
                        |
                        v
 [kernel, 64-bit long mode]

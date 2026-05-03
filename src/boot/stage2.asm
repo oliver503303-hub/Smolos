@@ -1,23 +1,42 @@
 ; SmolOS Stage 2 Bootloader
 ; Loaded by stage 1 at physical 0x8000, executed in 16-bit real mode.
 ; Responsibilities:
-;   1. Load kernel from disk to 0x10000.
-;   2. Set up a VESA linear framebuffer (1024x768x32 preferred).
-;   3. Save boot info (FB addr, pitch, w, h, bpp) at 0x9000.
-;   4. Enter long mode (64-bit) with identity paging.
-;   5. Jump to kernel at 0x10000.
+;   1. Load kernel from disk to a low buffer at 0x10000 (BIOS INT 13h
+;      can only reach <1 MiB).
+;   2. Verify the SmolOS kernel boot header (magic + version) in real mode.
+;   3. Set up a VESA linear framebuffer (1024x768x32 preferred).
+;   4. Save boot info (FB addr, pitch, w, h, bpp) at 0x9000.
+;   5. Enter 32-bit protected mode and verify the CRC32 over the kernel
+;      image (with the checksum field zeroed during the compute).
+;   6. Copy the kernel from 0x10000 up to its real load address (read
+;      from the header — currently 0x100000) using flat 32-bit segments.
+;   7. Build identity page tables, switch to long mode, and jump to the
+;      entry_addr field of the boot header.
+;
+; The header layout MUST match struct smolos_kernel_header in
+; src/kernel/entry.asm / scripts/patch_kheader.py:
+;
+;   off  size  field
+;   0    8     magic[8]   "SMOLKERN"
+;   8    4     version
+;   12   4     load_addr
+;   16   4     entry_addr
+;   20   4     image_size  (bytes in the file, BSS NOT included)
+;   24   4     bss_start
+;   28   4     bss_end
+;   36   4     checksum    (CRC32 over image with this field = 0)
 
 [BITS 16]
 [ORG 0x8000]
 
 %define KERNEL_LBA      65         ; sectors after stage1(1) + stage2(64)
 %define KERNEL_SECTORS  1024       ; up to 512 KiB of kernel
-%define KERNEL_LOAD     0x10000    ; physical load address
+%define KERNEL_BUFFER   0x10000    ; low-memory load buffer (real-mode reachable)
 %define BOOTINFO_ADDR   0x9000     ; struct for kernel
 ; Page tables live below stage2 (0x8000) and below stage1's stack
-; (0x7BF0), well clear of the kernel image (loaded at 0x10000). PMM
-; manages physical memory from 0x200000 up, so it never hands these
-; frames out either.
+; (0x7BF0), well clear of the kernel low buffer (0x10000) and the final
+; kernel load address (0x100000). PMM manages physical memory from
+; 0x400000 up, so it never hands these frames out either.
 ;
 ; The old layout had PML4 at 0x70000, which sat squarely inside the
 ; kernel's BSS — a 128 KiB paint-app queue spans ~0x63000..0x83000 —
@@ -36,6 +55,19 @@
 %define PD3_ADDR        0x6000
 %define PT_REGION_BYTES 0x6000     ; 6 pages = 24 KiB
 %define DISK_RETRIES    3
+
+; Boot header field offsets within the kernel image at KERNEL_BUFFER.
+; Total header size is 36 bytes: 8-byte magic + 7 contiguous u32 fields.
+%define KH_MAGIC        0
+%define KH_VERSION      8
+%define KH_LOAD_ADDR    12
+%define KH_ENTRY_ADDR   16
+%define KH_IMAGE_SIZE   20
+%define KH_BSS_START    24
+%define KH_BSS_END      28
+%define KH_CHECKSUM     32
+%define KH_SIZE         36
+%define KH_VERSION_EXPECTED 1
 
 stage2_start:
     cli
@@ -64,7 +96,7 @@ stage2_start:
     int     0x13
     pop     dx
 
-    ; --- Load kernel ---
+    ; --- Load kernel into low buffer ---
     mov     si, msg_kload
     call    print16
 
@@ -107,6 +139,9 @@ stage2_start:
     mov     si, msg_kok
     call    print16
 
+    ; --- Verify boot header magic + version (real mode, easy print) ---
+    call    verify_header16
+
     ; --- Set VESA mode ---
     call    setup_vesa
 
@@ -129,6 +164,60 @@ load_err:
 hang16:
     cli
     hlt
+    jmp     hang16
+
+; ----------------------------------------------------------------------
+;   Boot header verification (real mode, only checks magic + version).
+;   CRC32 verification happens in 32-bit pmode in pm32_verify_and_copy.
+;
+; KERNEL_BUFFER (0x10000) is past the 16-bit offset limit of 0xFFFF, so
+; we point ES at segment 0x1000 (linear 0x10000) and use small offsets.
+; ----------------------------------------------------------------------
+verify_header16:
+    pusha
+    push    es
+
+    mov     ax, 0x1000        ; ES:0 -> linear 0x10000 = KERNEL_BUFFER
+    mov     es, ax
+
+    ; Compare magic[8] against the expected SMOLKERN bytes.
+    mov     di, KH_MAGIC
+    mov     si, magic_str
+    mov     cx, 8
+.cmp_loop:
+    mov     al, [si]
+    mov     ah, [es:di]
+    cmp     al, ah
+    jne     .bad_magic
+    inc     si
+    inc     di
+    loop    .cmp_loop
+
+    ; Version sanity (must be KH_VERSION_EXPECTED, top 16 bits zero).
+    mov     ax, [es:KH_VERSION]
+    cmp     ax, KH_VERSION_EXPECTED
+    jne     .bad_version
+    cmp     word [es:KH_VERSION + 2], 0
+    jne     .bad_version
+
+    pop     es
+    popa
+    mov     si, msg_hdr_ok
+    call    print16
+    ret
+
+.bad_magic:
+    pop     es
+    popa
+    mov     si, msg_hdr_magic
+    call    print16
+    jmp     hang16
+
+.bad_version:
+    pop     es
+    popa
+    mov     si, msg_hdr_ver
+    call    print16
     jmp     hang16
 
 ; Write AL to QEMU's debug exit port (0xE9). Harmless on real BIOS (port
@@ -354,6 +443,10 @@ enter_long_mode:
     mov     gs, ax
     mov     ss, ax
 
+    ; --- CRC32-verify the loaded image and copy it to its real load
+    ; --- address. Uses the flat 4 GiB segments we just installed.
+    call    pm32_verify_and_copy
+
     ; --- Build identity-mapped page tables for first 4 GiB ---
     ; zero PML4 + PDPT + 4 PDs in one go.
     mov     edi, PML4_ADDR
@@ -416,6 +509,106 @@ enter_long_mode:
     ; Far jump into the 64-bit code segment.
     jmp     CODE64_SEL:long_mode_entry
 
+; ----------------------------------------------------------------------
+;   pm32_verify_and_copy (32-bit)
+;
+; Run in 32-bit pmode with flat data segments. Verifies the boot
+; header's CRC32 and then copies the image from the low buffer to its
+; real load address (read from header.load_addr).
+;
+; On checksum mismatch: print a panic message via VGA text memory at
+; 0xB8000 (we're past the BIOS calls, so INT 10h isn't an option) and
+; halt. Stage2 panics are extremely rare so the diagnostic is minimal —
+; just enough to tell the user the kernel was corrupted on disk.
+; ----------------------------------------------------------------------
+pm32_verify_and_copy:
+    pushad
+
+    ; Stash original checksum from header into ebx for compare-after.
+    mov     ebx, [KERNEL_BUFFER + KH_CHECKSUM]
+    ; Zero the checksum field for the compute.
+    mov     dword [KERNEL_BUFFER + KH_CHECKSUM], 0
+
+    mov     ecx, [KERNEL_BUFFER + KH_IMAGE_SIZE]
+    mov     esi, KERNEL_BUFFER
+    call    crc32_compute        ; eax = CRC
+
+    ; Restore the checksum field for cleanliness (the kernel never reads
+    ; it, but a freshly-copied image at the destination should match the
+    ; on-disk image bit-for-bit).
+    mov     [KERNEL_BUFFER + KH_CHECKSUM], ebx
+
+    cmp     eax, ebx
+    jne     .crc_bad
+
+    ; --- Copy from low buffer to real load address ---
+    mov     esi, KERNEL_BUFFER
+    mov     edi, [KERNEL_BUFFER + KH_LOAD_ADDR]
+    mov     ecx, [KERNEL_BUFFER + KH_IMAGE_SIZE]
+    ; rep movsb is byte-granular; rep movsd is faster but we'd need to
+    ; tail-pad. Image is small (~150 KiB), simplicity wins.
+    cld
+    rep     movsb
+
+    popad
+    ret
+
+.crc_bad:
+    ; VGA text mode 80x25 lives at 0xB8000. Each cell is char + attribute
+    ; byte (0x07 = light grey on black). We blast a fixed message and halt.
+    mov     edi, 0xB8000
+    mov     esi, msg_crc_pm32
+    mov     ah, 0x4F             ; white-on-red so it's hard to miss
+.copy_msg:
+    lodsb
+    test    al, al
+    jz      .crc_halt
+    mov     [edi], al
+    mov     [edi + 1], ah
+    add     edi, 2
+    jmp     .copy_msg
+.crc_halt:
+    cli
+    hlt
+    jmp     .crc_halt
+
+; ----------------------------------------------------------------------
+;   crc32_compute (32-bit)
+;
+; In:  esi = pointer to data, ecx = byte count
+; Out: eax = CRC32 (poly 0xEDB88320, IEEE 802.3 / zlib-compatible)
+; Clobbers: eax, ebx, ecx, edx, esi
+;
+; Bit-serial implementation — no lookup table to manage in stage2's
+; tight space budget. ~1.5 million cycles for a 150 KiB image; well
+; under a millisecond on any post-2010 CPU.
+; ----------------------------------------------------------------------
+crc32_compute:
+    mov     eax, 0xFFFFFFFF
+.byte_loop:
+    test    ecx, ecx
+    jz      .done
+    movzx   ebx, byte [esi]
+    xor     al, bl
+    mov     edx, 8
+.bit_loop:
+    test    eax, 1
+    jz      .nocarry
+    shr     eax, 1
+    xor     eax, 0xEDB88320
+    jmp     .next_bit
+.nocarry:
+    shr     eax, 1
+.next_bit:
+    dec     edx
+    jnz     .bit_loop
+    inc     esi
+    dec     ecx
+    jmp     .byte_loop
+.done:
+    not     eax
+    ret
+
 [BITS 64]
 long_mode_entry:
     mov     ax, DATA64_SEL
@@ -431,8 +624,15 @@ long_mode_entry:
     ; Pass bootinfo pointer in RDI (System V AMD64 first arg)
     mov     rdi, BOOTINFO_ADDR
 
-    ; Jump to kernel entry
-    mov     rax, KERNEL_LOAD
+    ; Jump to entry_addr from the boot header. The low buffer at
+    ; KERNEL_BUFFER was the *source* of the rep-movsb copy and is
+    ; therefore bit-identical to the destination at load_addr — either
+    ; copy holds the same header. We read from the low buffer via a
+    ; register-indirect load so NASM encodes a plain disp32 ModR/M
+    ; access rather than picking between moffs64 and RIP-relative for
+    ; an absolute reference.
+    mov     ecx, KERNEL_BUFFER + KH_ENTRY_ADDR
+    mov     eax, dword [rcx]
     jmp     rax
 
 [BITS 16]
@@ -447,12 +647,24 @@ last_err    db 0
 msg_s2          db "stage2 entered", 13, 10, 0
 msg_kload       db "loading kernel...", 13, 10, 0
 msg_kok         db "kernel loaded", 13, 10, 0
+msg_hdr_ok      db "kernel header ok", 13, 10, 0
+msg_hdr_magic   db "stage2 panic: kernel header magic mismatch (not SMOLKERN)", 13, 10, 0
+msg_hdr_ver     db "stage2 panic: kernel header version unsupported", 13, 10, 0
 msg_lm          db "entering long mode", 13, 10, 0
 msg_err         db "stage2 disk err AH=", 0
 msg_vesa_err    db "VESA mode set failed!", 13, 10, 0
 msg_nocpuid     db "no CPUID!", 13, 10, 0
 msg_nolm        db "no long mode!", 13, 10, 0
 msg_crlf        db 13, 10, 0
+
+; "SMOLKERN" — compared byte-by-byte against the loaded image's first 8
+; bytes. Defined as raw bytes (not a string + null) so a future renamer
+; can't accidentally lengthen the magic.
+magic_str       db 'S','M','O','L','K','E','R','N'
+
+; CRC-fail message rendered into VGA text memory in 32-bit pmode (after
+; we've left INT 10h territory).
+msg_crc_pm32    db "stage2 panic: kernel image checksum mismatch -- corrupted disk?", 0
 
 ; Preferred VBE modes (zero-terminated)
 ;   0x118 = 1024x768x24

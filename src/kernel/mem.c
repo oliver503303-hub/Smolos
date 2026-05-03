@@ -1,9 +1,13 @@
 // SmolOS — physical memory manager (bitmap) and bump kmalloc.
 //
 // Physical memory layout we're working with:
-//   0x00000000 - 0x000FFFFF  Reserved low memory (BIOS, IVT, EBDA, framebuffer-ish)
-//   0x00010000 - 0x000FFFFF  Kernel code/data + early page tables
-//   0x00100000 - ...         Heap and free physical frames
+//   0x00000000 - 0x000FFFFF  Reserved low memory (BIOS, IVT, EBDA, page
+//                            tables built by stage2, stage2 image, VESA
+//                            bootinfo, kernel low load buffer)
+//   0x00100000 - 0x003FFFFF  Kernel image + BSS + kernel stack
+//                            (image is ~150 KiB but BSS pushes the
+//                            high-water mark to about 2 MiB)
+//   0x00400000 - ...         Heap and free physical frames
 //
 // We allocate 4 KiB physical frames out of [HEAP_BASE .. HEAP_END).
 //
@@ -17,7 +21,10 @@
 extern void kprintf(const char *, ...);
 
 #define PAGE_SIZE        4096
-#define PMM_BASE         0x00200000ULL    // 2 MiB - leaves stage2 + early tables alone
+// PMM starts at 4 MiB. The kernel is now linked at 0x100000 (1 MiB) and
+// its BSS plus 64 KiB stack run to roughly 2 MiB; 4 MiB gives us a clean
+// page-aligned starting point with breathing room for kernel growth.
+#define PMM_BASE         0x00400000ULL    // 4 MiB - clear of kernel BSS at 0x100000
 // v1.0: bumped from 256 MiB to 1 GiB. Stage2 identity-maps the first
 // 4 GiB with 2 MiB huge pages, so the whole [PMM_BASE..PMM_LIMIT) range
 // is reachable from the kernel without us having to walk the page tables.

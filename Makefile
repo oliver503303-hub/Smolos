@@ -19,9 +19,16 @@
 CC      ?= x86_64-elf-gcc
 LD      ?= x86_64-elf-ld
 OBJCOPY ?= x86_64-elf-objcopy
+NM      ?= x86_64-elf-nm
 NASM    ?= nasm
 XORRISO ?= xorriso
 QEMU    ?= qemu-system-x86_64
+
+# Kernel link/load address (must match SECTIONS in src/kernel/linker.ld).
+# Stage2 reads this address out of the boot header at runtime, so the
+# assembly side never has to learn about it — we only feed it to the
+# post-link patcher so it can stamp the correct value into the header.
+KERNEL_LOAD_ADDR := 0x100000
 
 BUILD := build
 SRC   := src
@@ -112,8 +119,9 @@ $(BUILD)/%.o: $(SRC)/kernel/%.c | dirs
 $(BUILD)/kernel.elf: $(KERNEL_OBJS)
 	$(LD) $(LDFLAGS) -o $@ $^
 
-$(BUILD)/kernel.bin: $(BUILD)/kernel.elf
+$(BUILD)/kernel.bin: $(BUILD)/kernel.elf scripts/patch_kheader.py
 	$(OBJCOPY) -O binary $< $@
+	python3 scripts/patch_kheader.py $< $@ $(KERNEL_LOAD_ADDR) $(NM)
 
 # --- disk image ---
 # v1.1 layout (sectors of 512 bytes):
