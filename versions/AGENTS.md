@@ -133,10 +133,18 @@ folder:**
 ## Build expectations
 
 - The kernel builds with the host gcc (`make CC=gcc LD=ld OBJCOPY=objcopy`)
-  on Ubuntu/Debian. nasm is required.
+  on Ubuntu/Debian. nasm and python3 are required (python3 stamps the
+  MBR partition table from `scripts/write_mbr_part.py`; on Pi-hole
+  builds it also generates the blocklist via
+  `scripts/gen_blocklist.py`).
 - A clean build is `make clean && make`.
 - The link step prints one harmless warning about a RWX LOAD segment.
   Anything else is a regression — fix it before shipping a new version.
+- The image is now 16 MiB with a real DOS MBR partition table —
+  `sfdisk -d build/smolos-*.img` should report a single `type=da`
+  partition starting at LBA 2048. If yours doesn't, the partition
+  stamp step in the Makefile failed silently — check that python3 is
+  installed.
 
 ## Test before shipping
 

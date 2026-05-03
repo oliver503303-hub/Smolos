@@ -116,21 +116,42 @@ $(BUILD)/kernel.bin: $(BUILD)/kernel.elf
 	$(OBJCOPY) -O binary $< $@
 
 # --- disk image ---
-# v1.0 layout (sectors of 512 bytes):
-#   sector  0           : boot.bin (MBR, 512 B)
+# v1.1 layout (sectors of 512 bytes):
+#   sector  0           : boot.bin (MBR, 512 B) — now also carries an
+#                         honest DOS partition table at offset 446.
+#                         Parted/fdisk used to see a "blank" 64 MiB
+#                         image; v1.1 declares one partition covering
+#                         the SmolFS region so the disk looks
+#                         partitioned instead of raw.
 #   sectors 1..64       : stage2.bin (32 KiB, padded by NASM)
 #   sectors 65..1088    : kernel.bin (up to 512 KiB)
-#   sector  2048        : SmolFS superblock
+#   sector  2048        : SmolFS superblock (== partition 1 start)
 #   sectors 2049..2176  : SmolFS inode table (128 inodes * 512 B)
 #   sectors 2177..18560 : SmolFS data blocks (8 MiB usable)
-# Image is 64 MiB so SmolFS has plenty of room and stays inside LBA28.
-# The v1.0 minimum-spec 32 GiB host disk is for the *host*, not what
-# the OS itself writes — booting only ever touches the first 64 MiB.
+# Image is 16 MiB. v1.0 was 64 MiB but only the first ~9 MiB ever held
+# real bytes — the remainder was zero padding that bloated every
+# release tarball. SmolFS still stays inside LBA28 with three orders
+# of magnitude to spare. The 16 MiB file is the *qcow2 source* you
+# import on Proxmox; the VM disk you carve out of your storage pool
+# can still be whatever you like.
+#
+# Partition table written by `printf | dd` into bytes 446..510 of the
+# MBR. Partition 1 covers sectors 2048..end (every byte the running
+# kernel ever touches), is type 0xDA "Non-FS data" because SmolFS is
+# not a Linux filesystem, and is *not* flagged bootable — BIOS reaches
+# the kernel via the MBR boot code, not the partition. Boot code
+# itself is well under 446 bytes (see `nasm -l`), so writing the
+# table at offset 446 doesn't disturb stage1's instructions.
+IMG_SECTORS := 32768
+PART1_LBA   := 2048
+PART1_LEN   := $(shell echo $$(( $(IMG_SECTORS) - $(PART1_LBA) )))
+
 $(IMG): $(BUILD)/boot.bin $(BUILD)/stage2.bin $(BUILD)/kernel.bin
-	dd if=/dev/zero of=$@ bs=512 count=131072 status=none
+	dd if=/dev/zero of=$@ bs=512 count=$(IMG_SECTORS) status=none
 	dd if=$(BUILD)/boot.bin   of=$@ bs=512 conv=notrunc status=none
 	dd if=$(BUILD)/stage2.bin of=$@ bs=512 seek=1  conv=notrunc status=none
 	dd if=$(BUILD)/kernel.bin of=$@ bs=512 seek=65 conv=notrunc status=none
+	python3 scripts/write_mbr_part.py $@ $(PART1_LBA) $(PART1_LEN)
 
 # El Torito ISO with no-emulation BIOS boot of our raw image.
 # We deliberately omit -boot-info-table: that option would patch 56 bytes

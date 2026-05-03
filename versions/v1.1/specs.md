@@ -1,0 +1,35 @@
+# SmolOS v1.1 — system requirements
+
+Same kernel as v1.0; the storage figure drops because the shipped
+image is now 16 MiB instead of 64 MiB.
+
+## Minimum (required)
+
+| Component | Required                                                   |
+| --------- | ---------------------------------------------------------- |
+| Hypervisor| **Proxmox VE 8.x or QEMU 7.x+ / KVM.** Real hardware is not supported. |
+| Firmware  | BIOS / SeaBIOS. UEFI is not supported.                     |
+| CPU       | x86-64 with long mode.                                     |
+| RAM       | **1 GiB.** PMM caps at 1 GiB and kheap claims 8 MiB up front. |
+| Storage   | **16 MiB** — exactly the shipped image. SmolFS uses sectors 2048..18560 of that and the MBR table reflects it. |
+| Display   | A VESA-capable graphics adapter that supports 1024x768x24 (or fallbacks 800x600x24, 640x480x24/16). |
+| Input     | PS/2 keyboard and mouse (legacy emulation in BIOS is fine). |
+| Network   | Optional. **`virtio-net-pci` only** for the Network app.    |
+
+## Recommended
+
+- 1 core, `kvm64` CPU type. KVM acceleration strongly recommended.
+- 1 GiB RAM.
+- 16 MiB IDE disk for SmolFS persistence — exactly the size of the
+  shipped `smolos-ubuntu-v1.1.img`. Bigger volumes work but only the
+  partitioned region (sectors 2048..18560) is used.
+- virtio-net NIC bridged to your Proxmox vmbr0 for internet access.
+
+## What does NOT work
+
+- **Real hardware.** Not a supported target.
+- UEFI firmware.
+- Multiple CPU cores (single-CPU scheduler).
+- USB keyboard/mouse without legacy emulation in BIOS.
+- TCP. ICMP + UDP only.
+- NIC models other than virtio-net.

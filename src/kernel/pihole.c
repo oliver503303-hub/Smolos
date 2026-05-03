@@ -28,56 +28,19 @@
 #include "net.h"
 #include "pihole.h"
 #include "io.h"
+#include "pihole_blocklist.h"
 
 // ============================================================
-// Blocklist (compile-time, suffix-matched, case-insensitive).
+// Blocklist.
+//
+// Sourced upstream from a real Pi-hole-style hosts list (StevenBlack)
+// and folded down to registrable parent domains by
+// scripts/gen_blocklist.py at build time. The generator emits
+// pihole_blocklist.h, a flat NUL-separated blob terminated by an
+// extra NUL. Lookups are O(N) suffix matches case-insensitive — so
+// a single entry "example.com" blocks every subdomain of it.
 // ============================================================
-static const char *const g_blocklist[] = {
-    "doubleclick.net",
-    "googlesyndication.com",
-    "googleadservices.com",
-    "googletagmanager.com",
-    "google-analytics.com",
-    "adservice.google.com",
-    "ssl.google-analytics.com",
-    "stats.g.doubleclick.net",
-    "connect.facebook.net",
-    "graph.facebook.com",
-    "an.facebook.com",
-    "scorecardresearch.com",
-    "amazon-adsystem.com",
-    "adsystem.com",
-    "criteo.com",
-    "criteo.net",
-    "outbrain.com",
-    "taboola.com",
-    "moatads.com",
-    "rubiconproject.com",
-    "pubmatic.com",
-    "openx.net",
-    "adnxs.com",
-    "ads-twitter.com",
-    "advertising.com",
-    "yieldmo.com",
-    "addthis.com",
-    "amplitude.com",
-    "ads.yahoo.com",
-    "telemetry.microsoft.com",
-    "vortex.data.microsoft.com",
-    "settings-win.data.microsoft.com",
-    "watson.microsoft.com",
-    "telemetry.mozilla.org",
-    "incoming.telemetry.mozilla.org",
-    "stats.wp.com",
-    "metrics.icloud.com",
-    "iadsdk.apple.com",
-    "stats.adobedtm.com",
-    "demdex.net",
-    "everesttech.net",
-    "adsrvr.org",
-    "doubleclick-ads.com",
-};
-#define BLOCKLIST_N ((uint32_t)(sizeof(g_blocklist)/sizeof(g_blocklist[0])))
+#define BLOCKLIST_N PIHOLE_BLOCKLIST_COUNT
 
 uint32_t pihole_blocklist_size(void) { return BLOCKLIST_N; }
 
@@ -189,8 +152,14 @@ static int suffix_match(const char *name, const char *suffix) {
 }
 
 static int blocklist_match(const char *name) {
-    for (uint32_t i = 0; i < BLOCKLIST_N; i++) {
-        if (suffix_match(name, g_blocklist[i])) return 1;
+    // Walk the flat NUL-separated blob. Two consecutive NULs (i.e.
+    // *p == 0 at the start of an entry) is the end-of-list sentinel.
+    const char *p = pihole_blocklist_blob;
+    while (*p) {
+        if (suffix_match(name, p)) return 1;
+        // Skip past this entry's terminator.
+        while (*p) p++;
+        p++;
     }
     return 0;
 }
