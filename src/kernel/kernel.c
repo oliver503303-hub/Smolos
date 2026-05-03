@@ -269,12 +269,18 @@ void kmain(boot_info_t *bi) {
     extern void wm_main_task(void *);
     extern void idle_task(void *);
     extern void net_task(void *);
+    extern void kwatchdog_task(void *);
     // Treat boot-time spawn failure as fatal: with an idle or WM task
     // missing the system has no way to make progress, and the previous
     // behaviour (silent NULL return) just produced confusing
     // downstream symptoms hours later.
     if (!task_spawn_kernel("idle", idle_task, 0))
         panic("boot: cannot spawn idle task");
+
+    // Kernel watchdog: monitors PIT IRQ advancement. Best-effort — if
+    // it can't spawn we're not in worse shape than v1.1, just unmonitored.
+    if (!task_spawn_kernel("kwd", kwatchdog_task, 0))
+        kprintf("[boot] warning: kernel watchdog spawn failed\n");
 
 #ifdef PIHOLE_BUILD
     // Pi-hole edition: the network is mandatory (a DNS server with no

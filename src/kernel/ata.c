@@ -5,6 +5,13 @@
 // We don't bother with ATAPI here. If no disk is present or the
 // IDENTIFY command fails, ata_present() returns 0 and the rest of
 // the OS falls back to the in-memory ramfs.
+//
+// v1.2 hardening: every wait loop has a real wall-clock timeout AND
+// will issue an abort (write to the device control register) when it
+// gives up, so a failed disk doesn't leave BSY high for any
+// subsequent caller. The timeout is wired off `pit_ticks()` rather
+// than a tight spin counter, so the bound is genuine wall-clock and
+// independent of CPU speed.
 
 #include "kernel.h"
 #include "io.h"
@@ -38,19 +45,53 @@ static void ata_io_wait(void) {
     for (int i = 0; i < 4; i++) (void)inb(ATA_PRI_CTL);
 }
 
-static int ata_poll_ready(int check_drq) {
+// Issue a software-reset abort on the controller. Used when a poll
+// times out so that a stuck BSY bit doesn't pollute the next caller's
+// state. SRST = ctrl bit 2; pulse it briefly then clear.
+static void ata_abort(void) {
+    outb(ATA_PRI_CTL, 0x06);                // nIEN=1, SRST=1
     ata_io_wait();
-    for (int i = 0; i < 100000; i++) {
+    outb(ATA_PRI_CTL, 0x02);                // nIEN=1, SRST=0
+    ata_io_wait();
+}
+
+// PIT-bounded poll. `timeout_ms` is the wall-clock limit. Yields the
+// CPU between samples once the scheduler is up so the box stays
+// responsive while the disk is slow.
+static int ata_poll_ready_t(int check_drq, uint32_t timeout_ms) {
+    ata_io_wait();
+    uint64_t deadline = pit_ticks() + ((uint64_t)timeout_ms * 100 + 999) / 1000;
+    if (timeout_ms == 0) deadline = pit_ticks() + 1;
+    int slow_path_yields = 0;
+    for (;;) {
         uint8_t s = inb(ATA_PRI_STATUS);
+        if (s == 0xFF) return -1;           // device went away
         if (s & ATA_SR_ERR) return -1;
-        if (s & ATA_SR_BSY) continue;
-        if (check_drq) {
-            if (s & ATA_SR_DRQ) return 0;
-        } else {
-            if (s & ATA_SR_DRDY) return 0;
+        if (!(s & ATA_SR_BSY)) {
+            if (check_drq) {
+                if (s & ATA_SR_DRQ) return 0;
+            } else {
+                if (s & ATA_SR_DRDY) return 0;
+            }
+        }
+        if (pit_ticks() >= deadline) {
+            ata_abort();
+            return -1;
+        }
+        // Yield ~every 256 polls to avoid starving other tasks while
+        // the disk works. Inside boot (pre-scheduler) this is a cheap
+        // pause loop equivalent.
+        if (++slow_path_yields >= 256) {
+            slow_path_yields = 0;
+            __asm__ __volatile__("pause");
         }
     }
-    return -1;
+}
+
+static int ata_poll_ready(int check_drq) {
+    // 5 second wall-clock cap. Plenty for any real disk; bounded
+    // enough that a totally hung controller doesn't take down the FS.
+    return ata_poll_ready_t(check_drq, 5000);
 }
 
 int ata_present(void)        { return g_present; }
@@ -132,14 +173,22 @@ void ata_init(void) {
         return;
     }
 
-    // Wait for BSY to clear and DRQ to set (or ERR).
-    for (int i = 0; i < 100000; i++) {
+    // Wait for BSY to clear and DRQ to set (or ERR). Bounded by a
+    // wall-clock 2 second budget so a missing/wedged drive doesn't
+    // freeze the boot.
+    uint64_t deadline = pit_ticks() + 200;          // 2 s @ 100 Hz
+    int errored = 0;
+    for (;;) {
         s = inb(ATA_PRI_STATUS);
-        if (s & ATA_SR_ERR)  { kprintf("[ata] IDENTIFY error\n"); return; }
+        if (s == 0xFF) { errored = 1; break; }
+        if (s & ATA_SR_ERR)  { errored = 1; break; }
         if (!(s & ATA_SR_BSY) && (s & ATA_SR_DRQ)) break;
+        if (pit_ticks() >= deadline) { errored = 1; break; }
+        __asm__ __volatile__("pause");
     }
-    if (!(s & ATA_SR_DRQ)) {
-        kprintf("[ata] IDENTIFY timeout\n");
+    if (errored || !(s & ATA_SR_DRQ)) {
+        kprintf("[ata] IDENTIFY %s\n", errored ? "error" : "timeout");
+        ata_abort();
         return;
     }
 

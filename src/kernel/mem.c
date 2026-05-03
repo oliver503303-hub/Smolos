@@ -128,54 +128,198 @@ uint64_t pmm_free_count_frames(void) { return pmm_free_count; }
 uint64_t pmm_total_frames(void)      { return pmm_total_count; }
 
 // ----------------------------------------------------------------------
-// kmalloc — simple bump allocator inside a contiguous chunk we grab from
-// PMM. Good enough for kernel-internal small bookkeeping. Not a real
-// heap. v1.0 bumps the size from 1 MiB to 8 MiB to comfortably absorb
-// the 32-bit bitmap (4 KiB), 1 GiB PMM bookkeeping, and any future
-// user-task PML4s without ever bumping into the cap.
+// kmalloc — multi-segment bump allocator.
+//
+// v1.2: the heap is no longer a single fixed contiguous chunk. We start
+// with one big segment (KHEAP_PRIMARY_FRAMES contiguous frames if we
+// can get them; whatever maximum-contiguous run is available
+// otherwise) and grow on demand by chaining additional segments off
+// the PMM whenever the primary fills up. Two upgrades come out of
+// that:
+//
+//   1. Booting on a fragmented PMM bitmap (because, say, the
+//      framebuffer landed in the middle) no longer panics — we keep
+//      whatever contiguous slab we can get and chain more later.
+//
+//   2. A slow leak — DHCP renewal structs, DNS answer buffers, log
+//      pages — no longer kills the box. kmalloc requests another
+//      chunk from the PMM and keeps going. It only returns NULL if
+//      the underlying PMM is genuinely empty, at which point caller
+//      paths can degrade rather than the whole kernel falling over.
 // ----------------------------------------------------------------------
-#define KHEAP_FRAMES 2048
-#define KHEAP_BYTES  ((size_t)KHEAP_FRAMES * PAGE_SIZE)
+#define KHEAP_PRIMARY_FRAMES 2048             // 8 MiB, was the v1.1 fixed size
+#define KHEAP_GROW_FRAMES    256              // 1 MiB extension chunks
+#define KHEAP_MIN_PRIMARY    256              // accept down to 1 MiB at boot
 
-static uint8_t *kheap_base;
-static uint8_t *kheap_top;
-static uint8_t *kheap_end;
+typedef struct kheap_seg {
+    uint8_t          *base;
+    uint8_t          *top;
+    uint8_t          *end;
+    struct kheap_seg *next;
+} kheap_seg_t;
+
+static kheap_seg_t  g_kheap_first_seg;        // bookkeeping for the boot segment
+static kheap_seg_t *g_kheap_active;
+static uint64_t     g_kheap_total_bytes;
+static uint64_t     g_kheap_used_bytes;
+static int          g_kheap_oom_logged;
+
+// Allocate up to `max_frames` contiguous frames; never less than
+// `min_frames`. Returns 0 if even the minimum can't be met. Walks the
+// PMM bitmap directly — the first frame returned anchors the run, and
+// each subsequent frame must be contiguous with the previous one.
+static uint64_t alloc_contig(int min_frames, int max_frames, int *got_frames) {
+    uint64_t base = 0;
+    uint64_t prev = 0;
+    int      have = 0;
+
+    for (int i = 0; i < max_frames; i++) {
+        uint64_t f = pmm_alloc_frame();
+        if (!f) break;
+        if (have == 0) { base = f; prev = f; have = 1; continue; }
+        if (f != prev + PAGE_SIZE) {
+            // PMM gave us a non-adjacent frame. Free it (and the rest
+            // of the run we'd accumulated would itself become unusable
+            // for an ordered bump heap, so give it back too).
+            pmm_free_frame(f);
+            // Don't release the run we already built up — it's still a
+            // valid contiguous block that the caller can use.
+            break;
+        }
+        prev = f;
+        have++;
+    }
+
+    if (have < min_frames) {
+        // Couldn't meet the minimum; release everything.
+        for (int i = 0; i < have; i++) pmm_free_frame(base + (uint64_t)i * PAGE_SIZE);
+        if (got_frames) *got_frames = 0;
+        return 0;
+    }
+    if (got_frames) *got_frames = have;
+    return base;
+}
+
+// Add a new segment to the heap chain. The segment header lives in
+// kmalloc'd memory normally, but the very first segment uses static
+// storage (g_kheap_first_seg) so we don't have a chicken-and-egg
+// problem before kmalloc itself works.
+static void seg_append(kheap_seg_t *seg, uint8_t *base, size_t bytes) {
+    seg->base = base;
+    seg->top  = base;
+    seg->end  = base + bytes;
+    seg->next = 0;
+    if (!g_kheap_active) {
+        g_kheap_active = seg;
+    } else {
+        kheap_seg_t *t = g_kheap_active;
+        while (t->next) t = t->next;
+        t->next = seg;
+        g_kheap_active = seg;
+    }
+    g_kheap_total_bytes += bytes;
+    kprintf("[kheap] seg @ %p .. %p (%lu KiB; total %lu MiB)\n",
+            base, base + bytes,
+            (unsigned long)(bytes >> 10),
+            (unsigned long)(g_kheap_total_bytes >> 20));
+}
 
 void kheap_init(void) {
-    // Grab KHEAP_FRAMES of contiguous heap. The PMM cursor is monotonic
-    // at this point (kheap_init runs once at boot before anything else
-    // allocates), so consecutive frames really are contiguous. Failing
-    // here means the bitmap is broken; panic loudly rather than letting
-    // a NULL kheap_base wander into kmalloc.
-    uint64_t base = pmm_alloc_frame();
-    if (!base) panic("kheap_init: PMM returned NULL for first frame");
-    uint64_t prev = base;
-    for (int i = 1; i < KHEAP_FRAMES; i++) {
-        uint64_t f = pmm_alloc_frame();
-        if (!f) panic("kheap_init: PMM exhausted before kheap fill");
-        if (f != prev + PAGE_SIZE) panic("kheap_init: non-contiguous frames");
-        prev = f;
+    // Try the primary 8 MiB chunk; degrade gracefully if PMM is
+    // fragmented. The lower bound (1 MiB) keeps stage2's fixed-cost
+    // boot allocations from failing on a heavily fragmented map.
+    int got = 0;
+    uint64_t base = alloc_contig(KHEAP_MIN_PRIMARY, KHEAP_PRIMARY_FRAMES, &got);
+    if (!base) panic("kheap_init: PMM cannot satisfy 1 MiB primary heap");
+
+    seg_append(&g_kheap_first_seg, (uint8_t *)base,
+               (size_t)got * PAGE_SIZE);
+
+    if (got < KHEAP_PRIMARY_FRAMES) {
+        kprintf("[kheap] WARN: degraded primary segment %d/%d frames; "
+                "will grow on demand\n",
+                got, KHEAP_PRIMARY_FRAMES);
     }
-    kheap_base = (uint8_t *)base;
-    kheap_top  = kheap_base;
-    kheap_end  = kheap_base + KHEAP_BYTES;
-    kprintf("[kheap] %p .. %p (%lu MiB)\n",
-            kheap_base, kheap_end, (unsigned long)(KHEAP_BYTES >> 20));
+}
+
+// Try to extend the heap by allocating another contiguous chunk.
+// Returns 1 if we got something, 0 if PMM is empty. Called under IRQ
+// disable.
+static int kheap_try_grow(size_t need) {
+    // The new segment's header sits at the start of the chunk, so the
+    // caller's request needs PAGE_SIZE-aligned room AFTER the header.
+    // Add the header overhead before rounding up to frame count.
+    size_t hdr_overhead = (sizeof(kheap_seg_t) + 15) & ~(size_t)15;
+    int min_frames = (int)((need + hdr_overhead + PAGE_SIZE - 1) / PAGE_SIZE);
+    if (min_frames < 1) min_frames = 1;
+    int max_frames = KHEAP_GROW_FRAMES;
+    if (max_frames < min_frames) max_frames = min_frames;
+
+    int got = 0;
+    uint64_t base = alloc_contig(min_frames, max_frames, &got);
+    if (!base) return 0;
+
+    // Carve a segment header out of the new block itself — that way we
+    // don't recurse into kmalloc to allocate it.
+    kheap_seg_t *hdr = (kheap_seg_t *)(uintptr_t)base;
+    uint8_t *body = (uint8_t *)hdr + ((sizeof(*hdr) + 15) & ~(size_t)15);
+    size_t   bytes = (size_t)got * PAGE_SIZE;
+    size_t   body_bytes = bytes - (size_t)(body - (uint8_t *)hdr);
+
+    hdr->base = body;
+    hdr->top  = body;
+    hdr->end  = body + body_bytes;
+    hdr->next = 0;
+
+    kheap_seg_t *t = &g_kheap_first_seg;
+    while (t->next) t = t->next;
+    t->next = hdr;
+    g_kheap_active = hdr;
+    g_kheap_total_bytes += body_bytes;
+
+    kprintf("[kheap] grew +%lu KiB (total %lu MiB)\n",
+            (unsigned long)(body_bytes >> 10),
+            (unsigned long)(g_kheap_total_bytes >> 20));
+    return 1;
 }
 
 void *kmalloc(size_t n) {
     if (n == 0) return 0;
     n = (n + 15) & ~(size_t)15;
     uint64_t flags = irq_save_cli();
-    if (kheap_top + n > kheap_end) {
-        irq_restore(flags);
-        // Loud failure beats silent NULL — the bump heap going dry is a
-        // structural bug (something is leaking, not a transient).
-        panic("kmalloc: heap exhausted");
+
+    // Walk segments looking for one that has room.
+    kheap_seg_t *s = &g_kheap_first_seg;
+    void *r = 0;
+    while (s) {
+        if (s->base && s->top + n <= s->end) {
+            r = s->top;
+            s->top += n;
+            g_kheap_used_bytes += n;
+            break;
+        }
+        s = s->next;
     }
-    void *r = kheap_top;
-    kheap_top += n;
+    if (!r) {
+        // Try to grow.
+        if (kheap_try_grow(n)) {
+            kheap_seg_t *t = g_kheap_active;
+            if (t && t->top + n <= t->end) {
+                r = t->top;
+                t->top += n;
+                g_kheap_used_bytes += n;
+            }
+        }
+    }
     irq_restore(flags);
+
+    if (!r && !g_kheap_oom_logged) {
+        // Log once at the first OOM; downstream callers must check NULL.
+        g_kheap_oom_logged = 1;
+        kprintf("[kheap] WARN: out of memory (req %lu B, total %lu MiB)\n",
+                (unsigned long)n,
+                (unsigned long)(g_kheap_total_bytes >> 20));
+    }
     return r;
 }
 
@@ -193,6 +337,9 @@ void *kzalloc(size_t n) {
     }
     return p;
 }
+
+uint64_t kheap_total_bytes(void) { return g_kheap_total_bytes; }
+uint64_t kheap_used_bytes(void)  { return g_kheap_used_bytes; }
 
 // We don't really free; the bump heap doesn't support it. Kept as a
 // no-op so call sites read naturally. The big repeat-allocator (task

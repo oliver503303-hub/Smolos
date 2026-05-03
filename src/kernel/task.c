@@ -50,13 +50,37 @@ static uint64_t g_current_cr3 = 0;
 // Stack pool — TASK_MAX preallocated 16 KiB stacks reused across spawn/exit.
 // The bump kheap can't free, so we reuse instead. Without this every
 // app launch leaks 16 KiB and the heap dies after ~64 spawns.
+//
+// v1.2: each stack carries a 16-byte canary at its lowest address. The
+// scheduler validates the canary on every context switch — a kernel
+// stack overflow that walks past the bottom of the stack now reports
+// the offending task's name on the serial console instead of silently
+// corrupting the previous slot in g_stack_pool. With static stack
+// storage there's no MMU page we can mark not-present, but the canary
+// is the next-best lazy detector.
+#define STACK_CANARY_BYTES 16
+static const uint8_t g_canary_pattern[STACK_CANARY_BYTES] = {
+    0xC4,0x3D,0xA1,0x6E, 0x12,0x34,0x56,0x78,
+    0xDE,0xAD,0xBE,0xEF, 0xFA,0xCE,0xF0,0x0D
+};
 static uint8_t  g_stack_pool[TASK_MAX][TASK_STACK_SZ] __attribute__((aligned(16)));
 static uint8_t  g_stack_used[TASK_MAX];
+
+static void canary_install(uint8_t *base) {
+    for (int i = 0; i < STACK_CANARY_BYTES; i++) base[i] = g_canary_pattern[i];
+}
+
+static int canary_intact(const uint8_t *base) {
+    for (int i = 0; i < STACK_CANARY_BYTES; i++)
+        if (base[i] != g_canary_pattern[i]) return 0;
+    return 1;
+}
 
 static uint8_t *stack_pool_get(void) {
     for (int i = 0; i < TASK_MAX; i++) {
         if (!g_stack_used[i]) {
             g_stack_used[i] = 1;
+            canary_install(g_stack_pool[i]);
             return g_stack_pool[i];
         }
     }
@@ -71,6 +95,22 @@ static void stack_pool_put(uint8_t *s) {
             return;
         }
     }
+}
+
+// Public for the page-fault handler: tells the exception path whether a
+// faulting CR2 falls inside (or just below) the running task's stack,
+// which is the signature of a stack overflow.
+int task_addr_is_stack_overflow(uint64_t addr) {
+    if (g_current < 0) return 0;
+    task_t *t = &g_tasks[g_current];
+    if (!t->stack_base) return 0;
+    uint64_t lo = (uint64_t)t->stack_base;
+    // 4 KiB below the static stack is "guard zone" for diagnostic
+    // purposes — without an unmapped page we still read it as the hint
+    // that the offender ran past the bottom.
+    if (addr < lo && addr + 0x1000 >= lo) return 1;
+    if (addr >= lo && addr < lo + STACK_CANARY_BYTES) return 1;
+    return 0;
 }
 
 extern void task_switch(uint64_t *save_rsp_to, uint64_t load_rsp_from, uint64_t pml4_pa);
@@ -214,6 +254,16 @@ static int pick_next(void) {
 
 static void switch_to(int next) {
     if (next == g_current) return;
+    // Verify the previous task didn't overflow its stack. If the canary
+    // is broken, the prior task wrote past the bottom of its stack at
+    // some point in the last quantum. Logging here gives us the offender's
+    // name; the panic is still loud, but at least directed.
+    if (g_current >= 0 && g_tasks[g_current].stack_base &&
+        !canary_intact(g_tasks[g_current].stack_base)) {
+        kprintf("[sched] STACK OVERFLOW in task '%s' (id=%d) — canary smashed\n",
+                g_tasks[g_current].name, g_tasks[g_current].id);
+        panic("kernel task stack overflow");
+    }
     int prev = g_current;
     g_current = next;
     g_tasks[next].state = TASK_RUNNING;
@@ -289,6 +339,35 @@ void task_exit(void) {
         // CR3 even if it picks a task whose pml4 happens to equal the
         // exited task's. Without this, switch_to's TLB-skip can leave us
         // running on a freed address space briefly.
+        g_current_cr3 = 0;
+    }
+    sti();
+    // Park: yield to the scheduler, then halt until an IRQ wakes us. We
+    // shouldn't ever come back (state==FREE so pick_next will not pick
+    // us), but if we do, hlt prevents a 100% CPU spin.
+    for (;;) {
+        sched_yield();
+        __asm__ __volatile__("hlt");
+    }
+}
+
+// Tear down the current task in the same way as task_exit, but tolerate
+// being called from an exception/IRQ context where the canary check on
+// our own stack would itself recurse into panic. Used by the page-fault
+// handler to recover from a buggy kernel task.
+void task_kill_current(const char *reason) {
+    cli();
+    task_t *t = task_current();
+    if (t) {
+        kprintf("[sched] killing task '%s' (id=%d): %s\n",
+                t->name, t->id, reason ? reason : "unspecified");
+        // We are very likely standing on this task's stack right now via
+        // the exception frame. Don't free the stack pool slot until the
+        // scheduler has switched to a different task and the dying frame
+        // is no longer being read from. Mark the task FREE; the scheduler
+        // will skip it. The slot will leak this once but is reclaimed at
+        // boot — acceptable trade for a clean recovery.
+        t->state = TASK_FREE;
         g_current_cr3 = 0;
     }
     sti();
