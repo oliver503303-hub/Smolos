@@ -311,12 +311,30 @@ disk if you want SmolFS to persist files between reboots — only the
 first 64 MiB are touched, but the v1.0 spec asks for 32 GiB so future
 SmolFS revisions have room to grow without breaking the contract.
 
+## Three flavours, one unified kernel
+
+SmolOS ships in **three distinct flavour lines**, all built from the
+single unified kernel tree under `src/`. A build flag picks which
+flavour comes out; the resulting system is *completely* that flavour
+(no mixed chrome, no leftover code paths from another flavour
+reachable at runtime).
+
+| Line             | Folder prefix          | What it boots into             | Build command  |
+| ---------------- | ---------------------- | ------------------------------ | -------------- |
+| Win98 desktop    | `versions/v0.MINOR/`   | Win98-flavoured WM, ~30 apps   | (legacy, see v0.x snapshots) |
+| Ubuntu desktop   | `versions/v1.MINOR/`   | Ubuntu-flavoured WM, ~30 apps  | `make`         |
+| Pi-hole headless | `versions/pihole-vX.Y/`| DNS sinkhole status panel      | `make PIHOLE=1`|
+
+Each version folder contains exactly one flavour — never a mix.
+`versions/AGENTS.md` and `versions/VERSIONS.md` cover the rules and
+the release workflow.
+
 ## Pi-hole Edition
 
-There's a second, **headless** edition of the same kernel that boots
-straight into a DNS sinkhole — no login, no WM, just a status panel
-and a UDP/53 responder. It runs on the same Proxmox VM spec as the
-desktop edition.
+The headless DNS-sinkhole flavour. Same kernel, same boot loader,
+same Proxmox VM spec as the desktop editions, but the framebuffer
+boots straight into a status panel and a UDP/53 responder — no
+login, no WM, no apps.
 
 ```bash
 make PIHOLE=1            # build the Pi-hole edition ISO + IMG
