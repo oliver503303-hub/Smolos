@@ -160,28 +160,40 @@ make CC=gcc LD=ld OBJCOPY=objcopy
 
 ### 2. Build
 
+Pick a flavour. The output filename carries the flavour so you can
+tell which binary you've got at a glance.
+
 ```bash
-make
+make            # Ubuntu desktop. Output: build/smolos-ubuntu.{iso,img}
+make ubuntu     # same; force-cleans first so flavour switches are safe
+make pihole     # Pi-hole headless.  Output: build/smolos-pihole.{iso,img}
+                # (auto-cleans the build dir before linking)
 ```
 
-Produces:
+Produces (Ubuntu shown; substitute `pihole` for the Pi-hole flavour):
 
-| File                  | What it is                              |
-| --------------------- | --------------------------------------- |
-| `build/boot.bin`      | 512-byte MBR                            |
-| `build/stage2.bin`    | 32 KiB stage-2 loader                   |
-| `build/kernel.bin`    | Flat 64-bit kernel binary               |
-| `build/smolos.img`    | Raw bootable disk image (4 MiB, hosts SmolFS) |
-| `build/smolos.iso`    | El Torito BIOS-bootable CD image        |
+| File                          | What it is                              |
+| ----------------------------- | --------------------------------------- |
+| `build/boot.bin`              | 512-byte MBR                            |
+| `build/stage2.bin`            | 32 KiB stage-2 loader                   |
+| `build/kernel.bin`            | Flat 64-bit kernel binary               |
+| `build/smolos-ubuntu.img`     | Raw bootable disk image (64 MiB, hosts SmolFS) |
+| `build/smolos-ubuntu.iso`     | El Torito BIOS-bootable CD image        |
+
+The Ubuntu build does NOT link Pi-hole code, and the Pi-hole build
+does NOT link any desktop / WM / app code. Verify with
+`strings build/smolos-pihole.iso | grep -i notepad` — empty output is
+a clean separation.
 
 ### 3. Run in QEMU
 
 ```bash
-make run        # boots smolos.img as IDE HDD (the supported path)
+make run        # boots smolos-ubuntu.img as IDE HDD (the supported path)
 make run-img    # same as `make run`
-make run-cd     # boots the .iso as a CD (currently broken — see below)
+make run-cd     # boots the Ubuntu .iso as a CD (currently broken — see below)
 make run-disk   # boots ISO + attaches .img as a writeable IDE disk so
                 # SmolFS files persist across reboots within the VM
+make run-pihole # builds + boots the Pi-hole flavour, with hostfwd udp::5353-:53
 ```
 
 **Why `make run` uses the .img and not the .iso:** under QEMU/SeaBIOS's
@@ -290,8 +302,8 @@ You should see:
 ## Persistent storage
 
 When SmolOS is booted with a writeable IDE disk attached (e.g.
-`make run-disk` or any QEMU command that wraps `smolos.img` in an
-`if=ide` drive), it auto-mounts SmolFS:
+`make run-disk` or any QEMU command that wraps the flavour's `.img`
+in an `if=ide` drive), it auto-mounts SmolFS:
 
 - the on-disk superblock lives at LBA 2048,
 - 64 inodes occupy LBAs 2049..2112,
@@ -305,11 +317,13 @@ shell, or the `fs_*` syscalls survives reboots — verifiable from
 
 ## Running in Proxmox
 
-`smolos.iso` is a standard BIOS-bootable ISO. SeaBIOS, no UEFI, IDE
-CD. **v1.0 minimum spec**: 1 GiB RAM, 32 GiB host disk. Add an IDE
-disk if you want SmolFS to persist files between reboots — only the
-first 64 MiB are touched, but the v1.0 spec asks for 32 GiB so future
-SmolFS revisions have room to grow without breaking the contract.
+Both `smolos-ubuntu-v1.0.iso` (desktop) and `smolos-pihole-v1.0.iso`
+(headless DNS) are standard BIOS-bootable ISOs. SeaBIOS, no UEFI,
+IDE CD. **v1.0 minimum spec**: 1 GiB RAM, 32 GiB host disk. Add an
+IDE disk if you want SmolFS to persist files between reboots — only
+the first 64 MiB are touched, but the v1.0 spec asks for 32 GiB so
+future SmolFS revisions have room to grow without breaking the
+contract.
 
 ## Three flavours, one unified kernel
 

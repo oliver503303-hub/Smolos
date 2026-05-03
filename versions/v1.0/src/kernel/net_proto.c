@@ -304,9 +304,10 @@ static void handle_icmp(const ip_hdr_t *ip, const uint8_t *payload, uint32_t ple
 }
 
 // ---------- UDP ----------
-static int send_udp(uint32_t dst_ip, uint16_t src_port, uint16_t dst_port,
-                    const void *data, uint16_t len) {
+int net_send_udp(uint32_t dst_ip, uint16_t src_port, uint16_t dst_port,
+                 const void *data, uint16_t len) {
     if (len > 1400) return -1;
+    if (!g_ip) return -1;
     uint8_t buf[14 + 20 + 8 + 1400];
     ip_hdr_t  *ip  = (ip_hdr_t *)(buf + 14);
     udp_hdr_t *udp = (udp_hdr_t *)(buf + 14 + 20);
@@ -325,12 +326,23 @@ static int send_udp(uint32_t dst_ip, uint16_t src_port, uint16_t dst_port,
     return eth_send_ip(dst_ip, buf, (uint32_t)(14 + 20 + 8 + len));
 }
 
+// Backwards-compatible alias for the rest of this file.
+static inline int send_udp(uint32_t dst_ip, uint16_t src_port, uint16_t dst_port,
+                           const void *data, uint16_t len) {
+    return net_send_udp(dst_ip, src_port, dst_port, data, len);
+}
+
+// Optional UDP RX hook — wired by pihole.c when running in DNS-server mode.
+static net_udp_hook_t g_udp_hook;
+void net_set_udp_hook(net_udp_hook_t hook) { g_udp_hook = hook; }
+
 // Forward to whichever subsystem expects UDP.
 static void handle_udp(const ip_hdr_t *ip, const uint8_t *upayload, uint32_t plen);
 
 // ---------- IPv4 ----------
 static void handle_ip(const uint8_t *frame, uint32_t flen) {
     if (flen < sizeof(eth_hdr_t) + 20) return;
+    const eth_hdr_t *eth = (const eth_hdr_t *)frame;
     const ip_hdr_t *ip = (const ip_hdr_t *)(frame + sizeof(eth_hdr_t));
     if ((ip->ver_ihl >> 4) != 4) return;
     uint32_t hlen = (ip->ver_ihl & 0xF) * 4;
@@ -343,6 +355,18 @@ static void handle_ip(const uint8_t *frame, uint32_t flen) {
     if (g_ip && dst != g_ip && dst != 0xFFFFFFFF) {
         // Not for us and not a broadcast.
         return;
+    }
+
+    // Passive ARP learning. If the source IP is on our subnet, drop the
+    // sender's MAC into the ARP cache so a reactive responder (the
+    // Pi-hole edition's DNS server) can ship the first reply without
+    // first having to do its own ARP request — which eth_send_ip would
+    // otherwise drop the packet for. We only learn for in-subnet IPs to
+    // avoid mixing up off-LAN addresses with the gateway's MAC.
+    uint32_t src = ntohl(ip->src);
+    if (g_ip && g_netmask && src &&
+        (src & g_netmask) == (g_ip & g_netmask)) {
+        arp_insert(src, eth->src);
     }
 
     const uint8_t *payload = frame + sizeof(eth_hdr_t) + hlen;
@@ -618,14 +642,21 @@ skipped:
 
 // ---------- UDP dispatch ----------
 static void handle_udp(const ip_hdr_t *ip, const uint8_t *upayload, uint32_t plen) {
-    (void)ip;
     if (plen < sizeof(udp_hdr_t)) return;
     const udp_hdr_t *udp = (const udp_hdr_t *)upayload;
+    uint16_t sport = ntohs(udp->src_port);
     uint16_t dport = ntohs(udp->dst_port);
     uint16_t ulen  = ntohs(udp->length);
     if (ulen < sizeof(udp_hdr_t) || ulen > plen) return;
     const uint8_t *body = upayload + sizeof(udp_hdr_t);
     uint32_t blen = (uint32_t)(ulen - sizeof(udp_hdr_t));
+
+    // Pi-hole edition installs a hook that grabs port 53 + ephemeral
+    // forwarder replies. If it consumes the packet we stop here so the
+    // built-in DNS *client* doesn't also try to interpret it.
+    if (g_udp_hook && g_udp_hook(ntohl(ip->src), sport, dport, body, blen)) {
+        return;
+    }
 
     if (dport == 68) {
         handle_dhcp_reply(body, blen);

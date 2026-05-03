@@ -1,7 +1,7 @@
 # SmolOS v1.0 — building from source
 
 This folder is a hermetic snapshot. With nothing else from the parent
-repo, you can reproduce `smolos.iso` and `smolos.img` from the source
+repo, you can reproduce `smolos-ubuntu-v1.0.iso` and `smolos-ubuntu-v1.0.img` from the source
 tree under `src/` plus the frozen `Makefile` here.
 
 ## 1. Toolchain
@@ -35,25 +35,25 @@ populates `build/`:
 | `build/boot.bin`      | 512 B         | MBR / stage1                     |
 | `build/stage2.bin`    | 32 KiB        | Stage 2 loader (padded by NASM)  |
 | `build/kernel.bin`    | ~160 KiB      | Flat 64-bit kernel binary        |
-| `build/smolos.img`    | 64 MiB        | Raw bootable disk image          |
-| `build/smolos.iso`    | ~64 MiB       | El Torito BIOS-bootable CD image |
+| `build/smolos-ubuntu.img`    | 64 MiB        | Raw bootable disk image          |
+| `build/smolos-ubuntu.iso`    | ~64 MiB       | El Torito BIOS-bootable CD image |
 
-The shipped `smolos.iso` and `smolos.img` in this folder are bit-for-
+The shipped `smolos-ubuntu-v1.0.iso` and `smolos-ubuntu-v1.0.img` in this folder are bit-for-
 bit reproducible from a clean tree at this commit.
 
 ## 3. Run in QEMU
 
 ```bash
-make run        # boots smolos.img as IDE HDD (the supported path)
+make run        # boots smolos-ubuntu.img as IDE HDD (the supported path)
 make run-img    # same as `make run`
-make run-cd     # boots the .iso as a CD (currently broken — see below)
+make run-cd     # boots the smolos-ubuntu.iso as a CD (currently broken — see below)
 make run-disk   # boots ISO + attaches .img as a writeable IDE disk so
                 # SmolFS files persist across reboots within the VM
 ```
 
 `make run` boots in a QEMU window with 1024 MiB of RAM, virtio-net,
 and the IDE disk path. SmolFS state persists across reboots of the
-same `smolos.img` file.
+same `smolos-ubuntu-v1.0.img` file.
 
 **Why `make run` uses the .img and not the .iso**: under QEMU/SeaBIOS's
 no-emulation El Torito CD path the BIOS exposes the boot drive with
@@ -90,8 +90,8 @@ versions/v1.0/
 ├── changes.md     (per-file change list vs v0.4)
 ├── proxmox.md     (Proxmox VM config, copy-paste)
 ├── specs.md       (minimum + recommended hardware/VM specs)
-├── smolos.img     (the shipped raw disk image)
-├── smolos.iso     (the shipped El-Torito ISO)
+├── smolos-ubuntu-v1.0.img     (the shipped raw disk image)
+├── smolos-ubuntu-v1.0.iso     (the shipped El-Torito ISO)
 └── src/
     ├── boot/      (boot.asm + stage2.asm)
     └── kernel/    (74 source files: kernel + drivers + apps)
@@ -102,6 +102,6 @@ versions/v1.0/
 ```bash
 # Produces a file identical to the shipped one.
 make CC=gcc LD=ld OBJCOPY=objcopy
-sha256sum build/smolos.iso versions/v1.0/smolos.iso
+sha256sum build/smolos-ubuntu.iso versions/v1.0/smolos-ubuntu-v1.0.iso
 # (Will diverge if you change anything under src/ or Makefile.)
 ```

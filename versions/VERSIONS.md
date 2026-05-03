@@ -62,8 +62,14 @@ Each `vX.Y/` folder contains:
                   recoverable by `git checkout <commit>`, but new
                   releases ship the source inline so the version
                   folder is a complete, self-contained snapshot.
-- `smolos.iso`  — the BIOS-bootable El-Torito ISO.
-- `smolos.img`  — the raw bootable disk image (where present).
+- `smolos-<flavour>-vX.Y.iso` — the BIOS-bootable El-Torito ISO.
+                  Naming carries the flavour and version explicitly:
+                  `smolos-win98-v0.3.iso`, `smolos-ubuntu-v1.0.iso`,
+                  `smolos-pihole-v1.0.iso`. Never ship a bare
+                  `smolos.iso` in a release folder — the filename
+                  alone must say which OS is on the disc.
+- `smolos-<flavour>-vX.Y.img` — the raw bootable disk image (where
+                  present). Same naming rule.
 
 If a version's binary isn't shipped (e.g. it predates this folder),
 the README will say so explicitly.
@@ -132,7 +138,12 @@ treat all three tables as append-only history.
 3. Pick the next version number on the chosen line (see scheme above).
 4. `mkdir versions/vX.Y` (Win98 / Ubuntu) or
    `mkdir versions/pihole-vX.Y` (Pi-hole).
-5. Copy `build/smolos.iso` and `build/smolos.img` into it.
+5. Copy the build outputs into it, **renaming** them to
+   `smolos-<flavour>-vX.Y.{iso,img}` so the file name alone tells
+   you which OS is on the disc. For example:
+   `cp build/smolos-ubuntu.iso versions/v1.1/smolos-ubuntu-v1.1.iso`
+   or
+   `cp build/smolos-pihole.iso versions/pihole-v1.1/smolos-pihole-v1.1.iso`.
 6. Snapshot the source: `cp -r src versions/<dir>/src && cp Makefile
    versions/<dir>/Makefile`. The source snapshot is the unified
    kernel tree as built — the build flag in `BUILD.md` is what makes

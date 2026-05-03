@@ -40,11 +40,15 @@ them separate. There is **one unified kernel source tree** at the top
 level (`src/`); a build flag picks which flavour comes out of it. The
 three flavours are:
 
-| Line             | Folder prefix       | What it boots into                  | Build flag        |
-| ---------------- | ------------------- | ----------------------------------- | ----------------- |
-| Win98 desktop    | `versions/v0.MINOR` | Win98-flavoured WM, ~30 apps        | Win98 build path  |
-| Ubuntu desktop   | `versions/v1.MINOR` | Ubuntu-flavoured WM, ~30 apps       | default `make`    |
-| Pi-hole headless | `versions/pihole-vX.Y` | DNS sinkhole status panel only   | `make PIHOLE=1`   |
+| Line             | Folder prefix          | What it boots into                  | Build command       | Output filename                      |
+| ---------------- | ---------------------- | ----------------------------------- | ------------------- | ------------------------------------ |
+| Win98 desktop    | `versions/v0.MINOR`    | Win98-flavoured WM, ~30 apps        | (legacy snapshots)  | `smolos-win98-v0.X.{iso,img}`        |
+| Ubuntu desktop   | `versions/v1.MINOR`    | Ubuntu-flavoured WM, ~30 apps       | `make` or `make ubuntu` | `smolos-ubuntu-v1.X.{iso,img}`   |
+| Pi-hole headless | `versions/pihole-vX.Y` | DNS sinkhole status panel only      | `make pihole`       | `smolos-pihole-vX.Y.{iso,img}`       |
+
+The build artefacts under `build/` are also flavour-named
+(`build/smolos-ubuntu.iso`, `build/smolos-pihole.iso`) so you can
+tell at a glance which one you're holding.
 
 **Rules — read before touching the build, the kernel, or a release
 folder:**
@@ -61,7 +65,14 @@ folder:**
    Pi-hole build must not bring up the WM, login, or any desktop app.
    No mixed-flavour builds, no debug toggles that swap chrome at
    runtime, no leftover assets from another flavour shipped in the
-   ISO.
+   ISO. The Makefile enforces this by *excluding* the inactive
+   flavour's source files from the link — a Pi-hole binary's
+   `strings` output must not mention Notepad/Paint/Solitaire/Ubuntu
+   chrome, and an Ubuntu binary's `strings` output must not mention
+   the DNS sinkhole or blocklist. Verify with:
+   `strings build/smolos-pihole.iso | grep -i notepad` (must be empty)
+   and
+   `strings build/smolos-ubuntu.iso | grep -i sinkhole` (must be empty).
 3. **One folder = one flavour.** A `versions/v0.x/` folder ships
    Win98 and only Win98. A `versions/v1.x/` folder ships Ubuntu and
    only Ubuntu. A `versions/pihole-vX.Y/` folder ships Pi-hole and

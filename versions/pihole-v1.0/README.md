@@ -62,14 +62,14 @@ full list. The headline items:
 - `changes.md`  — itemised differences vs SmolOS v1.0 (desktop edition).
 - `Makefile`    — frozen build pipeline copy.
 - `src/`        — full kernel + boot source snapshot at this release.
-- `smolos.iso`  — BIOS-bootable El-Torito ISO of the Pi-hole edition.
-- `smolos.img`  — raw bootable disk image (64 MiB).
+- `smolos-pihole-v1.0.iso`  — BIOS-bootable El-Torito ISO of the Pi-hole edition.
+- `smolos-pihole-v1.0.img`  — raw bootable disk image (64 MiB).
 
 ## Quick start (Proxmox)
 
-1. Upload `smolos.iso` to your Proxmox node's `local:iso/` storage.
+1. Upload `smolos-pihole-v1.0.iso` to your Proxmox node's `local:iso/` storage.
 2. Create a VM matching `proxmox.md` (SeaBIOS, 1 GiB RAM, 1 vCPU,
-   virtio-net-pci, IDE CD = `local:iso/smolos.iso`, IDE disk = 32 GiB).
+   virtio-net-pci, IDE CD = `local:iso/smolos-pihole-v1.0.iso`, IDE disk = 32 GiB).
 3. **Boot it.** Proxmox's noVNC console will show the status panel
    within a couple of seconds.
 4. Read the IP address off the panel (or off the serial console under
@@ -82,7 +82,7 @@ full list. The headline items:
 ```bash
 make PIHOLE=1
 qemu-system-x86_64 \
-    -drive format=raw,file=build/smolos.img,if=ide \
+    -drive format=raw,file=build/smolos-pihole.img,if=ide \
     -m 1024 -serial stdio \
     -nic user,model=virtio-net-pci,hostfwd=udp::5353-:53
 # in another terminal:

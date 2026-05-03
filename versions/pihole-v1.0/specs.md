@@ -24,7 +24,7 @@ during boot.
   pure TCG works but the framebuffer redraws are slower.
 - 1 GiB RAM (matches the PMM cap; more is fine, the cap will use
   1 GiB and ignore the rest).
-- 64 MiB IDE disk (matches the shipped `smolos.img`). The Pi-hole
+- 64 MiB IDE disk (matches the shipped `smolos-pihole-v1.0.img`). The Pi-hole
   edition v1.0 does not write to disk, but a future pihole-v1.x will
   load a persistent `pihole.blocklist` from SmolFS.
 - virtio-net NIC **bridged** to your LAN, so downstream clients can

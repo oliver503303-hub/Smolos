@@ -84,8 +84,19 @@ void fs_init(void) {
 
         if (present == 0) {
             // Brand-new disk: drop seed files so users see something on
-            // first boot. v1.0 ships an Ubuntu-flavoured README and a
-            // bigger filesystem, so we can afford to be a bit chattier.
+            // first boot. Seed text is per-flavour so the strings table
+            // of one binary never references another flavour's chrome.
+#ifdef PIHOLE_BUILD
+            seed_ram("readme.txt",
+                "SmolOS Pi-hole Edition v1.0 -- SmolFS notes.\n"
+                "The headless DNS sinkhole doesn't expose this FS via\n"
+                "a UI, but the syscalls remain so future blocklist\n"
+                "overrides can be loaded from disk.\n");
+            seed_ram("motd",
+                "SmolOS Pi-hole Edition is up.\n");
+            seed_ram("license",
+                "MIT License -- do whatever you want with it.\n");
+#else
             seed_ram("readme.txt",
                 "Welcome to SmolOS Ubuntu Edition v1.0!\n"
                 "This is SmolFS, a persistent on-disk filesystem.\n"
@@ -101,6 +112,7 @@ void fs_init(void) {
                 "  - 1 GiB RAM minimum spec.\n"
                 "  - 32 GiB host disk minimum spec.\n"
                 "  - Aubergine + orange chrome = Ubuntu reskin.\n");
+#endif
             present = 0;
             for (int i = 0; i < FS_MAX_FILES; i++) if (g_files[i].used) present++;
         }
@@ -109,11 +121,18 @@ void fs_init(void) {
                 present, sfs_mount_count());
     } else {
         g_using_disk = 0;
+#ifdef PIHOLE_BUILD
+        seed_ram("readme.txt",
+            "SmolOS Pi-hole Edition v1.0 -- SmolFS ramfs fallback.\n"
+            "No disk detected; the sinkhole still serves DNS fine.\n");
+        seed_ram("motd",    "SmolOS Pi-hole Edition is up.\n");
+#else
         seed_ram("readme.txt",
             "Welcome to SmolOS Ubuntu Edition v1.0!\n"
             "No disk detected -- running on volatile in-RAM fallback.\n"
             "Files will be lost on reboot until you boot with a disk.\n");
         seed_ram("motd",    "Have a nice day on SmolOS Ubuntu Edition.\n");
+#endif
         seed_ram("license", "MIT License -- do whatever you want with it.\n");
         kprintf("[fs] ramfs fallback (no disk)\n");
     }

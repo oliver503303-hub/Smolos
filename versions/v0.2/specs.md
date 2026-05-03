@@ -20,7 +20,7 @@
 | CPU       | 1 core. Extras are wasted (uniprocessor scheduler).   |
 | RAM       | 256 MiB exactly. More is harmlessly ignored.          |
 | Storage   | A 32 MiB IDE disk attached as the boot disk          |
-|           | (or `smolos.img` imported as IDE 0). This unlocks    |
+|           | (or `smolos-win98-v0.2.img` imported as IDE 0). This unlocks    |
 |           | SmolFS file persistence across reboots.              |
 | Network   | virtio-net. SmolOS detects PCI vendor `0x1AF4`,       |
 |           | device `0x1000` and brings it up automatically.       |

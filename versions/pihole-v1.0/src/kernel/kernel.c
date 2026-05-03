@@ -1,4 +1,4 @@
-// SmolOS kernel — splash, login, Win98 desktop, then drop into shell.
+// SmolOS kernel — splash, login, Ubuntu desktop, then drop into shell.
 //
 // Build modes:
 //   default        - desktop edition: splash, login, WM, ~30 apps.
