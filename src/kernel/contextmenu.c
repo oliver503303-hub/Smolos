@@ -25,9 +25,7 @@ void ctx_open(int x, int y) {
     g_visible = 1;
     g_x = x; g_y = y;
     g_w = 200;
-    int rows = 0;
-    for (int i = 0; i < g_count; i++) rows++;
-    g_h = rows * 22 + 8;
+    g_h = g_count * 22 + 8;
     g_hover = -1;
 }
 
@@ -71,9 +69,16 @@ void ctx_draw(void) {
 
 int ctx_hit(int x, int y) {
     if (!g_visible) return 0;
-    if (x < g_x || x >= g_x + g_w || y < g_y || y >= g_y + g_h) return 0;
+    if (x < g_x || x >= g_x + g_w || y < g_y || y >= g_y + g_h) {
+        // Mouse left the menu — clear the highlight so we don't keep
+        // the previous row visually selected once the cursor wanders.
+        g_hover = -1;
+        return 0;
+    }
     g_hover = (y - g_y - 4) / 22;
     if (g_hover < 0 || g_hover >= g_count) g_hover = -1;
+    // Skip separators — they have no callback and shouldn't highlight.
+    if (g_hover >= 0 && g_items[g_hover].separator) g_hover = -1;
     return 1;
 }
 
