@@ -1,14 +1,18 @@
-# SmolOS — Ubuntu Edition v1.0
+# SmolOS — Ubuntu Edition v1.1
 
 A small but real custom 64-bit x86 operating system that boots from
 BIOS into an Ubuntu-flavoured graphical desktop with a working window
 manager, mouse, persistent on-disk storage, and ~30 built-in apps and
-games. v1.0 is the first **major** release: 1 GiB-capable PMM, 8 MiB
-SmolFS, the entire chrome reskinned in Ubuntu's aubergine + orange
-palette, a sweep of security/correctness fixes (vmm null-table
-checks, printf width caps, smolfs bounded name compares, kbd reader
-barriers, BSS-zero-trashes-RDI bug in entry.asm), and the wm app
-registry expanded so every shipped app actually shows up.
+games. v1.1 is a **disk-layout cleanup** release on top of the
+v1.0 kernel: same chrome, same apps, same security fixes, but the
+shipped image is now 16 MiB instead of 64 MiB and carries a real
+DOS MBR partition table at sector 0. **Proxmox/QEMU-only** — see
+`versions/v1.1/proxmox.md`. v1.0 was the first major release with
+1 GiB-capable PMM, 8 MiB SmolFS, the entire chrome reskinned in
+Ubuntu's aubergine + orange palette, and a sweep of
+security/correctness fixes (vmm null-table checks, printf width
+caps, smolfs bounded name compares, kbd reader barriers,
+BSS-zero-trashes-RDI bug in entry.asm).
 
 This started as a teal splash screen and a fake Win98 desktop. It is
 now a full(ish) toy OS:
@@ -43,8 +47,11 @@ now a full(ish) toy OS:
   inodes + 8 MiB of data blocks, v1.0 layout). Files survive reboots
   when you keep the same disk image. The classic `fs_*` API is layered
   on top so every existing app gets persistence transparently. Falls
-  back to a ramfs cache when no disk is found. v1.0 disk images ship
-  as 64 MiB so SmolFS has plenty of headroom.
+  back to a ramfs cache when no disk is found. v1.1 disk images ship
+  as **16 MiB** with a real DOS MBR partition table at sector 0
+  (single partition, type 0xDA, covering the SmolFS region) — v1.0's
+  64 MiB image was 90 % zero pad and unpartitioned, which made
+  hypervisor tools complain.
 - **PC speaker driver** — PIT channel 2 square-wave tones for `beep`
   and the Music Box keyboard piano.
 - **Random number generator** — RDRAND when the CPU supports it,
@@ -177,7 +184,7 @@ Produces (Ubuntu shown; substitute `pihole` for the Pi-hole flavour):
 | `build/boot.bin`              | 512-byte MBR                            |
 | `build/stage2.bin`            | 32 KiB stage-2 loader                   |
 | `build/kernel.bin`            | Flat 64-bit kernel binary               |
-| `build/smolos-ubuntu.img`     | Raw bootable disk image (64 MiB, hosts SmolFS) |
+| `build/smolos-ubuntu.img`     | Raw bootable disk image (16 MiB, MBR-partitioned, hosts SmolFS) |
 | `build/smolos-ubuntu.iso`     | El Torito BIOS-bootable CD image        |
 
 The Ubuntu build does NOT link Pi-hole code, and the Pi-hole build
@@ -317,13 +324,18 @@ shell, or the `fs_*` syscalls survives reboots — verifiable from
 
 ## Running in Proxmox
 
-Both `smolos-ubuntu-v1.0.iso` (desktop) and `smolos-pihole-v1.0.iso`
+Both `smolos-ubuntu-v1.1.iso` (desktop) and `smolos-pihole-v1.1.iso`
 (headless DNS) are standard BIOS-bootable ISOs. SeaBIOS, no UEFI,
-IDE CD. **v1.0 minimum spec**: 1 GiB RAM, 32 GiB host disk. Add an
-IDE disk if you want SmolFS to persist files between reboots — only
-the first 64 MiB are touched, but the v1.0 spec asks for 32 GiB so
-future SmolFS revisions have room to grow without breaking the
-contract.
+IDE CD. **v1.1 minimum spec**: 1 GiB RAM, **16 MiB** host disk
+(was 32 GiB on v1.0 — the shipped image is now exactly 16 MiB and
+the MBR partition table reflects that). The `.img` carries a real
+DOS partition entry (type 0xDA covering sectors 2048..32767) so
+`fdisk -l` and `parted` recognise it instead of complaining about
+"unpartitioned" raw bytes. **Both flavours are Proxmox/QEMU only**
+— the bootloader assumes 512-byte IDE sectors and the kernel only
+knows the QEMU `virtio-net-pci` NIC. There is no real-hardware
+build path; v0.x is the closest substitute (no networking) at your
+own risk.
 
 ## Three flavours, one unified kernel
 
@@ -355,14 +367,19 @@ make PIHOLE=1            # build the Pi-hole edition ISO + IMG
 make run-pihole          # boot it under QEMU with hostfwd udp::5353-:53
 ```
 
-The shipped binary lives in `versions/pihole-v1.0/` and has its own
+The shipped binary lives in `versions/pihole-v1.1/` and has its own
 `README.md`, `proxmox.md`, `specs.md`, `BUILD.md`, and `changes.md`
 — exactly like the desktop releases.
 
 The Pi-hole edition:
 
 - Listens on UDP/53, suffix-matches every A/AAAA query against an
-  in-memory blocklist of 43 ad-tech / telemetry domains.
+  in-memory blocklist of **30 007 ad-tech / telemetry domains**
+  (sourced from
+  [StevenBlack/hosts](https://github.com/StevenBlack/hosts) at build
+  time by `scripts/gen_blocklist.py`, suffix-deduped, baked into the
+  kernel binary as a flat NUL-separated `.rodata` blob). v1.0 had
+  a 43-entry hardcoded list; v1.1 raises that ~700×.
 - Synthesises `0.0.0.0` / `::` (TTL 60) for blocked queries; forwards
   everything else to the upstream resolver learned via DHCP and
   relays the reply verbatim back to the client.
@@ -372,7 +389,7 @@ The Pi-hole edition:
   passive ARP learning so first replies don't drop, and a watchdog
   task that auto-reboots the VM if the main loop stalls > 30 s.
 
-See `versions/pihole-v1.0/README.md` for the full description and
+See `versions/pihole-v1.1/README.md` for the full description and
 `versions/VERSIONS.md` for the parallel-versioning scheme.
 
 ## Licence
