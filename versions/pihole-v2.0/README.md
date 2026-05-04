@@ -27,13 +27,13 @@ Same source tree as Desktop v1.x; built with `PIHOLE=1`.
 | Fragmented UDP reassembly         | none                                 | 4 slots, ≤ 4 KiB assembled, 5 s timeout                    |
 | IPv6                              | none                                 | link-local fe80::/64 from MAC; NS/NA/echo scaffolded       |
 | DHCP server                       | none                                 | 32-lease pool, persistent leases (when enabled)            |
-| Web UI                            | none                                 | HTTP/80 + Basic auth; /api/stats /api/queries /api/blocklist /api/policy /api/audit |
+| Web UI                            | none                                 | **Setup screen on http://&lt;ip&gt;/** + form-based config (blocklist / policy / DHCP server / admin password); HTTP Basic auth; JSON `/api/stats` for tooling |
 | Query database                    | 16-entry RAM ring                    | 256-entry RAM ring + SmolFS `qdb.log` flush every 30 s     |
 | Audit log                         | none                                 | 128-entry RAM ring + SmolFS `audit.log` flush every 30 s   |
 | Group/client policy               | none                                 | 16 groups; per-IP/CIDR bypass-blocklist                    |
 | DNSSEC                            | not implemented                      | hookable validator stub (always INDETERMINATE)             |
 | DoH / DoT upstream                | not implemented                      | scaffolded — wire-format builder ready, TLS not implemented |
-| TCP                               | not implemented                      | minimal listener (4 conns, MSS 1400) — outbound IP send still pending |
+| TCP                               | not implemented                      | passive listener (4 conns, MSS 1400) — full RX + TX wired through `net_send_ip_proto` |
 | Status panel header               | `SmolOS Pi-hole Edition v1.4`        | `SmolOS Pi-hole Edition v2.0`                              |
 
 ## What's new vs pihole-v1.4
@@ -102,20 +102,21 @@ deploying v2.0 knows exactly what they're getting:
   always cleared. The hook is at the right point in the resolver
   path; a real validator (RFC 4034/4035 RSA-SHA256 + ECDSA-P256) is
   the obvious follow-up.
-- **TCP outbound segments are dropped on the floor.** The protocol
-  state machine runs (handshake, FIN, RST handling, accept, on-data)
-  but the actual outbound IP frame send needs a `net_send_ip_proto()`
-  entry point that we don't yet have. This is why the web UI is
-  marked "scaffolded" rather than "ready". A two-line patch to
-  `net.c` lights it up — see `pihole2_tcp.c::tcp_send_segment`.
+- **The web UI is HTTP-only.** TLS isn't shipped, so the admin
+  password rides in clear and the index page carries a banner
+  saying so. Don't expose the listener on a network you don't
+  control.
 - **IPv6 NS/NA/echo are not yet wired** to the frame RX path. The
   link-local address is computed and exported; the actual
   rx-and-respond path is the `pihole2_ipv6_init()` hook for a
   future patch.
 - **DHCP server RX hook is not yet wired** into `net_proto.c`'s UDP
   dispatch. The state machine + lease table + reply builder are all
-  done — the missing piece is one `if (dport == 67)` line in
-  `handle_udp()` that hands packets to `pihole2_dhcpd_handle()`.
+  done and the **web UI exposes the configure / enable controls**;
+  the missing piece is one `if (dport == 67)` line in `handle_udp()`
+  that hands packets to `pihole2_dhcpd_handle()`. The admin can
+  configure + enable the server through the UI right now and the
+  state will be in place once that one-line wiring lands.
 - **Query DB persistence is best-effort.** A crash loses up to 30 s
   of queries. Acceptable for a hobby box; v2.x can shorten the
   window or move to write-ahead.
@@ -166,6 +167,52 @@ follow-up patch rather than a v3 rewrite.
 > the exact `make` invocation. The shipped snapshot reproduces
 > bit-for-bit because it carries its own `Makefile`, `src/`, and
 > `iso_root/`.
+
+## Using the setup screen
+
+Once the VM is booted and DHCP has bound (status panel shows
+`Status: online` with an IP), browse to `http://<vm-ip>/` from any
+host on the same LAN. The setup page is a single-page UI with these
+sections:
+
+- **Status** — version, IP, gateway, upstream DNS, uptime, query
+  counters (total / blocked / forwarded / failed), cache size +
+  hits/misses, blocklist counts (compiled + runtime), policy
+  group count, DHCP-server state, ARP rate-limiter counters.
+
+- **Runtime blocklist** — text input + "Add suffix" / "Remove"
+  buttons. Suffix-match is label-aligned + case-insensitive (same
+  rules as the compiled list). Up to 256 admin-managed entries;
+  persisted to SmolFS file `blocklist.cfg`. The compiled-in list
+  (30 007 entries) is read-only and listed for reference.
+
+- **Client policy groups** — name + CIDR + "bypass blocklist" +
+  "enabled" form. A group whose CIDR matches a client's IP and
+  has `bypass=on` lets that client's queries pass through to
+  upstream un-blocked. Up to 16 groups.
+
+- **DHCP server** — five inputs (pool low / pool high / subnet /
+  gateway / lease seconds), a "Save config" button, plus a
+  toggle button for "Enable DHCP server" / "Disable DHCP server".
+  Active leases (when enabled) render as a table.
+
+- **Admin password** — change the HTTP-Basic password. Persisted
+  to SmolFS file `pihole2-admin.pw`. Default at first boot is
+  `pihole`; **change it before exposing the UI**. The page carries
+  a banner reminding you that TLS is not implemented.
+
+- **Recent queries** — last 16 entries from the query DB.
+
+- **Audit log** — last 16 entries from the audit log.
+
+Every mutating action (POST) requires the HTTP-Basic auth dialog
+the first time per browser session. Read-only views (the index
+page itself, `/api/stats`) are unauthenticated so a downstream
+monitoring tool can scrape stats without credentials.
+
+The JSON `/api/stats` endpoint is a stable contract for tooling.
+The HTML index is best read in a browser; it's not designed to be
+scraped.
 
 ## Quick start (Proxmox)
 

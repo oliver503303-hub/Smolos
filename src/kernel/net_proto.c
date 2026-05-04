@@ -70,6 +70,7 @@ typedef struct __attribute__((packed)) {
 } ip_hdr_t;
 
 #define IP_PROTO_ICMP 1
+#define IP_PROTO_TCP  6
 #define IP_PROTO_UDP  17
 
 typedef struct __attribute__((packed)) {
@@ -344,6 +345,26 @@ static inline int send_udp(uint32_t dst_ip, uint16_t src_port, uint16_t dst_port
 static net_udp_hook_t g_udp_hook;
 void net_set_udp_hook(net_udp_hook_t hook) { g_udp_hook = hook; }
 
+// Optional TCP RX hook — wired by pihole2_tcp.c when running the
+// Pi-hole edition's web UI. Desktop builds never set it.
+static net_tcp_hook_t g_tcp_hook;
+void net_set_tcp_hook(net_tcp_hook_t hook) { g_tcp_hook = hook; }
+
+// Send a raw IPv4 datagram with an arbitrary protocol number. Used by
+// pihole2_tcp.c to ship HTTP replies. Returns 0 on a queued send, -1
+// if no link / no IP / no ARP / oversize.
+int net_send_ip_proto(uint32_t dst_ip, uint8_t proto,
+                      const void *data, uint16_t len) {
+    if (len > 1400) return -1;
+    if (!g_ip) return -1;
+    uint8_t buf[14 + 20 + 1400];
+    ip_hdr_t *ip = (ip_hdr_t *)(buf + 14);
+    uint8_t  *pl = buf + 14 + 20;
+    for (uint16_t i = 0; i < len; i++) pl[i] = ((const uint8_t *)data)[i];
+    ip_build(ip, proto, g_ip, dst_ip, len);
+    return eth_send_ip(dst_ip, buf, (uint32_t)(14 + 20 + len));
+}
+
 // Forward to whichever subsystem expects UDP.
 static void handle_udp(const ip_hdr_t *ip, const uint8_t *upayload, uint32_t plen);
 
@@ -383,6 +404,9 @@ static void handle_ip(const uint8_t *frame, uint32_t flen) {
     switch (ip->proto) {
         case IP_PROTO_ICMP: handle_icmp(ip, payload, plen); break;
         case IP_PROTO_UDP:  handle_udp(ip,  payload, plen); break;
+        case IP_PROTO_TCP:
+            if (g_tcp_hook) g_tcp_hook(src, payload, plen);
+            break;
         default: break;
     }
 }

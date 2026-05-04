@@ -7,6 +7,30 @@ identical to v1.4. v2.0 is a drop-in upgrade for any v1.4 VM: replace
 the `.iso`/`.img`, reboot, and the existing SmolFS partition (and any
 operator files in it) is read back unchanged.
 
+## Setup screen at http://&lt;vm-ip&gt;/
+
+The headline visible feature: an actual web setup screen on TCP/80
+where the admin can change config without rebuilding or rebooting.
+
+- Status panel (IP, queries, blocked, cache stats, runtime
+  blocklist count, policy groups, DHCP server state, ARP
+  rate-limiter counters).
+- Form to add / remove runtime blocklist suffixes (persisted to
+  SmolFS `blocklist.cfg`).
+- Form to add / remove client policy groups (CIDR + bypass-blocklist
+  + enabled flag).
+- Form to configure the DHCP server (pool low/high, subnet, gateway,
+  lease length) + a toggle button for enable/disable.
+- Form to change the admin password (persisted to SmolFS
+  `pihole2-admin.pw`).
+- Read-only views of the recent-query log + audit log.
+
+HTTP/1.1, plain HTTP forms with 303-redirect-after-POST. HTTP Basic
+auth on every mutating endpoint; the index page itself is
+unauthenticated so monitoring tools can scrape `/api/stats` without
+credentials. **TLS is not implemented** and the index page carries
+a banner saying so.
+
 ## What changed
 
 ### 1. New v2 subsystem family — `pihole2_*.c`
@@ -86,10 +110,12 @@ Recovery section header bumped from "v1.4" to "v2.0".
   forward table, watchdog: all identical.
 - `net.c` — virtio-net driver unchanged.
 - `net_proto.c` — DHCP client, ARP, IPv4, ICMP echo, UDP receive
-  unchanged. **(Open follow-up:** add a TCP receive dispatch +
-  DHCP-server hand-off + raw IP send for TCP outbound. v2.0 ships
-  the consumer modules with stable APIs; the wiring patch is one
-  ~30-line block in `net_proto.c::handle_udp` + `net.c::net_send_*`.)
+  unchanged. **TCP receive dispatch is now wired** via a new
+  `net_set_tcp_hook()` registered by `pihole2_tcp_init()`, and a
+  new `net_send_ip_proto()` exports the existing IP-send path for
+  arbitrary protocol numbers so `pihole2_tcp.c` can ship outbound
+  segments. The DHCP-server RX hook into `handle_udp()` is the one
+  remaining wiring follow-up.
 - Disk layout, MBR partition table, image size (16 MiB), SmolFS
   geometry, two-stage boot path.
 - `make pihole` / `make PIHOLE=1` invocation.
@@ -111,13 +137,13 @@ what's a hook for a future patch:
 | CNAME chasing                     | partial   | Cache key supports CNAME; chase logic is simple "look up target name in cache" — full upstream-driven chase is a follow-up. |
 | Negative caching                  | **real**  | RFC 2308 negative TTL + 3-hour cap.                     |
 | NXDOMAIN vs NODATA                | **real**  | Distinct cache entries; rcode preserved end-to-end.      |
-| TCP/IP stack                      | partial   | ARP storm, frag reassembly, link-local v6, minimal TCP listener — all in place. Outbound IP-proto send is the missing wiring. |
+| TCP/IP stack                      | partial   | ARP storm, frag reassembly, link-local v6 in place. Passive TCP listener is fully wired (RX through new tcp hook in net_proto, TX through new `net_send_ip_proto` in net.c). Active connect is not implemented — listener-only. |
 | ARP storms                        | **real**  |                                                         |
 | Fragmented UDP                    | **real**  |                                                         |
 | MTU edge cases                    | **real**  | Frag reassembly takes care of the inbound side.          |
 | IPv6                              | partial   | Link-local computed; RX/TX scaffolded.                   |
 | DHCP server                       | partial   | State machine + lease table + reply builder all real; RX hook into net_proto is the wiring. |
-| Web UI                            | partial   | HTTP listener + auth + JSON endpoints all real; outbound TCP send is the wiring. |
+| Web UI                            | **real**  | Setup screen at `http://<ip>/` with form-based config (blocklist, policy, DHCP server, admin password); HTTP Basic auth; JSON `/api/stats` for tooling. HTTP-only — TLS not implemented. |
 | Auth                              | **real**  | HTTP Basic, constant-time compare, password from SmolFS. |
 | TLS                               | not implemented | Listener is HTTP-only.                            |
 | Query database                    | **real**  | Ring + SmolFS persistence.                              |
@@ -143,14 +169,19 @@ The hot-path DNS responder is byte-compatible with v1.4. A v1.4
 ## Known follow-ups (track for v2.1+)
 
 1. Wire `net_proto.c::handle_udp(dport=67)` → `pihole2_dhcpd_handle`.
-2. Add `net_send_ip_proto(uint8_t proto, …)` to `net.c` so
-   `pihole2_tcp.c` can ship outbound segments.
-3. Wire the IPv6 frame RX path into `net_proto.c`.
-4. Plug a TLS library (BearSSL or rustls-via-FFI) into the TLS hook
-   so DoH/DoT and HTTPS web UI light up.
-5. Implement DNSSEC validation (RSA-SHA256 + ECDSA-P256 over the
+   The web UI already exposes the configure / enable controls; the
+   DHCP server's wire-side responder lights up as soon as that one
+   line lands.
+2. Wire the IPv6 frame RX path into `net_proto.c` (link-local
+   address is already computed and exported).
+3. Plug a TLS library (BearSSL or rustls-via-FFI) into the TLS hook
+   so DoH/DoT upstream and HTTPS web UI light up.
+4. Implement DNSSEC validation (RSA-SHA256 + ECDSA-P256 over the
    IANA root KSK).
-6. Persist DHCP leases across reboots (currently RAM-only).
+5. Persist DHCP leases across reboots (currently RAM-only).
+6. TCP retransmission queue + active connect, so pihole can reach
+   *out* over TCP (currently passive only — fine for the web UI,
+   not enough for a TCP DNS forwarder).
 
 Each is a contained patch — the v2 module APIs were designed to make
 these wiring patches one-file, no-API-change changes.

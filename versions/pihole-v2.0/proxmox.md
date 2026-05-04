@@ -35,10 +35,13 @@ pihole-v1.4.
   same macros. The blocklist line now reads
   `Blocklist: 30007 entries (+N runtime)` and a new line under it
   shows `Cache: M/128 hits=H`.
-- **HTTP web UI on port 80.** Once DHCP binds and the v2 modules
-  initialise, `http://<vm-ip>/` returns a single-page HTML index.
-  JSON endpoints under `/api/...` (see README.md). HTTP-only — TLS
-  is not implemented in v2.0.
+- **HTTP web UI / setup screen on port 80.** Once DHCP binds and the
+  v2 modules initialise, `http://<vm-ip>/` serves a full setup page:
+  status, runtime blocklist (add/remove), client policy groups
+  (add/remove), DHCP server config + enable toggle, admin password
+  change, recent queries, audit log. JSON `/api/stats` endpoint is
+  available for monitoring tooling. HTTP-only — TLS is not
+  implemented in v2.0.
 - **Web UI auth.** HTTP Basic, user `admin`, password loaded from
   the SmolFS file `pihole2-admin.pw` (one line, trimmed). If the
   file is missing the default password `pihole` is used and a
@@ -47,9 +50,11 @@ pihole-v1.4.
 - **Audit log.** Every admin action prints to serial as
   `[audit] <unix> <actor> <action> <detail>` and is appended to
   SmolFS `audit.log` every 30 s.
-- **DHCP server.** Off by default. Enable via the (currently
-  source-only) `pihole2_dhcpd_enable(1)` API after configuring the
-  pool — see `BUILD.md` for the future wiring patch.
+- **DHCP server.** Off by default. Configure + enable via the web UI
+  (DHCP section: pool low/high, subnet, gateway, lease seconds, then
+  the toggle). The state machine + lease table are real; the wire-side
+  RX dispatch from `net_proto.c::handle_udp` is the one remaining
+  one-line wiring patch documented in `BUILD.md`.
 
 ## Networking
 
@@ -110,8 +115,11 @@ After the VM boots and the panel shows `Status: online`:
 2. Run `dig @<vm-ip> ads.googlesyndication.com` a second time —
    the v2 cache should serve from RAM and the cache-hit counter on
    the status panel ticks up.
-3. Browse `http://<vm-ip>/` — single-page HTML index loads.
-   `http://<vm-ip>/api/stats` returns JSON.
+3. Browse `http://<vm-ip>/` — full setup screen loads. Try editing
+   the runtime blocklist; add a domain (e.g. `nytimes.com`) and
+   `dig @<vm-ip> nytimes.com` from another host on the LAN — should
+   return `0.0.0.0`. Remove it from the UI; re-`dig` returns the
+   real upstream answer.
 4. The status panel header reads `SmolOS Pi-hole Edition v2.0` and
    `Blocklist: 30007 entries (+0 runtime)`.
 5. Check the serial log:
