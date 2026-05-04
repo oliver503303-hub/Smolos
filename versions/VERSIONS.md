@@ -96,6 +96,7 @@ proxmox.md): :)
 - `versions/pihole-v1.2/` :)
 - `versions/pihole-v1.3/` :)
 - `versions/pihole-v1.4/` :)
+- `versions/pihole-v2.0/` :)  *(source-only — no pre-built binaries)*
 
 ## Releases — Win98 line (`v0.MINOR`)
 
@@ -134,6 +135,7 @@ Headless DNS sinkhole only. No login, no WM, no apps. Built with
 | pihole-v1.2   | 2026-05-03 | yes | yes | Same kernel-stability rollup as Ubuntu v1.2: kernel watchdog (kwd) on top of piwd, ATA timeout-with-abort, DHCP renew, fsck-on-mount, page-fault triage, direct-serial panic. Same 30 007-entry blocklist. :) |
 | pihole-v1.3   | 2026-05-04 | yes | yes | Same v1.3 9-priority kernel rollup, PIHOLE=1 build: BIOS E820 honored, VESA→VGA-text fallback (DNS still serves without a framebuffer), panic dump with RAX..R15 + CRn + RIP+16 + RBP backtrace + working Ctrl+Alt+Del, structured stage2 disk diag, version macros instead of literals, host-pre-formatted SmolFS via mkfs.smolfs. Same 30 007-entry blocklist + responder unchanged. :) |
 | pihole-v1.4   | 2026-05-04 | yes | yes | (`1.4v pihole`) **No-NIC boot is no longer fatal.** A pihole VM started without `virtio-net-pci` (or with a non-virtio NIC, or where `net_task` spawn fails) used to panic with `pihole: no NIC detected — install virtio-net-pci`; v1.4 replaces those three panics with a `[boot] warning: no NIC detected — pihole running offline ...` line and lets pihole come up in offline mode (status panel says `Status: no NIC`, watchdogs heartbeat normally, attaching a NIC + reboot brings DNS up). Plus version bump 1.3→1.4. Responder + blocklist + watchdogs unchanged. :) |
+| pihole-v2.0   | 2026-05-04 | no  | no  | (`2.0v pihole`) **Major release: real Pi-hole-class subsystems.** Adds 15 new `pihole2_*.c` files (~2 200 lines): DNS cache (128 entries, RFC 2308 negative TTL), resolver shim with EDNS OPT parse + NXDOMAIN/NODATA discipline + CNAME framework, DNSSEC validator hook (stub: always INDETERMINATE), DoH/DoT upstream scaffolds (TLS not implemented), per-target ARP storm rate-limiter, fragmented IPv4 reassembly (4 slots, 4 KiB ceiling), link-local IPv6 from MAC, DHCP server (32-lease pool, off by default), minimal TCP listener (4 conns), HTTP/80 web UI with Basic auth + JSON `/api/{stats,queries,blocklist,policy,audit}` endpoints, 256-entry query DB persisted to SmolFS `qdb.log`, 16-group client policy (per-IP/CIDR bypass), 128-entry audit log persisted to `audit.log`, 256-entry runtime-mutable blocklist persisted to `blocklist.cfg`. Hot path (`pihole.c`) is unchanged; the v2 shim sits in front and short-circuits cache hits + policy bypasses. Watchdogs, blocklist, forwarder, no-NIC offline boot all carried forward unchanged. **Source-only release** — release host had no x86_64-elf toolchain; no `.iso` / `.img` shipped. Build per BUILD.md. :) |
 
 Newer releases append rows below. **Do not rewrite the older rows** —
 treat all three tables as append-only history.

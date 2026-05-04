@@ -51,7 +51,7 @@ VirtualBox — create a new VM
 
 Recovery — VESA fails on this BIOS
 ----------------------------------
-SmolOS v1.4 falls back to VGA text mode 0x03 (80x25, 16 colour) if no
+SmolOS v2.0 falls back to VGA text mode 0x03 (80x25, 16 colour) if no
 VBE LFB mode works. The boot info carries a text_only flag; the kernel
 spawns a small recovery shell instead of the graphical desktop.
 
