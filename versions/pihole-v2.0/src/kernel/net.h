@@ -57,8 +57,16 @@ int  net_parse_ip(const char *s, uint32_t *out);
 // Send a UDP datagram. Returns 0 on a queued send, -1 if no link / no IP /
 // no ARP / oversize. Used by built-in UDP services (DHCP, DNS client) and
 // by the Pi-hole edition's DNS responder. host order for src/dst IP.
-int  net_send_udp(uint32_t dst_ip, uint16_t src_port, uint16_t dst_port,
+int net_send_udp(uint32_t dst_ip, uint16_t src_port, uint16_t dst_port,
                   const void *data, uint16_t len);
+
+// Send a raw IPv4 datagram for an arbitrary protocol number. Caller has
+// already built the L4 segment (TCP / etc.) including any transport
+// checksum. The IP layer adds the IPv4 header + Ethernet header and
+// resolves the next hop via the existing ARP cache. Used by the v2
+// pihole TCP listener for HTTP web-UI replies.
+int net_send_ip_proto(uint32_t dst_ip, uint8_t proto,
+                      const void *data, uint16_t len);
 
 // Optional UDP RX hook. If non-NULL it is called for every UDP datagram
 // addressed to us; if it returns non-zero the datagram is treated as
@@ -68,5 +76,13 @@ typedef int (*net_udp_hook_t)(uint32_t src_ip, uint16_t src_port,
                               uint16_t dst_port,
                               const uint8_t *body, uint32_t len);
 void net_set_udp_hook(net_udp_hook_t hook);
+
+// Optional TCP RX hook. Called for every IPv4 frame with proto=6
+// addressed to us. Set by pihole2_tcp_init() in the pihole flavour;
+// unused by the desktop flavour. The hook return value is ignored
+// (the segment is always considered consumed).
+typedef int (*net_tcp_hook_t)(uint32_t src_ip, const uint8_t *seg,
+                              uint32_t len);
+void net_set_tcp_hook(net_tcp_hook_t hook);
 
 #endif

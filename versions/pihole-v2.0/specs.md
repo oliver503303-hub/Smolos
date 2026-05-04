@@ -44,8 +44,9 @@ unchanged because the kernel still caps PMM at 1 GiB.
 - **DNSSEC validation** (validator stub returns INDETERMINATE).
 - **DHCP server in production** — RX hook into `net_proto.c` is the
   one-line follow-up patch documented in `BUILD.md` / `README.md`.
-- **TCP outbound segments** are dropped on the floor (web UI receives
-  but can't currently respond).  Same one-line follow-up.
+- **TCP outbound active connect** — listener-only. The web UI's
+  passive accept + reply path is fully wired; pihole can't *originate*
+  a TCP connection (so e.g. a TCP-DNS upstream is out of scope).
 - **Real-hardware IPv6**: link-local address is computed but the
   RX/TX wiring is scaffolded.
 - Static IP configuration. DHCP client only.
@@ -56,7 +57,7 @@ unchanged because the kernel still caps PMM at 1 GiB.
 
 | Scenario                                | Boot result                         | DNS service | Web UI    | Status panel       |
 | --------------------------------------- | ----------------------------------- | ----------- | --------- | ------------------ |
-| `virtio-net-pci` attached, link up      | Online                              | Working     | Listening (TCP send pending wiring) | `Status: online`   |
+| `virtio-net-pci` attached, link up      | Online                              | Working     | Reachable on http://&lt;ip&gt;/ | `Status: online`   |
 | `virtio-net-pci` attached, link down    | Online (waits for link)             | Stalled     | Stalled   | `Status: link down`|
 | No NIC at all                           | Offline (carried forward from v1.4) | None        | Listener inactive | `Status: no NIC`   |
 | Non-virtio NIC (e1000, rtl8139, ...)    | Offline (carried forward from v1.4) | None        | Listener inactive | `Status: no NIC`   |

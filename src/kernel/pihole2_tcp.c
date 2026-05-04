@@ -63,6 +63,8 @@ static listen_t g_listen[2];
 void pihole2_tcp_init(void) {
     for (int i = 0; i < MAX_CONNS; i++) g_conns[i].in_use = 0;
     for (int i = 0; i < 2; i++) g_listen[i].active = 0;
+    // Register with net_proto so IP frames with proto=6 land here.
+    net_set_tcp_hook(pihole2_tcp_rx);
 }
 
 int pihole2_tcp_listen(uint16_t port,
@@ -131,12 +133,7 @@ static uint32_t bswap32_(uint32_t v) {
            (((v >> 16) & 0xFF) << 8) | ((v >> 24) & 0xFF);
 }
 
-// Pseudo-header sum for TCP checksum. Used once tcp_send_segment is
-// wired through net.c — kept here so the eventual outbound path is a
-// simple "stop returning -1, fill in this header, send" patch.
-static uint16_t tcp_cksum(uint32_t src, uint32_t dst,
-                          const uint8_t *seg, uint32_t len)
-    __attribute__((unused));
+// Pseudo-header sum for TCP checksum.
 static uint16_t tcp_cksum(uint32_t src, uint32_t dst,
                           const uint8_t *seg, uint32_t len) {
     uint32_t s = 0;
@@ -156,40 +153,46 @@ static uint16_t tcp_cksum(uint32_t src, uint32_t dst,
     return (uint16_t)~s;
 }
 
-// Build + send a TCP segment via the existing net_proto IP path. We
-// piggy-back on net_send_udp's IP layer by constructing the TCP
-// segment as a "UDP body" — but that won't set proto=6.  Instead, we
-// reach through with raw frame send.  Since net.c only exposes
-// net_send_frame for raw bytes and expects Ethernet, we have to
-// build the full Ethernet+IP+TCP frame ourselves.  The simplest path
-// is to reuse the kernel's existing IP send by faking a UDP send and
-// relying on the receiver dropping it — no, that's wrong.
-//
-// Pragmatic punt: this function records the intent in serial and
-// returns. The web UI degrades to "not reachable" until net.c grows
-// a net_send_ip_proto(...) entry point in a future patch. The
-// connection state machine still runs so unit tests of the protocol
-// logic work without the wire.
+// Build + send one TCP segment via net_send_ip_proto. Caller chooses
+// flags (TCP_ACK / TCP_SYN / TCP_FIN / TCP_PSH). Payload may be 0.
+// snd_nxt is NOT advanced here — the caller (pihole2_tcp_send /
+// SYN-ACK / FIN-ACK paths) does that, since each path knows whether
+// SYN/FIN itself consumes a sequence number.
 static int tcp_send_segment(struct pihole2_tcp_conn *c, uint8_t flags,
                             const uint8_t *data, uint32_t dlen) {
-    (void)c; (void)flags; (void)data; (void)dlen;
-    static int g_warned;
-    if (!g_warned) {
-        g_warned = 1;
-        kprintf("[pihole2/tcp] outbound segment requested but raw IP "
-                "send is not yet wired through net.c — web UI "
-                "responses are dropped on the floor; protocol state "
-                "still tracked\n");
-    }
-    return -1;
+    if (dlen + sizeof(tcp_hdr_t) > 1400) return -1;
+    uint8_t seg[1400];
+    tcp_hdr_t *h = (tcp_hdr_t *)seg;
+    h->src_port = bswap16_(c->local_port);
+    h->dst_port = bswap16_(c->peer_port);
+    h->seq      = bswap32_(c->snd_nxt);
+    h->ack      = bswap32_(c->rcv_nxt);
+    h->off_rsv  = (uint8_t)((sizeof(tcp_hdr_t) / 4) << 4);
+    h->flags    = flags;
+    h->window   = bswap16_(8192);
+    h->check    = 0;
+    h->urg      = 0;
+    for (uint32_t i = 0; i < dlen; i++) seg[sizeof(tcp_hdr_t) + i] = data[i];
+    uint32_t total = (uint32_t)sizeof(tcp_hdr_t) + dlen;
+    uint16_t ck    = tcp_cksum(net_local_ip(), c->peer_ip, seg, total);
+    h->check = bswap16_(ck);
+    return net_send_ip_proto(c->peer_ip, 6, seg, (uint16_t)total);
 }
 
 int pihole2_tcp_send(pihole2_tcp_conn_t *c, const uint8_t *data, uint32_t len) {
     if (!c || !c->in_use) return -1;
     if (c->state != TS_ESTABLISHED) return -1;
-    int rc = tcp_send_segment(c, TCP_ACK | TCP_PSH, data, len);
-    if (rc >= 0) c->snd_nxt += len;
-    return rc;
+    // Chunk into MSS-sized segments. snd_nxt advances per-chunk so a
+    // mid-stream loss can be tolerated by the caller (we don't retx).
+    while (len > 0) {
+        uint32_t chunk = len > MAX_MSS ? MAX_MSS : len;
+        int rc = tcp_send_segment(c, TCP_ACK | TCP_PSH, data, chunk);
+        if (rc < 0) return rc;
+        c->snd_nxt += chunk;
+        data += chunk;
+        len  -= chunk;
+    }
+    return 0;
 }
 
 void pihole2_tcp_close(pihole2_tcp_conn_t *c) {
