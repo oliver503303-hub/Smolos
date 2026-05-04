@@ -4,6 +4,7 @@
 
 #include "kernel.h"
 #include "wm.h"
+#include "smolos/version.h"
 
 extern void display_launch(void);
 extern void network_launch(void);
@@ -28,12 +29,20 @@ static int about_event(window_t *w, wm_msg_t *m) {
             gfx_fill(cx + 32, cy + 26, 12, 12, COL_UBUNTU_ORANGE);
             gfx_fill(cx + 56, cy + 50, 12, 12, COL_UBUNTU_ORANGE);
             gfx_fill(cx + 32, cy + 74, 12, 12, COL_UBUNTU_ORANGE);
-            gfx_text(cx + 110, cy + 18, "SmolOS", COL_BLACK, w->bg, 2);
-            gfx_text(cx + 110, cy + 40, "v1.0 - Ubuntu Edition", COL_BLACK, w->bg, 1);
-            gfx_text(cx + 110, cy + 56, "Copyright (C) 2026 Oliver", COL_BLACK, w->bg, 1);
+            gfx_text(cx + 110, cy + 18, SMOLOS_NAME, COL_BLACK, w->bg, 2);
+            {
+                char ver_line[64];
+                ksnprintf(ver_line, sizeof(ver_line),
+                          "%s - %s (build %s)",
+                          SMOLOS_VERSION_TAG, SMOLOS_EDITION_DESKTOP,
+                          SMOLOS_BUILD_DATE);
+                gfx_text(cx + 110, cy + 40, ver_line, COL_BLACK, w->bg, 1);
+            }
+            gfx_text(cx + 110, cy + 56, "(C) 2026 Oliver", COL_BLACK, w->bg, 1);
             wm_draw_separator_h(cx + 14, cy + 110, cw - 28);
-            gfx_text(cx + 14, cy + 124, "This product is licensed under the MIT license to:", COL_BLACK, w->bg, 1);
-            gfx_text(cx + 30, cy + 144, "Anyone willing to read the source.", COL_BLACK, w->bg, 1);
+            gfx_text(cx + 14, cy + 124, "Ubuntu-inspired theme; not affiliated with Canonical.",
+                     COL_BLACK, w->bg, 1);
+            gfx_text(cx + 14, cy + 138, "MIT license. Source on GitHub.", COL_BLACK, w->bg, 1);
             wm_draw_separator_h(cx + 14, cy + 168, cw - 28);
             gfx_text(cx + 14, cy + 180, "Memory:", COL_BLACK, w->bg, 1);
             char buf[80];
@@ -95,8 +104,14 @@ static int hl_event(window_t *w, wm_msg_t *m) {
     int cx, cy, cw, ch;
     wm_get_content_rect(w, &cx, &cy, &cw, &ch);
 
-    static const char *help_lines[] = {
+    char ver_line[80];
+    ksnprintf(ver_line, sizeof(ver_line),
+              "SmolOS %s %s (build %s)",
+              SMOLOS_EDITION_DESKTOP, SMOLOS_VERSION_TAG, SMOLOS_BUILD_DATE);
+
+    const char *help_lines[] = {
         "Welcome to SmolOS Help.",
+        ver_line,
         "",
         "  - Click Start to open the menu.",
         "  - Programs lists every app on this system.",

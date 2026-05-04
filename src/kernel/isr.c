@@ -18,18 +18,8 @@
 #include "kernel.h"
 #include "io.h"
 
-// Layout of what isr_common pushed, in pop order:
-typedef struct __attribute__((packed)) {
-    uint64_t rax, rbx, rcx, rdx, rsi, rdi, rbp;
-    uint64_t r8, r9, r10, r11, r12, r13, r14, r15;
-    uint64_t vector;
-    uint64_t error;
-    uint64_t rip;
-    uint64_t cs;
-    uint64_t rflags;
-    uint64_t rsp;
-    uint64_t ss;
-} isr_frame_t;
+// isr_frame_t now lives in kernel.h so panic.c can render the saved
+// register state from a faulting frame.
 
 static const char *exc_name[] = {
     "Divide-by-zero", "Debug", "NMI", "Breakpoint",
@@ -94,7 +84,7 @@ void isr_dispatch(isr_frame_t *f) {
     //   8  #DF               - already on the IST1 stack; halt
     //   18 #MC               - hardware error
     if (f->vector == 2 || f->vector == 8 || f->vector == 18) {
-        panic(name);
+        panic_from_exception(f, __FILE__, __LINE__, name);
     }
 
     // Page-fault recovery: stack-overflow signature -> kill the task.
@@ -115,5 +105,5 @@ void isr_dispatch(isr_frame_t *f) {
         task_kill_current(name);
     }
 
-    panic(name);
+    panic_from_exception(f, __FILE__, __LINE__, name);
 }

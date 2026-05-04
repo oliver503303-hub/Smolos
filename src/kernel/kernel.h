@@ -9,14 +9,44 @@
 
 // Boot info struct populated by stage2 at physical address 0x9000.
 // Layout MUST match src/boot/stage2.asm.
+//
+// In graphics mode (the common case) fb_addr points at the VBE LFB,
+// width/height are pixels, and bpp is 24 or 32.
+//
+// In v1.3 text-only fallback (BIOS rejected every VBE mode) bpp=0 and
+// flags bit 0 is set; fb_addr=0xB8000, width=80 (columns), height=25
+// (rows), pitch=160 (bytes per row). The kernel notices the flag and
+// brings up a text shell instead of the graphical desktop.
+#define BOOT_FLAG_TEXT_ONLY 0x1
+
 typedef struct __attribute__((packed)) {
-    uint64_t fb_addr;   // linear framebuffer physical address
-    uint32_t pitch;     // bytes per scanline
-    uint32_t width;     // pixels
-    uint32_t height;    // pixels
-    uint32_t bpp;       // bits per pixel (24 or 32)
-    uint32_t reserved;
+    uint64_t fb_addr;     // linear framebuffer / 0xB8000 physical address
+    uint32_t pitch;       // bytes per scanline / per text row
+    uint32_t width;       // pixels (graphics) or columns (text)
+    uint32_t height;      // pixels (graphics) or rows    (text)
+    uint32_t bpp;         // bits per pixel (24/32) or 0 in text mode
+    uint32_t flags;       // BOOT_FLAG_*
+    uint32_t mmap_addr;   // physical addr of mmap_entry_t[] from INT 15h E820
+    uint32_t mmap_count;  // number of entries (0 = no map; PMM falls back)
 } boot_info_t;
+
+// One entry of the BIOS E820 memory map, as captured by stage2. Layout
+// matches the on-disk INT 15h record (ACPI 3.0+ — first 20 bytes are
+// the legacy struct; +20 is the extended attribute word).
+//
+// type values per ACPI:
+//   1 = usable RAM
+//   2 = reserved
+//   3 = ACPI reclaimable
+//   4 = ACPI NVS
+//   5 = bad memory
+typedef struct __attribute__((packed)) {
+    uint64_t base;
+    uint64_t length;
+    uint32_t type;
+    uint32_t attrs;
+} mmap_entry_t;
+#define MMAP_TYPE_USABLE 1
 
 // Color helpers — input is 0xRRGGBB.
 typedef uint32_t color_t;
@@ -86,12 +116,34 @@ void serial_puts(const char *s);
 void kprintf(const char *fmt, ...);
 int  ksnprintf(char *out, size_t cap, const char *fmt, ...);
 
+// ----- isr frame (shared with panic) -----
+// Layout matches what isr_common pushes (see src/kernel/isr_stubs.asm).
+typedef struct __attribute__((packed)) {
+    uint64_t rax, rbx, rcx, rdx, rsi, rdi, rbp;
+    uint64_t r8, r9, r10, r11, r12, r13, r14, r15;
+    uint64_t vector;
+    uint64_t error;
+    uint64_t rip;
+    uint64_t cs;
+    uint64_t rflags;
+    uint64_t rsp;
+    uint64_t ss;
+} isr_frame_t;
+
 // ----- panic.c -----
-void panic(const char *msg) __attribute__((noreturn));
+// `panic` is a macro that stamps __FILE__/__LINE__ into the dump.
+// panic_at captures live registers via inline asm and renders.
+// panic_from_exception is called by isr.c with the saved frame so the
+// dump shows the actual values at the fault, not panic_at's own.
+void panic_at(const char *file, int line, const char *msg) __attribute__((noreturn));
+void panic_from_exception(const isr_frame_t *f, const char *file,
+                          int line, const char *msg) __attribute__((noreturn));
+#define panic(msg) panic_at(__FILE__, __LINE__, (msg))
 
 // ----- mem.c -----
 #define PAGE_SIZE 4096
 void     pmm_init(void);
+void     pmm_consume_e820(const mmap_entry_t *entries, uint32_t n);
 void     pmm_reserve_range(uint64_t pa, uint64_t size);
 uint64_t pmm_alloc_frame(void);
 void     pmm_free_frame(uint64_t pa);
@@ -103,6 +155,16 @@ void    *kzalloc(size_t n);
 void     kfree(void *p);
 uint64_t kheap_total_bytes(void);
 uint64_t kheap_used_bytes(void);
+
+// ----- boot mode query (set by gfx_init based on boot_info flags) -----
+int      boot_text_only(void);
+
+// ----- tcon.c — VGA text-mode console (only used when text_only) -----
+void     tcon_init(boot_info_t *bi);
+void     tcon_clear(void);
+void     tcon_putc(char c);
+void     tcon_puts(const char *s);
+void     tcon_set_attr(uint8_t attr);   // colour byte (0x0F = white on black)
 
 // ----- gfx.c -----
 void     gfx_init(boot_info_t *);

@@ -9,6 +9,7 @@
 #include "kernel.h"
 #include "io.h"
 #include "net.h"
+#include "smolos/version.h"
 #ifdef PIHOLE_BUILD
 #include "pihole.h"
 #endif
@@ -40,12 +41,12 @@ static void draw_splash(void) {
     gfx_clear(COL_AUBERGINE);
 
     // Brand caption near the top.
-    const char *brand = "SmolOS Ubuntu Edition";
+    const char *brand = SMOLOS_NAME " " SMOLOS_EDITION_DESKTOP;
     int brand_w = strlen_(brand) * 8 * 2;
     gfx_text_t((W - brand_w) / 2, H / 2 - 40, brand, COL_WHITE, 2);
 
     // Version + tagline below.
-    const char *tag = "v1.0  -  starting up...";
+    const char *tag = SMOLOS_VERSION_TAG "  -  starting up...";
     int tag_w = strlen_(tag) * 8;
     gfx_text_t((W - tag_w) / 2, H / 2, tag, COL_COOL_GREY, 1);
 
@@ -68,9 +69,10 @@ static void draw_login_chrome(int W, int H, const char *user, const char *pwmask
     gfx_clear(COL_AUBERGINE);
     // Top brand strip
     gfx_fill(0, 0, W, 32, COL_AUBERGINE_DARK);
-    gfx_text(20, 12, "SmolOS Ubuntu Edition v1.0", COL_WHITE, COL_AUBERGINE_DARK, 1);
+    gfx_text(20, 12, SMOLOS_NAME " " SMOLOS_EDITION_DESKTOP " " SMOLOS_VERSION_TAG,
+             COL_WHITE, COL_AUBERGINE_DARK, 1);
     gfx_fill(W - 100, 0, 100, 32, COL_UBUNTU_ORANGE);
-    gfx_text(W - 90, 12, "v1.0", COL_WHITE, COL_UBUNTU_ORANGE, 2);
+    gfx_text(W - 90, 12, SMOLOS_VERSION_TAG, COL_WHITE, COL_UBUNTU_ORANGE, 2);
 
     // login dialog box
     int bw = 520, bh = 280;
@@ -110,8 +112,9 @@ static void draw_login_chrome(int W, int H, const char *user, const char *pwmask
     gfx_rect(ox, oy, ow, oh, COL_UBUNTU_ORANGE_LT);
     gfx_text(ox + 36, oy + 12, "Sign In", COL_WHITE, COL_UBUNTU_ORANGE, 1);
 
-    // hint
-    gfx_text(bx + 30, by + bh - 32, "Press ENTER to sign in (any password ok)",
+    // hint — make the demo nature of the build explicit so nobody
+    // mistakes this for an authentication boundary.
+    gfx_text(bx + 30, by + bh - 32, "(demo build - any password accepted)",
              COL_COOL_GREY, COL_AUBERGINE_MID, 1);
 }
 
@@ -180,8 +183,9 @@ static void draw_pihole_splash(void) {
     int W = (int)gfx_w(), H = (int)gfx_h();
     gfx_clear(COL_AUBERGINE);
     gfx_fill(0, 0, W, 32, COL_AUBERGINE_DARK);
-    gfx_text(20, 12, "SmolOS Pi-hole Edition v1.0", COL_WHITE,
-             COL_AUBERGINE_DARK, 1);
+    gfx_text(20, 12,
+             SMOLOS_NAME " " SMOLOS_EDITION_PIHOLE " " SMOLOS_VERSION_TAG,
+             COL_WHITE, COL_AUBERGINE_DARK, 1);
     gfx_fill(W - 160, 0, 160, 32, COL_UBUNTU_ORANGE);
     gfx_text(W - 150, 12, "DNS sinkhole", COL_WHITE,
              COL_UBUNTU_ORANGE, 1);
@@ -196,19 +200,35 @@ static void draw_pihole_splash(void) {
 void kmain(boot_info_t *bi) {
     serial_init();
 #ifdef PIHOLE_BUILD
-    kprintf("\n=== SmolOS Pi-hole Edition booting ===\n");
+    kprintf("\n=== %s %s %s booting (build %s) ===\n",
+            SMOLOS_NAME, SMOLOS_EDITION_PIHOLE,
+            SMOLOS_VERSION_TAG, SMOLOS_BUILD_DATE);
 #else
-    kprintf("\n=== SmolOS booting ===\n");
+    kprintf("\n=== %s %s %s booting (build %s) ===\n",
+            SMOLOS_NAME, SMOLOS_EDITION_DESKTOP,
+            SMOLOS_VERSION_TAG, SMOLOS_BUILD_DATE);
 #endif
-    kprintf("[boot] fb=%p %ux%u %ubpp\n",
-            (void *)bi->fb_addr, bi->width, bi->height, bi->bpp);
+    kprintf("[boot] fb=%p %ux%u %ubpp flags=0x%x\n",
+            (void *)bi->fb_addr, bi->width, bi->height, bi->bpp, bi->flags);
 
     gfx_init(bi);
+    if (boot_text_only()) {
+        tcon_init(bi);
+        tcon_puts(SMOLOS_NAME " " SMOLOS_VERSION_TAG
+                  " - text-only fallback (VESA unavailable)\n");
+        tcon_puts("ramfs (volatile, no GUI)\n\n");
+    }
     pmm_init();
+    // v1.3 P1: feed the BIOS E820 map. With a real map, PMM only frees
+    // bits that the BIOS marked as type=1 usable, so PCI MMIO holes
+    // and ACPI reclaim regions never get handed out.
+    pmm_consume_e820((const mmap_entry_t *)(uintptr_t)bi->mmap_addr,
+                     bi->mmap_count);
     // Fence off the linear framebuffer before anyone allocates from PMM.
     // On real hardware (and some QEMU VBE modes) the FB lands inside
     // [PMM_BASE..PMM_LIMIT) and would otherwise be handed out to apps.
-    pmm_reserve_range(gfx_fb_phys(), gfx_fb_size());
+    if (!boot_text_only())
+        pmm_reserve_range(gfx_fb_phys(), gfx_fb_size());
     kheap_init();
 
     // Bring up the interrupt machinery (still masked) and install a real
@@ -219,7 +239,7 @@ void kmain(boot_info_t *bi) {
     pic_remap();
 
 #ifdef PIHOLE_BUILD
-    draw_pihole_splash();
+    if (!boot_text_only()) draw_pihole_splash();
     // No login on the Pi-hole edition — it's headless. The username
     // string is only used to label the legacy text shell, which we
     // don't spawn either; "pihole" is purely cosmetic for kprintf.
@@ -228,10 +248,18 @@ void kmain(boot_info_t *bi) {
     for (int i = 0; i < n; i++) g_user[i] = u[i];
     g_user[n] = 0;
 #else
-    // Login is still polled — IRQs are off here.
-    draw_splash();
-    do_login(g_user, sizeof(g_user));
-    kprintf("[boot] login ok, user='%s'\n", g_user);
+    if (boot_text_only()) {
+        // No splash, no login. The text-mode build is a developer /
+        // recovery shell; auto-login as 'user' and skip straight in.
+        const char *u = "user";
+        int un = 0; while (u[un]) { g_user[un] = u[un]; un++; }
+        g_user[un] = 0;
+    } else {
+        // Login is still polled — IRQs are off here.
+        draw_splash();
+        do_login(g_user, sizeof(g_user));
+        kprintf("[boot] login ok, user='%s'\n", g_user);
+    }
 #endif
 
     // Switch to IRQ-driven keyboard now that IDT is up, plus PIT @ 100 Hz.
@@ -260,6 +288,17 @@ void kmain(boot_info_t *bi) {
     // Install the UDP/53 hook + reset stats before any tasks start so
     // that the very first inbound DNS query lands on the real handler.
     pihole_init();
+#endif
+
+#ifndef PIHOLE_BUILD
+    if (boot_text_only()) {
+        // No scheduler in text-only mode — PIT IRQ is unmasked but the
+        // tick handler is harmless without a sched_start. Run the text
+        // shell directly on the boot stack and never return.
+        extern void text_shell_run(void);
+        text_shell_run();
+        for (;;) hlt();
+    }
 #endif
 
     // Stand up the scheduler. The window manager owns the desktop and

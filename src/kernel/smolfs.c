@@ -12,11 +12,10 @@
 
 #include "kernel.h"
 
-// v1.0 bumps the on-disk geometry. The old layout (64 inodes, 4096 data
-// blocks = 2 MiB) was tiny next to the v1.0 minimum-spec 32 GiB host
-// disk. We now ship 128 inodes and 16384 data blocks (8 MiB of file
-// data) so apps actually have room to save real work. The sfs_inode_t
-// struct stays exactly one sector — its `pad[]` formula auto-adjusts.
+// On-disk geometry: 128 inodes, 16384 data blocks (8 MiB of file data).
+// One sector per inode keeps the layout trivial to walk by hand. The
+// sfs_inode_t struct stays exactly one sector — its `pad[]` formula
+// auto-adjusts.
 #define SFS_MAGIC          0x5346534F4C4F4D53ULL   // "SMOLOFSF" little-endian
 #define SFS_SUPER_LBA      2048
 #define SFS_INODE_LBA      2049

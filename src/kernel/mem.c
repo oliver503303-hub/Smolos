@@ -54,13 +54,73 @@ static void bm_set(uint64_t i)   { pmm_bitmap[i / 8] |=  (1u << (i % 8)); }
 static void bm_clear(uint64_t i) { pmm_bitmap[i / 8] &= ~(1u << (i % 8)); }
 static int  bm_test(uint64_t i)  { return (pmm_bitmap[i / 8] >> (i % 8)) & 1; }
 
+// v1.3 P1: pmm_init now starts with EVERYTHING in [PMM_BASE..PMM_LIMIT)
+// reserved. The kernel then calls pmm_consume_e820 with the BIOS map
+// to free the bits that are real usable RAM. If the BIOS didn't supply
+// an E820 map, pmm_consume_e820_fallback is used instead — that one
+// frees the whole legacy range, matching the v1.2 behaviour.
 void pmm_init(void) {
-    for (uint64_t i = 0; i < PMM_BITMAP_BYTES; i++) pmm_bitmap[i] = 0;
+    for (uint64_t i = 0; i < PMM_BITMAP_BYTES; i++) pmm_bitmap[i] = 0xFF;
     pmm_total_count = PMM_FRAMES;
-    pmm_free_count  = PMM_FRAMES;
-    kprintf("[pmm] %lu frames (%lu MiB) at 0x%lx..0x%lx\n",
+    pmm_free_count  = 0;
+    pmm_cursor      = 0;
+    kprintf("[pmm] init: %lu frames in [0x%lx..0x%lx) (all reserved until E820 walk)\n",
             (unsigned long)pmm_total_count,
-            (unsigned long)((PMM_LIMIT - PMM_BASE) >> 20),
+            (unsigned long)PMM_BASE,
+            (unsigned long)PMM_LIMIT);
+}
+
+static const char *e820_type_name(uint32_t t) {
+    switch (t) {
+        case 1: return "usable";
+        case 2: return "reserved";
+        case 3: return "ACPI reclaim";
+        case 4: return "ACPI NVS";
+        case 5: return "bad";
+        default: return "unknown";
+    }
+}
+
+void pmm_consume_e820(const mmap_entry_t *entries, uint32_t n) {
+    if (!n || !entries) {
+        // Legacy fallback: BIOS gave no map, so assume the entire
+        // [PMM_BASE..PMM_LIMIT) is usable. This is exactly v1.2 behaviour.
+        kprintf("[pmm] no E820 map; assuming flat usable region\n");
+        for (uint64_t i = 0; i < PMM_BITMAP_BYTES; i++) pmm_bitmap[i] = 0;
+        pmm_free_count = pmm_total_count;
+        return;
+    }
+    uint64_t flags = irq_save_cli();
+    uint64_t freed_total = 0;
+    for (uint32_t k = 0; k < n; k++) {
+        uint64_t base = entries[k].base;
+        uint64_t end  = base + entries[k].length;
+        kprintf("[pmm] e820[%u] %p..%p len=%lu KiB type=%u (%s)\n",
+                (unsigned)k, (void *)base, (void *)end,
+                (unsigned long)(entries[k].length >> 10),
+                entries[k].type, e820_type_name(entries[k].type));
+        if (entries[k].type != MMAP_TYPE_USABLE) continue;
+        // Clip to [PMM_BASE, PMM_LIMIT).
+        if (end <= PMM_BASE) continue;
+        if (base >= PMM_LIMIT) continue;
+        if (base < PMM_BASE) base = PMM_BASE;
+        if (end > PMM_LIMIT) end = PMM_LIMIT;
+        // Round inwards so we never claim a partial frame as usable.
+        base = (base + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
+        end  = end & ~(uint64_t)(PAGE_SIZE - 1);
+        for (uint64_t a = base; a + PAGE_SIZE <= end; a += PAGE_SIZE) {
+            uint64_t i = (a - PMM_BASE) / PAGE_SIZE;
+            if (bm_test(i)) {
+                bm_clear(i);
+                pmm_free_count++;
+                freed_total++;
+            }
+        }
+    }
+    irq_restore(flags);
+    kprintf("[pmm] e820 freed %lu frames (%lu MiB usable in [0x%lx..0x%lx))\n",
+            (unsigned long)freed_total,
+            (unsigned long)((freed_total * PAGE_SIZE) >> 20),
             (unsigned long)PMM_BASE,
             (unsigned long)PMM_LIMIT);
 }

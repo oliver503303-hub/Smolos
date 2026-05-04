@@ -35,8 +35,10 @@ SRC   := src
 
 CFLAGS  := -ffreestanding -fno-stack-protector -fno-pic -mno-red-zone \
            -mno-mmx -mno-sse -mno-sse2 -mcmodel=kernel \
+           -fno-omit-frame-pointer \
            -Wall -Wextra -Wstrict-prototypes -Wshadow \
-           -O2 -nostdlib -fno-builtin -std=gnu11
+           -O2 -nostdlib -fno-builtin -std=gnu11 \
+           -Iinclude
 LDFLAGS := -nostdlib -static -T $(SRC)/kernel/linker.ld
 
 # `make PIHOLE=1` switches the build onto the headless DNS-sinkhole
@@ -56,10 +58,19 @@ else
 FLAVOUR   := ubuntu
 endif
 
-# Output names carry the flavour so you can tell at a glance which
-# binary you're holding.
-ISO := $(BUILD)/smolos-$(FLAVOUR).iso
-IMG := $(BUILD)/smolos-$(FLAVOUR).img
+# Version comes from the single source of truth in include/smolos/version.h
+# via awk so we never duplicate it.
+SMOLOS_VERSION := $(shell awk '/SMOLOS_VERSION_STR/ { gsub("\"",""); print $$3; exit }' include/smolos/version.h)
+# We produce two pairs of names per flavour:
+#   smolos-<ver>-<flavour>.{iso,img}   versioned, archived
+#   smolos.{iso,img}                    canonical (only for desktop)
+ISO := $(BUILD)/smolos-$(SMOLOS_VERSION)-$(FLAVOUR).iso
+IMG := $(BUILD)/smolos-$(SMOLOS_VERSION)-$(FLAVOUR).img
+
+ifneq ($(PIHOLE),1)
+ISO_CANONICAL := $(BUILD)/smolos.iso
+IMG_CANONICAL := $(BUILD)/smolos.img
+endif
 
 ALL_C    := $(wildcard $(SRC)/kernel/*.c)
 ASM_SRCS := $(wildcard $(SRC)/kernel/*.asm)
@@ -74,6 +85,7 @@ DESKTOP_C := $(SRC)/kernel/wm.c \
              $(SRC)/kernel/dialog.c \
              $(SRC)/kernel/apps.c \
              $(SRC)/kernel/shell.c \
+             $(SRC)/kernel/tshell.c \
              $(wildcard $(SRC)/kernel/app_*.c)
 
 # Pi-hole-only sources — only linked into the Pi-hole flavour.
@@ -95,9 +107,9 @@ ASM_OBJS := $(patsubst $(SRC)/kernel/%.asm,$(BUILD)/%.o,$(ASM_SRCS))
 # entry.o must be FIRST so its .entry section ends up at the start of the binary.
 KERNEL_OBJS := $(BUILD)/entry.o $(filter-out $(BUILD)/entry.o,$(ASM_OBJS) $(C_OBJS))
 
-.PHONY: all run run-img run-disk clean dirs
+.PHONY: all run run-img run-disk clean dirs smolfs-format
 
-all: $(ISO) $(IMG)
+all: $(ISO) $(IMG) $(ISO_CANONICAL) $(IMG_CANONICAL)
 
 dirs:
 	@mkdir -p $(BUILD)
@@ -154,12 +166,46 @@ IMG_SECTORS := 32768
 PART1_LBA   := 2048
 PART1_LEN   := $(shell echo $$(( $(IMG_SECTORS) - $(PART1_LBA) )))
 
-$(IMG): $(BUILD)/boot.bin $(BUILD)/stage2.bin $(BUILD)/kernel.bin
+# Generate VERSION.TXT from the same single source of truth so the
+# packaged docs always match the running kernel.
+$(BUILD)/VERSION.TXT: include/smolos/version.h | dirs
+	@printf 'SmolOS v%s\nbuild date: %s\nflavour: %s\n' \
+	    "$(SMOLOS_VERSION)" "$$(date -u +%Y-%m-%d)" "$(FLAVOUR)" > $@
+
+$(IMG): $(BUILD)/boot.bin $(BUILD)/stage2.bin $(BUILD)/kernel.bin \
+        $(BUILD)/VERSION.TXT iso_root/README.TXT iso_root/BOOT.TXT \
+        iso_root/LICENSE.TXT iso_root/CHANGELOG.TXT tools/mkfs.smolfs
 	dd if=/dev/zero of=$@ bs=512 count=$(IMG_SECTORS) status=none
 	dd if=$(BUILD)/boot.bin   of=$@ bs=512 conv=notrunc status=none
 	dd if=$(BUILD)/stage2.bin of=$@ bs=512 seek=1  conv=notrunc status=none
 	dd if=$(BUILD)/kernel.bin of=$@ bs=512 seek=65 conv=notrunc status=none
 	python3 scripts/write_mbr_part.py $@ $(PART1_LBA) $(PART1_LEN)
+	# Pre-format the SmolFS region on the host and seed it with the
+	# starter file set. The first boot then mounts a populated FS
+	# instead of the kernel formatting + seeding on the fly.
+	python3 tools/mkfs.smolfs $@ \
+	    README.TXT=iso_root/README.TXT \
+	    VERSION.TXT=$(BUILD)/VERSION.TXT \
+	    BOOT.TXT=iso_root/BOOT.TXT \
+	    LICENSE.TXT=iso_root/LICENSE.TXT \
+	    CHANGELOG.TXT=iso_root/CHANGELOG.TXT \
+	    welcome.txt:"Welcome to SmolOS!\nSee README.TXT for the layout.\n" \
+	    motd:"SmolFS on IDE disk - your edits survive reboots.\n"
+
+# Convenience target: re-run mkfs.smolfs against an existing image,
+# wiping the SmolFS region only (bootloader + kernel stay put). Useful
+# if you've corrupted the filesystem and want a clean start without
+# rebuilding the kernel.
+smolfs-format: $(IMG) $(BUILD)/VERSION.TXT
+	python3 tools/mkfs.smolfs $(IMG) \
+	    README.TXT=iso_root/README.TXT \
+	    VERSION.TXT=$(BUILD)/VERSION.TXT \
+	    BOOT.TXT=iso_root/BOOT.TXT \
+	    LICENSE.TXT=iso_root/LICENSE.TXT \
+	    CHANGELOG.TXT=iso_root/CHANGELOG.TXT \
+	    welcome.txt:"Welcome to SmolOS!\nSee README.TXT for the layout.\n" \
+	    motd:"SmolFS on IDE disk - your edits survive reboots.\n"
+	python3 tools/fsck.smolfs $(IMG)
 
 # El Torito ISO with no-emulation BIOS boot of our raw image.
 # We deliberately omit -boot-info-table: that option would patch 56 bytes
@@ -170,16 +216,35 @@ $(IMG): $(BUILD)/boot.bin $(BUILD)/stage2.bin $(BUILD)/kernel.bin
 # stage1) at 0x7C00; stage2 and the kernel are then read by stage1/stage2
 # via INT 13h LBA in 512-byte units, which SeaBIOS presents correctly for
 # this drive.
-$(ISO): $(IMG)
+# El Torito ISO with no-emulation BIOS boot. The ISO root also gets the
+# v1.3 P9 doc set so a user mounting the .iso on the host can read
+# README/BOOT/etc. without booting first.
+$(ISO): $(IMG) iso_root/README.TXT iso_root/BOOT.TXT iso_root/LICENSE.TXT \
+        iso_root/CHANGELOG.TXT $(BUILD)/VERSION.TXT
+	@rm -rf $(BUILD)/iso
 	@mkdir -p $(BUILD)/iso
 	cp $(IMG) $(BUILD)/iso/smolos.img
+	cp iso_root/README.TXT      $(BUILD)/iso/
+	cp iso_root/BOOT.TXT        $(BUILD)/iso/
+	cp iso_root/LICENSE.TXT     $(BUILD)/iso/
+	cp iso_root/CHANGELOG.TXT   $(BUILD)/iso/
+	cp $(BUILD)/VERSION.TXT     $(BUILD)/iso/
 	$(XORRISO) -as mkisofs \
-	    -V "SMOLOS" \
+	    -V "SMOLOS_$(SMOLOS_VERSION)" \
 	    -b smolos.img \
 	    -no-emul-boot \
 	    -boot-load-size 4 \
 	    -o $@ \
 	    $(BUILD)/iso
+
+# Canonical-name copies for the desktop flavour. The user-facing names
+# are smolos.iso / smolos.img per the v1.3 spec; the versioned names
+# stick around so an upgrade keeps both releases on disk.
+$(BUILD)/smolos.iso: $(ISO)
+	cp $< $@
+
+$(BUILD)/smolos.img: $(IMG)
+	cp $< $@
 
 # Default network: virtio-net with QEMU's user-mode SLIRP stack.
 # DHCP server lives at 10.0.2.2, DNS at 10.0.2.3. The guest gets

@@ -2,6 +2,7 @@
 
 #include "kernel.h"
 #include "wm.h"
+#include "smolos/version.h"
 
 #define LINE_H   12
 #define MAX_COLS 96
@@ -61,11 +62,12 @@ static void t_run(term_state_t *s, char *line) {
 
     if (!strcmp(argv[0], "help")) {
         t_print(s,
-                "commands: help clear ls cat write rm touch ps uptime\n"
-                "          ver echo free date open run\n");
+                "commands: help clear ls dir cat type cp copy write rm del\n"
+                "          touch mkdir cd pwd stat hexdump ps uptime ver\n"
+                "          echo free date open run\n");
     } else if (!strcmp(argv[0], "clear")) {
         s->top = s->used = 0;
-    } else if (!strcmp(argv[0], "ls")) {
+    } else if (!strcmp(argv[0], "ls") || !strcmp(argv[0], "dir")) {
         fs_file_t *f[FS_MAX_FILES];
         int n = fs_list(f, FS_MAX_FILES);
         for (int i = 0; i < n; i++) {
@@ -73,11 +75,60 @@ static void t_run(term_state_t *s, char *line) {
             ksnprintf(b, sizeof(b), "  %5u  %s", f[i]->size, f[i]->name);
             t_push(s, b);
         }
-    } else if (!strcmp(argv[0], "cat") && argc >= 2) {
+    } else if ((!strcmp(argv[0], "cat") || !strcmp(argv[0], "type")) && argc >= 2) {
         char buf[FS_MAX_SIZE + 1];
         int n = fs_read(argv[1], buf, FS_MAX_SIZE);
         if (n < 0) { t_print(s, "no such file"); return; }
         buf[n] = 0; t_print(s, buf);
+    } else if ((!strcmp(argv[0], "cp") || !strcmp(argv[0], "copy")) && argc >= 3) {
+        fs_file_t *src = fs_find(argv[1]);
+        if (!src) { t_print(s, "cp: source not found"); return; }
+        if (fs_write(argv[2], src->data, src->size) < 0)
+            t_print(s, "cp: write failed");
+    } else if (!strcmp(argv[0], "stat") && argc >= 2) {
+        fs_file_t *f = fs_find(argv[1]);
+        if (!f) { t_print(s, "stat: not found"); return; }
+        char b[120];
+        ksnprintf(b, sizeof(b), "  name : %s",   f->name); t_push(s, b);
+        ksnprintf(b, sizeof(b), "  size : %u B", f->size); t_push(s, b);
+        ksnprintf(b, sizeof(b), "  store: %s",
+                  fs_uses_disk() ? "SmolFS on IDE disk" : "ramfs (volatile)");
+        t_push(s, b);
+    } else if (!strcmp(argv[0], "hexdump") && argc >= 2) {
+        fs_file_t *f = fs_find(argv[1]);
+        if (!f) { t_print(s, "hexdump: not found"); return; }
+        char row[80];
+        for (uint32_t off = 0; off < f->size; off += 16) {
+            int p = ksnprintf(row, sizeof(row), "%08x  ", off);
+            for (uint32_t i = 0; i < 16; i++) {
+                if (off + i < f->size)
+                    p += ksnprintf(row + p, sizeof(row) - p, "%02x ", f->data[off + i]);
+                else
+                    p += ksnprintf(row + p, sizeof(row) - p, "   ");
+                if (i == 7) p += ksnprintf(row + p, sizeof(row) - p, " ");
+            }
+            p += ksnprintf(row + p, sizeof(row) - p, " |");
+            for (uint32_t i = 0; i < 16 && off + i < f->size; i++) {
+                uint8_t c = f->data[off + i];
+                row[p++] = (c >= 0x20 && c <= 0x7E) ? (char)c : '.';
+                if ((size_t)p >= sizeof(row) - 2) break;
+            }
+            if ((size_t)p < sizeof(row) - 1) row[p++] = '|';
+            row[p] = 0;
+            t_push(s, row);
+        }
+    } else if ((!strcmp(argv[0], "rm") || !strcmp(argv[0], "del")) && argc >= 2) {
+        if (fs_unlink(argv[1]) < 0) t_print(s, "no such file");
+    } else if (!strcmp(argv[0], "mkdir") && argc >= 2) {
+        char marker[FS_MAX_NAME];
+        int n = 0;
+        while (argv[1][n] && n < FS_MAX_NAME - 2) { marker[n] = argv[1][n]; n++; }
+        if (n > 0 && marker[n - 1] != '/') marker[n++] = '/';
+        marker[n] = 0;
+        if (!fs_create(marker)) t_print(s, "mkdir failed");
+        else fs_write(marker, "", 0);
+    } else if (!strcmp(argv[0], "pwd")) {
+        t_print(s, "/");
     } else if (!strcmp(argv[0], "write") && argc >= 3) {
         char buf[FS_MAX_SIZE]; int n = 0;
         for (int i = 2; i < argc; i++) {
@@ -89,8 +140,6 @@ static void t_run(term_state_t *s, char *line) {
         char b[64];
         ksnprintf(b, sizeof(b), "wrote %d bytes to %s", n, argv[1]);
         t_print(s, b);
-    } else if (!strcmp(argv[0], "rm") && argc >= 2) {
-        if (fs_unlink(argv[1]) < 0) t_print(s, "no such file");
     } else if (!strcmp(argv[0], "touch") && argc >= 2) {
         if (!fs_create(argv[1])) t_print(s, "touch failed");
     } else if (!strcmp(argv[0], "ps")) {
@@ -107,7 +156,12 @@ static void t_run(term_state_t *s, char *line) {
         ksnprintf(b, sizeof(b), "up %lu seconds", (unsigned long)(pit_ticks() / 100));
         t_print(s, b);
     } else if (!strcmp(argv[0], "ver")) {
-        t_print(s, "SmolOS Ubuntu Edition (kernel build " __DATE__ ")");
+        char vb[96];
+        ksnprintf(vb, sizeof(vb),
+                  "%s %s %s (build %s)",
+                  SMOLOS_NAME, SMOLOS_EDITION_DESKTOP, SMOLOS_VERSION_TAG,
+                  SMOLOS_BUILD_DATE);
+        t_print(s, vb);
     } else if (!strcmp(argv[0], "echo")) {
         char buf[MAX_COLS + 1]; int n = 0;
         for (int i = 1; i < argc; i++) {

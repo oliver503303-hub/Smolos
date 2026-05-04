@@ -33,6 +33,17 @@
 %define KERNEL_SECTORS  1024       ; up to 512 KiB of kernel
 %define KERNEL_BUFFER   0x10000    ; low-memory load buffer (real-mode reachable)
 %define BOOTINFO_ADDR   0x9000     ; struct for kernel
+
+; v1.3 P1: BIOS E820 memory map. We dump the BIOS view of physical RAM
+; into a fixed buffer right after the bootinfo struct so the kernel can
+; build its PMM bitmap from real holes instead of assuming flat 1 GiB.
+;
+; Each entry is 24 bytes (ACPI 3.0+ extended size). MMAP_MAX entries fit
+; in 768 bytes — well clear of stage2 (0x8000..0x10000) and the kernel
+; load buffer at 0x10000.
+%define MMAP_ADDR       0x9100
+%define MMAP_MAX        32
+%define MMAP_ENTRY_SZ   24
 ; Page tables live below stage2 (0x8000) and below stage1's stack
 ; (0x7BF0), well clear of the kernel low buffer (0x10000) and the final
 ; kernel load address (0x100000). PMM manages physical memory from
@@ -96,6 +107,10 @@ stage2_start:
     int     0x13
     pop     dx
 
+    ; --- Walk INT 15h E820 to capture the BIOS memory map. Done before
+    ; --- VESA / long-mode setup so we never lose real-mode access.
+    call    do_e820
+
     ; --- Load kernel into low buffer ---
     mov     si, msg_kload
     call    print16
@@ -112,9 +127,12 @@ stage2_start:
 .kload_loop:
     push    cx                               ; preserve outer chunk counter
 
-    ; Per-chunk retry loop
-    mov     cx, DISK_RETRIES
+    ; Per-chunk retry loop. We track which retry we're on in
+    ; [retry_no] so the diag dump can show "retry = N/3" when the
+    ; chunk eventually gives up.
+    mov     byte [retry_no], 0
 .retry:
+    inc     byte [retry_no]
     mov     si, kernel_dap
     mov     ah, 0x42
     mov     dl, [boot_drive]
@@ -125,7 +143,8 @@ stage2_start:
     xor     ah, ah
     mov     dl, [boot_drive]
     int     0x13
-    loop    .retry
+    cmp     byte [retry_no], DISK_RETRIES
+    jb      .retry
     pop     cx                               ; restore stack before bailing
     jmp     load_err
 
@@ -154,13 +173,65 @@ stage2_start:
     call    enter_long_mode
     ; never returns
 
+; ----------------------------------------------------------------------
+;   load_err — pretty-print the disk failure context before halting.
+;
+; Format (matches the v1.3 P5 spec — one line per field so the diag is
+; legible on a 80x25 BIOS console):
+;
+;   stage2: disk read failed
+;     drive  = 0xNN
+;     lba    = NNNNNNNN
+;     count  = NN
+;     ah     = 0xNN
+;     retry  = N/3
+;
+; Without these fields all you got from a flaky boot was "AH=01" — fine
+; for a developer who knows the DAP layout cold, useless to anyone else.
+; ----------------------------------------------------------------------
 load_err:
-    mov     si, msg_err
+    mov     si, msg_diag_hdr
+    call    print16
+
+    mov     si, msg_diag_drive
+    call    print16
+    mov     al, [boot_drive]
+    call    print_hex8
+    mov     si, msg_crlf
+    call    print16
+
+    mov     si, msg_diag_lba
+    call    print16
+    mov     eax, [kernel_dap + 8]
+    call    print_dec32
+    mov     si, msg_crlf
+    call    print16
+
+    mov     si, msg_diag_count
+    call    print16
+    movzx   eax, word [kernel_dap + 2]
+    call    print_dec32
+    mov     si, msg_crlf
+    call    print16
+
+    mov     si, msg_diag_ah
     call    print16
     mov     al, [last_err]
     call    print_hex8
     mov     si, msg_crlf
     call    print16
+
+    mov     si, msg_diag_retry
+    call    print16
+    movzx   eax, byte [retry_no]
+    call    print_dec32
+    mov     al, '/'
+    call    print_char
+    movzx   eax, byte [disk_retry_max]
+    call    print_dec32
+    mov     si, msg_crlf
+    call    print16
+
 hang16:
     cli
     hlt
@@ -268,6 +339,54 @@ print_hex8:
     mov     ah, 0x0E
     mov     bx, 0x0007
     int     0x10
+    call    dbg_putc
+    ret
+
+; Print AL as a single character via BIOS teletype + debug port.
+print_char:
+    pusha
+    mov     ah, 0x0E
+    mov     bx, 0x0007
+    int     0x10
+    call    dbg_putc
+    popa
+    ret
+
+; Print EAX as an unsigned 32-bit decimal. EAX==0 prints "0"; otherwise
+; we strip leading zeros. We push each digit (low->high) onto the stack,
+; then pop them back in reverse to produce most-significant-first order.
+; NASM auto-emits the 0x66 operand-size prefix so `div ecx` works in
+; 16-bit code.
+print_dec32:
+    pushad
+    mov     ecx, 10
+    xor     edi, edi          ; edi = pushed digit count
+    test    eax, eax
+    jnz     .loop
+    push    word 0            ; EAX==0 -> single '0' digit
+    inc     edi
+    jmp     .emit_setup
+.loop:
+    test    eax, eax
+    jz      .emit_setup
+    xor     edx, edx
+    div     ecx               ; edx = eax % 10, eax = eax / 10
+    push    dx
+    inc     edi
+    jmp     .loop
+.emit_setup:
+    ; Pop and print one digit at a time. Using print_char keeps the
+    ; BIOS bx/ax dance contained.
+.emit_loop:
+    test    edi, edi
+    jz      .done
+    pop     ax
+    add     al, '0'
+    call    print_char
+    dec     edi
+    jmp     .emit_loop
+.done:
+    popad
     ret
 
 ; ----------------------------------------------------------------------
@@ -315,7 +434,69 @@ check_cpu:
     jmp     hang16
 
 ; ----------------------------------------------------------------------
+;   do_e820 — walk INT 15h E820 and store entries at MMAP_ADDR.
+;
+; Out:  [mmap_count] = number of entries written (0..MMAP_MAX).
+;
+; Each entry is 24 bytes:
+;   +0  u64 base
+;   +8  u64 length
+;   +16 u32 type   (1 = usable RAM)
+;   +20 u32 attrs  (ACPI 3.0+; we pre-zero, BIOS may overwrite)
+;
+; Some BIOSes return zero-length entries; we skip them. Some return CF=1
+; on the *first* call meaning "E820 unsupported" — we just record 0 and
+; let the kernel fall back to its legacy flat assumption.
+; ----------------------------------------------------------------------
+do_e820:
+    pusha
+    push    es
+
+    xor     ax, ax
+    mov     es, ax
+    mov     di, MMAP_ADDR
+
+    xor     ebx, ebx                      ; continuation = 0 (start)
+    xor     bp, bp                        ; bp = entry count
+.loop:
+    ; Pre-zero the ACPI 3.0+ extended attrs so a BIOS that doesn't
+    ; touch them leaves a sane "valid + non-volatile cleared" word.
+    mov     dword [es:di + 20], 1
+    mov     edx, 0x534D4150               ; 'SMAP'
+    mov     eax, 0xE820
+    mov     ecx, 24
+    int     0x15
+    jc      .done                         ; first-call CF=1 -> unsupported
+    cmp     eax, 0x534D4150
+    jne     .done
+    cmp     ecx, 20
+    jb      .skip                         ; bogus entry size
+
+    ; Skip zero-length entries (common BIOS quirk).
+    mov     eax, [es:di + 8]
+    or      eax, [es:di + 12]
+    jz      .skip
+
+    add     di, MMAP_ENTRY_SZ
+    inc     bp
+    cmp     bp, MMAP_MAX
+    jae     .done
+.skip:
+    test    ebx, ebx
+    jnz     .loop
+.done:
+    mov     [mmap_count], bp
+    pop     es
+    popa
+    ret
+
+; ----------------------------------------------------------------------
 ;   VESA setup
+;
+; Walks the candidate VBE mode list and sets the first mode that returns
+; a usable LFB at the requested bit depth. Falls back to setup_text_mode
+; (VGA text 80x25) if no LFB mode works — this is the v1.3 P6 fallback
+; that lets the kernel still come up on BIOSes that flat-out reject VBE.
 ; ----------------------------------------------------------------------
 setup_vesa:
     pusha
@@ -390,15 +571,56 @@ setup_vesa:
     movzx   eax, byte [vbe_mode_info + 25]
     mov     [di+20], eax
 
+    ; flags: bit 0 = text_only. Not text mode here, so 0.
     mov     dword [di+24], 0
+
+    ; v1.3 P1: pass the e820 map.
+    mov     dword [di+28], MMAP_ADDR
+    movzx   eax, word [mmap_count]
+    mov     [di+32], eax
 
     popa
     ret
 
 .vesa_fail:
+    ; Don't halt — fall through to VGA text 0x03. The kernel will
+    ; notice the text_only flag and skip gfx/wm.
     mov     si, msg_vesa_err
     call    print16
-    jmp     hang16
+    popa
+    jmp     setup_text_mode
+
+; ----------------------------------------------------------------------
+;   setup_text_mode — VGA text 80x25, 16 colour, framebuffer @ 0xB8000.
+;
+; Boot info layout in text mode:
+;   fb_addr = 0xB8000   (each cell = char byte + attr byte)
+;   pitch   = 160       (80 cols * 2 bytes)
+;   width   = 80        (columns, NOT pixels)
+;   height  = 25        (rows)
+;   bpp     = 0         (signal to gfx_init that this isn't a pixel FB)
+;   flags   = 1         (bit 0 = text_only)
+; ----------------------------------------------------------------------
+setup_text_mode:
+    pusha
+    ; INT 10h AH=00 AL=03: set 80x25 16-colour text mode.
+    mov     ax, 0x0003
+    int     0x10
+
+    mov     di, BOOTINFO_ADDR
+    mov     dword [di],     0xB8000
+    mov     dword [di+4],   0
+    mov     dword [di+8],   160
+    mov     dword [di+12],  80
+    mov     dword [di+16],  25
+    mov     dword [di+20],  0
+    mov     dword [di+24],  1            ; flags: text_only
+    ; v1.3 P1: pass the e820 map (same as the VESA path).
+    mov     dword [di+28],  MMAP_ADDR
+    movzx   eax, word [mmap_count]
+    mov     [di+32], eax
+    popa
+    ret
 
 ; ----------------------------------------------------------------------
 ;   Enter long mode
@@ -640,9 +862,12 @@ long_mode_entry:
 ; ----------------------------------------------------------------------
 ;   Data
 ; ----------------------------------------------------------------------
-boot_drive  db 0
-try_mode    dw 0
-last_err    db 0
+boot_drive       db 0
+try_mode         dw 0
+last_err         db 0
+retry_no         db 0
+disk_retry_max   db DISK_RETRIES
+mmap_count       dw 0
 
 msg_s2          db "stage2 entered", 13, 10, 0
 msg_kload       db "loading kernel...", 13, 10, 0
@@ -651,11 +876,19 @@ msg_hdr_ok      db "kernel header ok", 13, 10, 0
 msg_hdr_magic   db "stage2 panic: kernel header magic mismatch (not SMOLKERN)", 13, 10, 0
 msg_hdr_ver     db "stage2 panic: kernel header version unsupported", 13, 10, 0
 msg_lm          db "entering long mode", 13, 10, 0
-msg_err         db "stage2 disk err AH=", 0
 msg_vesa_err    db "VESA mode set failed!", 13, 10, 0
 msg_nocpuid     db "no CPUID!", 13, 10, 0
 msg_nolm        db "no long mode!", 13, 10, 0
 msg_crlf        db 13, 10, 0
+
+; v1.3: rich disk-failure diagnostic. One field per line so it stays
+; legible on a stock 80-column BIOS console.
+msg_diag_hdr    db "stage2: disk read failed", 13, 10, 0
+msg_diag_drive  db "  drive  = 0x", 0
+msg_diag_lba    db "  lba    = ", 0
+msg_diag_count  db "  count  = ", 0
+msg_diag_ah     db "  ah     = 0x", 0
+msg_diag_retry  db "  retry  = ", 0
 
 ; "SMOLKERN" — compared byte-by-byte against the loaded image's first 8
 ; bytes. Defined as raw bytes (not a string + null) so a future renamer

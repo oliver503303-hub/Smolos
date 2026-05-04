@@ -1,5 +1,5 @@
-// SmolOS — "Tour Ubuntu Edition" wizard. A multi-page introduction
-// window with Back/Next/Skip buttons.
+// SmolOS — "Welcome Tour" wizard. A multi-page introduction window
+// with Back/Next/Skip buttons.
 
 #include "kernel.h"
 #include "wm.h"
@@ -20,7 +20,7 @@ static const tour_page_t pages[MAX_PAGES] = {
     {"Welcome to SmolOS",
      "This is a tour of the system.\n"
      "Click Next to flip through the major features\n"
-     "of your new Ubuntu-style operating system.\n"
+     "of your new operating system.\n"
      "\n"
      "Click Skip to close the wizard at any time.",
      COL_BLUE},
@@ -38,7 +38,7 @@ static const tour_page_t pages[MAX_PAGES] = {
      COL_GREEN},
     {"Apps & Games",
      "SmolOS ships with Notepad, WordPad, Paint,\n"
-     "Calculator, Explorer, Terminal, MS-DOS Prompt,\n"
+     "Calculator, Explorer, Terminal, Command Prompt,\n"
      "Charmap, Volume Control, System Monitor,\n"
      "Minesweeper, Solitaire, Tetris, Snake, Pong,\n"
      "Reversi, Tic-Tac-Toe, Breakout, Memory Match,\n"
