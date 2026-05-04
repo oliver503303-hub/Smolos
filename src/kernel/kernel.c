@@ -322,12 +322,19 @@ void kmain(boot_info_t *bi) {
         kprintf("[boot] warning: kernel watchdog spawn failed\n");
 
 #ifdef PIHOLE_BUILD
-    // Pi-hole edition: the network is mandatory (a DNS server with no
-    // NIC has nothing to do). Refuse to boot if the NIC didn't come up.
-    if (!net_present())
-        panic("pihole: no NIC detected — install virtio-net-pci");
-    if (!task_spawn_kernel("net", net_task, 0))
-        panic("pihole: cannot spawn net task");
+    // Pi-hole edition: the network is the whole point of this edition,
+    // but as of v1.4 a missing NIC is no longer fatal. The status panel
+    // already renders "no NIC" via net_status_str(), and net_proto_tick
+    // / net_poll early-return when net_present() is false, so the main
+    // task and watchdog run cleanly in an offline degraded mode. The
+    // operator gets a loud warning on serial + screen; whoever boots
+    // pihole without virtio-net can then attach one and reboot.
+    if (!net_present()) {
+        kprintf("[boot] warning: no NIC detected — pihole running offline "
+                "(install virtio-net-pci for DNS service)\n");
+    } else if (!task_spawn_kernel("net", net_task, 0)) {
+        kprintf("[boot] warning: net task spawn failed, continuing offline\n");
+    }
     if (!task_spawn_kernel("pihole", pihole_main_task, 0))
         panic("pihole: cannot spawn main task");
     if (!task_spawn_kernel("piwd", pihole_watchdog_task, 0))

@@ -119,7 +119,8 @@ static void run_one(char *line) {
 
 void text_shell_run(void) {
     cmd_ver();
-    ts_print("Type 'help' for commands. This is the v1.3 text-mode fallback.");
+    ts_print("Type 'help' for commands. This is the "
+             SMOLOS_VERSION_TAG " text-mode fallback.");
     char line[TS_LINE_MAX];
     int  n = 0;
     ts_prompt();
