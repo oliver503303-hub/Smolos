@@ -49,19 +49,24 @@ smolos_kernel_header:
 section .entry
 _start:
     cli
-    ; Zero BSS BEFORE establishing the stack — see v1.0 commit message:
-    ; the previous code pushed RDI onto the BSS-resident stack and then
-    ; rep-stosb'd the entire BSS, silently overwriting the pushed
-    ; bootinfo pointer with 0.
-    ;
-    ; We preserve RDI in R12 (callee-saved, no memory traffic) across
-    ; the BSS clear, then restore it into RDI for the kmain ABI call.
+    ; ALIVE-MARKER A: First instruction in long mode. Paints 'A' (white
+    ; on red) at VGA text row 1, col 0 (linear 0xB80A0). If you see this
+    ; on screen, long-mode entry from stage2 succeeded.
+    mov     rax, 0xB80A0
+    mov     word [rax], 0x4F41
+
+    ; Zero BSS BEFORE establishing the stack — see v1.0 commit message.
     mov     r12, rdi
     mov     rdi, __bss_start
     mov     rcx, __bss_end
     sub     rcx, rdi
     xor     eax, eax
     rep stosb
+
+    ; ALIVE-MARKER B: BSS clear finished. 'B' at row 1, col 2.
+    mov     rax, 0xB80A4
+    mov     word [rax], 0x4F42
+
     mov     rsp, stack_top
     mov     rbp, rsp
     mov     rdi, r12                ; bootinfo pointer for kmain
