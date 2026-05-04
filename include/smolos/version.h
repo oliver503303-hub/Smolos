@@ -2,15 +2,15 @@
 //
 // Every banner, About box, Help screen, terminal `ver` command, ISO
 // filename, and packaging script reads from these macros. There must be
-// no other "1.3" / "v1.3" hardcoded anywhere in the tree — bump the
+// no other "1.4" / "v1.4" hardcoded anywhere in the tree — bump the
 // numbers here and the next build picks it up everywhere.
 
 #ifndef SMOLOS_VERSION_H
 #define SMOLOS_VERSION_H
 
 #define SMOLOS_VERSION_MAJOR 1
-#define SMOLOS_VERSION_MINOR 3
-#define SMOLOS_VERSION_STR   "1.3"
+#define SMOLOS_VERSION_MINOR 4
+#define SMOLOS_VERSION_STR   "1.4"
 #define SMOLOS_BUILD_DATE    __DATE__
 
 // Convenience strings used by various banners. Keep them centralised so
