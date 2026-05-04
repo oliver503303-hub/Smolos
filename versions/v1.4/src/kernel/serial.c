@@ -1,9 +1,19 @@
 // SmolOS — serial debug output (COM1, 38400-8N1).
+//
+// The wait-for-THRE loops in serial_putc are bounded. Some hypervisors
+// (observed on Proxmox VE 9 + QEMU when no serial backend is attached
+// to the VM) leave the COM1 line-status register reading 0x00, so the
+// THRE bit never sets and an unbounded `while (!tx_ready())` would
+// freeze the kernel before tcon_init ever clears the screen — the
+// "stuck at 'entering long mode'" symptom. We give the UART a generous
+// budget and then drop the byte if it still isn't ready; serial is a
+// best-effort debug channel, not a correctness boundary.
 
 #include "kernel.h"
 #include "io.h"
 
-#define COM1 0x3F8
+#define COM1            0x3F8
+#define TX_POLL_BUDGET  100000
 
 void serial_init(void) {
     outb(COM1 + 1, 0x00);    // disable interrupts
@@ -19,13 +29,18 @@ static int tx_ready(void) {
     return inb(COM1 + 5) & 0x20;
 }
 
+static int tx_wait(void) {
+    for (int i = 0; i < TX_POLL_BUDGET; i++) {
+        if (tx_ready()) return 1;
+    }
+    return 0;
+}
+
 void serial_putc(char c) {
     if (c == '\n') {
-        while (!tx_ready()) {}
-        outb(COM1, '\r');
+        if (tx_wait()) outb(COM1, '\r');
     }
-    while (!tx_ready()) {}
-    outb(COM1, (uint8_t)c);
+    if (tx_wait()) outb(COM1, (uint8_t)c);
 }
 
 void serial_puts(const char *s) {
