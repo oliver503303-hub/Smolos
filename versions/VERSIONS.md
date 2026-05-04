@@ -89,9 +89,11 @@ proxmox.md): :)
 - `versions/v1.0/` :)
 - `versions/v1.1/` :)
 - `versions/v1.2/` :)
+- `versions/v1.3/` :)
 - `versions/pihole-v1.0/` :)
 - `versions/pihole-v1.1/` :)
 - `versions/pihole-v1.2/` :)
+- `versions/pihole-v1.3/` :)
 
 ## Releases — Win98 line (`v0.MINOR`)
 
@@ -115,6 +117,7 @@ username `ubuntu`. No Win98 chrome, no Pi-hole code path.
 | v1.0    | 2026-05-03 | yes | yes | Major: 1 GiB PMM / 8 MiB SmolFS / 64 MiB image, Ubuntu reskin, entry.asm BSS bug + 5 more security fixes. :) |
 | v1.1    | 2026-05-03 | yes | yes | Disk-image cleanup: 64 MiB → 16 MiB, MBR partition table at sector 0, Proxmox-only positioning made explicit. :) |
 | v1.2    | 2026-05-03 | yes | yes | Kernel stability hardening: page-fault triage, stack canaries, growable kheap, kernel watchdog, WP/NXE/SMEP, ATA timeout-with-abort, DHCP renew, SmolFS dirty flag + fsck, direct-serial panic. :) |
+| v1.3    | 2026-05-04 | yes | yes | 9-priority kernel rollup: BIOS E820 honored by PMM, version single-source-of-truth, smolos.iso/.img split + host mkfs/fsck.smolfs, dir/ls/cat/cp/mkdir/cd/pwd/stat/hexdump in shell + Terminal, Explorer text/binary dispatch (HexView), structured stage2 disk diag, VESA→VGA-text fallback, panic with full register dump + Ctrl+Alt+Del, branding cleanup (no more SmolDOS / 1985 / Ubuntu Edition), README/VERSION/BOOT/LICENSE/CHANGELOG in ISO root. :) |
 
 ## Releases — Pi-hole line (`pihole-vMAJOR.MINOR`)
 
@@ -126,6 +129,7 @@ Headless DNS sinkhole only. No login, no WM, no apps. Built with
 | pihole-v1.0   | 2026-05-03 | yes | yes | First headless DNS-sinkhole release. 43-entry blocklist, suffix-match, upstream forwarder, watchdog auto-reset, passive ARP. Built off the v1.0 kernel. :) |
 | pihole-v1.1   | 2026-05-03 | yes | yes | Real Pi-hole-class blocklist (30 007 entries from StevenBlack/hosts, baked in at build time) + 64 MiB → 16 MiB image + MBR partition table. :) |
 | pihole-v1.2   | 2026-05-03 | yes | yes | Same kernel-stability rollup as Ubuntu v1.2: kernel watchdog (kwd) on top of piwd, ATA timeout-with-abort, DHCP renew, fsck-on-mount, page-fault triage, direct-serial panic. Same 30 007-entry blocklist. :) |
+| pihole-v1.3   | 2026-05-04 | yes | yes | Same v1.3 9-priority kernel rollup, PIHOLE=1 build: BIOS E820 honored, VESA→VGA-text fallback (DNS still serves without a framebuffer), panic dump with RAX..R15 + CRn + RIP+16 + RBP backtrace + working Ctrl+Alt+Del, structured stage2 disk diag, version macros instead of literals, host-pre-formatted SmolFS via mkfs.smolfs. Same 30 007-entry blocklist + responder unchanged. :) |
 
 Newer releases append rows below. **Do not rewrite the older rows** —
 treat all three tables as append-only history.
