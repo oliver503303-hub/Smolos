@@ -111,6 +111,12 @@ of these has a real bug to file.
                   `#ifdef PIHOLE_BUILD` block in
                   `src/kernel/kernel.c::kmain`.
 - `tools/`      — `mkfs.smolfs`, `fsck.smolfs`.
+- `smolos-pihole-v1.4.iso`  — BIOS-bootable El-Torito ISO.
+- `smolos-pihole-v1.4.img`  — raw bootable disk image (16 MiB,
+                              MBR-partitioned, SmolFS pre-seeded).
+
+The shipped `.iso` / `.img` were produced from this snapshot by the
+exact `make PIHOLE=1` invocation in `BUILD.md`.
 
 ## Quick start (Proxmox)
 

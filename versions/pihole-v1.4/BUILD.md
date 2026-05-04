@@ -184,7 +184,9 @@ versions/pihole-v1.4/
 
 ```bash
 make CC=gcc LD=ld OBJCOPY=objcopy NM=nm PIHOLE=1
-sha256sum build/smolos-1.4-pihole.iso
-# Compare against the shipped versions/pihole-v1.4/smolos-pihole-v1.4.iso
-# once it has been added to the snapshot.
+sha256sum build/smolos-1.4-pihole.iso versions/pihole-v1.4/smolos-pihole-v1.4.iso
+# The shipped binary in versions/pihole-v1.4/ was produced from this
+# exact snapshot. ISO timestamps in the volume descriptor and the
+# build-date stamp will differ between rebuilds; the kernel.bin
+# itself is reproducible.
 ```
