@@ -1,0 +1,213 @@
+// SmolOS - ATA PIO disk driver. 28-bit LBA reads + writes against
+// the primary IDE master (the disk QEMU exposes as -hda / -drive
+// if=ide, and what most BIOS-booted toy OSes find at boot).
+//
+// We don't bother with ATAPI here. If no disk is present or the
+// IDENTIFY command fails, ata_present() returns 0 and the rest of
+// the OS falls back to the in-memory ramfs.
+//
+// v1.2 hardening: every wait loop has a real wall-clock timeout AND
+// will issue an abort (write to the device control register) when it
+// gives up, so a failed disk doesn't leave BSY high for any
+// subsequent caller. The timeout is wired off `pit_ticks()` rather
+// than a tight spin counter, so the bound is genuine wall-clock and
+// independent of CPU speed.
+
+#include "kernel.h"
+#include "io.h"
+
+#define ATA_PRI_DATA       0x1F0
+#define ATA_PRI_ERR        0x1F1
+#define ATA_PRI_SECCOUNT   0x1F2
+#define ATA_PRI_LBA0       0x1F3
+#define ATA_PRI_LBA1       0x1F4
+#define ATA_PRI_LBA2       0x1F5
+#define ATA_PRI_DRIVE      0x1F6
+#define ATA_PRI_STATUS     0x1F7
+#define ATA_PRI_CMD        0x1F7
+#define ATA_PRI_CTL        0x3F6
+
+#define ATA_SR_BSY         0x80
+#define ATA_SR_DRDY        0x40
+#define ATA_SR_DRQ         0x08
+#define ATA_SR_ERR         0x01
+
+#define ATA_CMD_READ_PIO   0x20
+#define ATA_CMD_WRITE_PIO  0x30
+#define ATA_CMD_CACHE_FLUSH 0xE7
+#define ATA_CMD_IDENTIFY   0xEC
+
+static int g_present = 0;
+static uint32_t g_sectors = 0;
+static char g_model[41];
+
+static void ata_io_wait(void) {
+    for (int i = 0; i < 4; i++) (void)inb(ATA_PRI_CTL);
+}
+
+// Issue a software-reset abort on the controller. Used when a poll
+// times out so that a stuck BSY bit doesn't pollute the next caller's
+// state. SRST = ctrl bit 2; pulse it briefly then clear.
+static void ata_abort(void) {
+    outb(ATA_PRI_CTL, 0x06);                // nIEN=1, SRST=1
+    ata_io_wait();
+    outb(ATA_PRI_CTL, 0x02);                // nIEN=1, SRST=0
+    ata_io_wait();
+}
+
+// PIT-bounded poll. `timeout_ms` is the wall-clock limit. Yields the
+// CPU between samples once the scheduler is up so the box stays
+// responsive while the disk is slow.
+static int ata_poll_ready_t(int check_drq, uint32_t timeout_ms) {
+    ata_io_wait();
+    uint64_t deadline = pit_ticks() + ((uint64_t)timeout_ms * 100 + 999) / 1000;
+    if (timeout_ms == 0) deadline = pit_ticks() + 1;
+    int slow_path_yields = 0;
+    for (;;) {
+        uint8_t s = inb(ATA_PRI_STATUS);
+        if (s == 0xFF) return -1;           // device went away
+        if (s & ATA_SR_ERR) return -1;
+        if (!(s & ATA_SR_BSY)) {
+            if (check_drq) {
+                if (s & ATA_SR_DRQ) return 0;
+            } else {
+                if (s & ATA_SR_DRDY) return 0;
+            }
+        }
+        if (pit_ticks() >= deadline) {
+            ata_abort();
+            return -1;
+        }
+        // Yield ~every 256 polls to avoid starving other tasks while
+        // the disk works. Inside boot (pre-scheduler) this is a cheap
+        // pause loop equivalent.
+        if (++slow_path_yields >= 256) {
+            slow_path_yields = 0;
+            __asm__ __volatile__("pause");
+        }
+    }
+}
+
+static int ata_poll_ready(int check_drq) {
+    // 5 second wall-clock cap. Plenty for any real disk; bounded
+    // enough that a totally hung controller doesn't take down the FS.
+    return ata_poll_ready_t(check_drq, 5000);
+}
+
+int ata_present(void)        { return g_present; }
+uint32_t ata_total_sectors(void) { return g_sectors; }
+const char *ata_model(void)  { return g_model; }
+
+int ata_read_sectors(uint32_t lba, uint32_t count, void *buf) {
+    if (!g_present || !buf || count == 0 || count > 255) return -1;
+    // LBA28 covers 0..2^28-1. Reject anything past that — the drive
+    // would silently use only the bottom 28 bits and read the wrong
+    // sector. Real LBA48 support would require different opcodes.
+    if (lba >= (1u << 28) || (uint64_t)lba + count > (1u << 28)) return -1;
+
+    outb(ATA_PRI_DRIVE, 0xE0 | ((lba >> 24) & 0x0F));
+    ata_io_wait();
+    outb(ATA_PRI_SECCOUNT, (uint8_t)count);
+    outb(ATA_PRI_LBA0,  (uint8_t)( lba        & 0xFF));
+    outb(ATA_PRI_LBA1,  (uint8_t)((lba >> 8)  & 0xFF));
+    outb(ATA_PRI_LBA2,  (uint8_t)((lba >> 16) & 0xFF));
+    outb(ATA_PRI_CMD,   ATA_CMD_READ_PIO);
+
+    uint16_t *out = (uint16_t *)buf;
+    for (uint32_t s = 0; s < count; s++) {
+        if (ata_poll_ready(1) < 0) return -1;
+        for (int i = 0; i < 256; i++) out[s * 256 + i] = inw(ATA_PRI_DATA);
+    }
+    return (int)count;
+}
+
+int ata_write_sectors(uint32_t lba, uint32_t count, const void *buf) {
+    if (!g_present || !buf || count == 0 || count > 255) return -1;
+    if (lba >= (1u << 28) || (uint64_t)lba + count > (1u << 28)) return -1;
+
+    outb(ATA_PRI_DRIVE, 0xE0 | ((lba >> 24) & 0x0F));
+    ata_io_wait();
+    outb(ATA_PRI_SECCOUNT, (uint8_t)count);
+    outb(ATA_PRI_LBA0,  (uint8_t)( lba        & 0xFF));
+    outb(ATA_PRI_LBA1,  (uint8_t)((lba >> 8)  & 0xFF));
+    outb(ATA_PRI_LBA2,  (uint8_t)((lba >> 16) & 0xFF));
+    outb(ATA_PRI_CMD,   ATA_CMD_WRITE_PIO);
+
+    const uint16_t *in = (const uint16_t *)buf;
+    for (uint32_t s = 0; s < count; s++) {
+        if (ata_poll_ready(1) < 0) return -1;
+        for (int i = 0; i < 256; i++) {
+            outw(ATA_PRI_DATA, in[s * 256 + i]);
+            // ATA spec: short pause between writes
+            __asm__ __volatile__("nop");
+        }
+    }
+    outb(ATA_PRI_CMD, ATA_CMD_CACHE_FLUSH);
+    if (ata_poll_ready(0) < 0) return -1;
+    return (int)count;
+}
+
+void ata_init(void) {
+    g_present = 0;
+    g_sectors = 0;
+    g_model[0] = 0;
+
+    // 0xFF on all status registers means "no drive there".
+    outb(ATA_PRI_DRIVE, 0xA0);
+    ata_io_wait();
+    if (inb(ATA_PRI_STATUS) == 0xFF) {
+        kprintf("[ata] no drive on primary master\n");
+        return;
+    }
+
+    // IDENTIFY DEVICE.
+    outb(ATA_PRI_SECCOUNT, 0);
+    outb(ATA_PRI_LBA0, 0);
+    outb(ATA_PRI_LBA1, 0);
+    outb(ATA_PRI_LBA2, 0);
+    outb(ATA_PRI_CMD, ATA_CMD_IDENTIFY);
+
+    uint8_t s = inb(ATA_PRI_STATUS);
+    if (s == 0) {
+        kprintf("[ata] no drive (status=0)\n");
+        return;
+    }
+
+    // Wait for BSY to clear and DRQ to set (or ERR). Bounded by a
+    // wall-clock 2 second budget so a missing/wedged drive doesn't
+    // freeze the boot.
+    uint64_t deadline = pit_ticks() + 200;          // 2 s @ 100 Hz
+    int errored = 0;
+    for (;;) {
+        s = inb(ATA_PRI_STATUS);
+        if (s == 0xFF) { errored = 1; break; }
+        if (s & ATA_SR_ERR)  { errored = 1; break; }
+        if (!(s & ATA_SR_BSY) && (s & ATA_SR_DRQ)) break;
+        if (pit_ticks() >= deadline) { errored = 1; break; }
+        __asm__ __volatile__("pause");
+    }
+    if (errored || !(s & ATA_SR_DRQ)) {
+        kprintf("[ata] IDENTIFY %s\n", errored ? "error" : "timeout");
+        ata_abort();
+        return;
+    }
+
+    uint16_t id[256];
+    for (int i = 0; i < 256; i++) id[i] = inw(ATA_PRI_DATA);
+
+    g_sectors = ((uint32_t)id[61] << 16) | id[60];
+
+    // Model is 40 bytes at words 27..46, byte-swapped.
+    for (int i = 0; i < 20; i++) {
+        g_model[i * 2 + 0] = (char)(id[27 + i] >> 8);
+        g_model[i * 2 + 1] = (char)(id[27 + i] & 0xFF);
+    }
+    g_model[40] = 0;
+    // Trim trailing spaces.
+    int n = 40;
+    while (n > 0 && g_model[n - 1] == ' ') g_model[--n] = 0;
+
+    g_present = 1;
+    kprintf("[ata] primary master: '%s', %u sectors (%u MiB)\n",
+            g_model, g_sectors, g_sectors / 2048);
+}
