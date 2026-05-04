@@ -197,8 +197,20 @@ static void draw_pihole_splash(void) {
 }
 #endif
 
+// Diagnostic helper: paint a single white-on-red character into the VGA
+// text framebuffer at row 1, column `col`. Bypasses tcon and serial so
+// it works even before they're initialised. Used for the boot-progress
+// markers below.
+static inline void alive_mark(int col, char ch) {
+    volatile unsigned short *cell =
+        (volatile unsigned short *)(unsigned long)(0xB8000 + 160 + col * 2);
+    *cell = (unsigned short)((unsigned char)ch) | (unsigned short)0x4F00;
+}
+
 void kmain(boot_info_t *bi) {
+    alive_mark(4, 'C');         // kmain entry reached
     serial_init();
+    alive_mark(6, 'D');         // serial_init returned (would have hung pre-fix)
 #ifdef PIHOLE_BUILD
     kprintf("\n=== %s %s %s booting (build %s) ===\n",
             SMOLOS_NAME, SMOLOS_EDITION_PIHOLE,
@@ -210,8 +222,10 @@ void kmain(boot_info_t *bi) {
 #endif
     kprintf("[boot] fb=%p %ux%u %ubpp flags=0x%x\n",
             (void *)bi->fb_addr, bi->width, bi->height, bi->bpp, bi->flags);
+    alive_mark(8, 'E');         // first kprintfs survived
 
     gfx_init(bi);
+    alive_mark(10, 'F');        // gfx_init returned
     if (boot_text_only()) {
         tcon_init(bi);
         tcon_puts(SMOLOS_NAME " " SMOLOS_VERSION_TAG
