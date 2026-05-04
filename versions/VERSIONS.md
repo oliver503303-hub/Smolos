@@ -90,10 +90,12 @@ proxmox.md): :)
 - `versions/v1.1/` :)
 - `versions/v1.2/` :)
 - `versions/v1.3/` :)
+- `versions/v1.4/` :)
 - `versions/pihole-v1.0/` :)
 - `versions/pihole-v1.1/` :)
 - `versions/pihole-v1.2/` :)
 - `versions/pihole-v1.3/` :)
+- `versions/pihole-v1.4/` :)
 
 ## Releases — Win98 line (`v0.MINOR`)
 
@@ -118,6 +120,7 @@ username `ubuntu`. No Win98 chrome, no Pi-hole code path.
 | v1.1    | 2026-05-03 | yes | yes | Disk-image cleanup: 64 MiB → 16 MiB, MBR partition table at sector 0, Proxmox-only positioning made explicit. :) |
 | v1.2    | 2026-05-03 | yes | yes | Kernel stability hardening: page-fault triage, stack canaries, growable kheap, kernel watchdog, WP/NXE/SMEP, ATA timeout-with-abort, DHCP renew, SmolFS dirty flag + fsck, direct-serial panic. :) |
 | v1.3    | 2026-05-04 | yes | yes | 9-priority kernel rollup: BIOS E820 honored by PMM, version single-source-of-truth, smolos.iso/.img split + host mkfs/fsck.smolfs, dir/ls/cat/cp/mkdir/cd/pwd/stat/hexdump in shell + Terminal, Explorer text/binary dispatch (HexView), structured stage2 disk diag, VESA→VGA-text fallback, panic with full register dump + Ctrl+Alt+Del, branding cleanup (no more SmolDOS / 1985 / Ubuntu Edition), README/VERSION/BOOT/LICENSE/CHANGELOG in ISO root. :) |
+| v1.4    | 2026-05-04 | yes | yes | Boot-robustness rollup: pihole edition no longer panics on missing virtio-net (boots into degraded offline mode with `Status: no NIC`); last hardcoded `v1.3` literals (tshell banner, BOOT.TXT) migrated to `SMOLOS_VERSION_TAG`. Desktop edition runtime behaviour unchanged. SmolFS layout / disk image / blocklist / build toolchain all bit-compatible with v1.3. :) |
 
 ## Releases — Pi-hole line (`pihole-vMAJOR.MINOR`)
 
@@ -130,6 +133,7 @@ Headless DNS sinkhole only. No login, no WM, no apps. Built with
 | pihole-v1.1   | 2026-05-03 | yes | yes | Real Pi-hole-class blocklist (30 007 entries from StevenBlack/hosts, baked in at build time) + 64 MiB → 16 MiB image + MBR partition table. :) |
 | pihole-v1.2   | 2026-05-03 | yes | yes | Same kernel-stability rollup as Ubuntu v1.2: kernel watchdog (kwd) on top of piwd, ATA timeout-with-abort, DHCP renew, fsck-on-mount, page-fault triage, direct-serial panic. Same 30 007-entry blocklist. :) |
 | pihole-v1.3   | 2026-05-04 | yes | yes | Same v1.3 9-priority kernel rollup, PIHOLE=1 build: BIOS E820 honored, VESA→VGA-text fallback (DNS still serves without a framebuffer), panic dump with RAX..R15 + CRn + RIP+16 + RBP backtrace + working Ctrl+Alt+Del, structured stage2 disk diag, version macros instead of literals, host-pre-formatted SmolFS via mkfs.smolfs. Same 30 007-entry blocklist + responder unchanged. :) |
+| pihole-v1.4   | 2026-05-04 | yes | yes | No-NIC boot is no longer fatal: pihole-v1.3 panicked at `pihole: no NIC detected` if `net_present()` was false; pihole-v1.4 logs a warning and boots into a degraded offline mode (status panel shows `Status: no NIC`, watchdogs run normally). Last hardcoded `v1.3` literals (tshell banner, BOOT.TXT) migrated to `SMOLOS_VERSION_TAG`. DNS responder, blocklist, watchdogs, partitioning, on-disk format all unchanged. :) |
 
 Newer releases append rows below. **Do not rewrite the older rows** —
 treat all three tables as append-only history.
