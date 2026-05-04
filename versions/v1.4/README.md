@@ -87,8 +87,13 @@ LBA 2048). A v1.4 image mounts under v1.3 the same way.
                   offline-mode path and `tshell.c` for the macro
                   banner).
 - `tools/`      — `mkfs.smolfs`, `fsck.smolfs`.
+- `smolos-ubuntu-v1.4.iso`  — BIOS-bootable El-Torito ISO (demo CD,
+                              ramfs at runtime).
+- `smolos-ubuntu-v1.4.img`  — raw bootable disk image (16 MiB,
+                              MBR-partitioned, SmolFS pre-seeded with
+                              the v1.4 doc set).
 
-The shipped `.iso` / `.img` are produced by following `BUILD.md` from
-this snapshot. Because v1.4 is a one-line release on the Desktop side,
-the produced binary is identical to v1.3's modulo the version-string
-constants and the `tshell.c` banner text.
+The shipped `.iso` / `.img` were produced from this snapshot by the
+exact `make` invocation in `BUILD.md`. The Desktop binary is identical
+to v1.3's modulo the version-string constants and the `tshell.c`
+banner text.

@@ -143,9 +143,9 @@ versions/v1.4/
 
 ```bash
 make CC=gcc LD=ld OBJCOPY=objcopy NM=nm
-sha256sum build/smolos-1.4-ubuntu.iso
-# Compare against the shipped versions/v1.4/smolos-ubuntu-v1.4.iso
-# once it has been added to the snapshot. The build-date stamp inside
-# VERSION.TXT will differ if you rebuild on a different day; the
-# kernel.bin itself is reproducible.
+sha256sum build/smolos-1.4-ubuntu.iso versions/v1.4/smolos-ubuntu-v1.4.iso
+# The shipped binary in versions/v1.4/ was produced from this exact
+# snapshot. The build-date stamp inside VERSION.TXT will differ if
+# you rebuild on a different day; the kernel.bin itself is
+# reproducible.
 ```
