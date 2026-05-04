@@ -3,6 +3,7 @@
 
 #include "kernel.h"
 #include "wm.h"
+#include "smolos/version.h"
 
 typedef struct { int tab; } si_state_t;
 
@@ -35,8 +36,14 @@ static int si_event(window_t *w, wm_msg_t *m) {
             switch (s->tab) {
                 case 0: {
                     rtc_time_t t; rtc_read(&t);
-                    gfx_text(cx + 24, yy, "Operating System: SmolOS - Persistent Edition", COL_BLACK, COL_LIGHT_GRAY, 1); yy += 14;
-                    gfx_text(cx + 24, yy, "Build:            64-bit preemptive kernel", COL_BLACK, COL_LIGHT_GRAY, 1); yy += 14;
+                    ksnprintf(buf, sizeof(buf),
+                              "Operating System: SmolOS %s %s",
+                              SMOLOS_EDITION_DESKTOP, SMOLOS_VERSION_TAG);
+                    gfx_text(cx + 24, yy, buf, COL_BLACK, COL_LIGHT_GRAY, 1); yy += 14;
+                    ksnprintf(buf, sizeof(buf),
+                              "Build:            64-bit preemptive kernel (%s)",
+                              SMOLOS_BUILD_DATE);
+                    gfx_text(cx + 24, yy, buf, COL_BLACK, COL_LIGHT_GRAY, 1); yy += 14;
                     gfx_text(cx + 24, yy, "Boot path:        BIOS -> stage1 -> stage2 -> long mode", COL_BLACK, COL_LIGHT_GRAY, 1); yy += 14;
                     ksnprintf(buf, sizeof(buf),
                               "Wall time:        %04d-%02d-%02d  %02d:%02d:%02d",
