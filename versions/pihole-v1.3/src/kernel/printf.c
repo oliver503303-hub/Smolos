@@ -1,0 +1,169 @@
+// SmolOS — minimal kprintf to serial. Supports %s %c %d %u %x %p %lx %ld %lu %%.
+
+#include "kernel.h"
+
+extern void serial_putc(char c);
+extern void serial_puts(const char *s);
+
+static void put_uint(uint64_t v, int base, int upper, int width, char pad) {
+    char buf[32];
+    int i = 0;
+    const char *digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+    // Cap width so a hostile or buggy format like "%999d" can't walk past
+    // the end of `buf`. 31 leaves room for the largest 64-bit decimal
+    // (20 digits) plus padding without ever overflowing the stack buffer.
+    if (width > (int)sizeof(buf) - 1) width = (int)sizeof(buf) - 1;
+    if (v == 0) buf[i++] = '0';
+    while (v && i < (int)sizeof(buf)) { buf[i++] = digits[v % base]; v /= base; }
+    while (i < width) buf[i++] = pad;
+    while (i--) serial_putc(buf[i]);
+}
+
+static void put_int(int64_t v, int width, char pad) {
+    // Negate via uint64_t so INT64_MIN doesn't trip signed overflow UB.
+    uint64_t mag;
+    if (v < 0) {
+        serial_putc('-');
+        if (width) width--;
+        mag = -(uint64_t)v;
+    } else {
+        mag = (uint64_t)v;
+    }
+    put_uint(mag, 10, 0, width, pad);
+}
+
+void kvprintf(const char *fmt, __builtin_va_list ap) {
+    while (*fmt) {
+        if (*fmt != '%') { serial_putc(*fmt++); continue; }
+        fmt++;
+        char pad = ' ';
+        int width = 0;
+        if (*fmt == '0') { pad = '0'; fmt++; }
+        while (*fmt >= '0' && *fmt <= '9') { width = width * 10 + (*fmt - '0'); fmt++; }
+        int longflag = 0;
+        if (*fmt == 'l') { longflag = 1; fmt++; if (*fmt == 'l') fmt++; }
+
+        switch (*fmt) {
+            case 'c': serial_putc((char)__builtin_va_arg(ap, int)); break;
+            case 's': {
+                const char *s = __builtin_va_arg(ap, const char *);
+                if (!s) s = "(null)";
+                serial_puts(s);
+                break;
+            }
+            case 'd':
+            case 'i':
+                if (longflag) put_int(__builtin_va_arg(ap, int64_t), width, pad);
+                else          put_int(__builtin_va_arg(ap, int32_t), width, pad);
+                break;
+            case 'u':
+                if (longflag) put_uint(__builtin_va_arg(ap, uint64_t), 10, 0, width, pad);
+                else          put_uint(__builtin_va_arg(ap, uint32_t), 10, 0, width, pad);
+                break;
+            case 'x':
+                if (longflag) put_uint(__builtin_va_arg(ap, uint64_t), 16, 0, width, pad);
+                else          put_uint(__builtin_va_arg(ap, uint32_t), 16, 0, width, pad);
+                break;
+            case 'X':
+                if (longflag) put_uint(__builtin_va_arg(ap, uint64_t), 16, 1, width, pad);
+                else          put_uint(__builtin_va_arg(ap, uint32_t), 16, 1, width, pad);
+                break;
+            case 'p':
+                serial_puts("0x");
+                put_uint((uint64_t)(uintptr_t)__builtin_va_arg(ap, void *), 16, 0, 16, '0');
+                break;
+            case '%': serial_putc('%'); break;
+            default:  serial_putc('%'); serial_putc(*fmt); break;
+        }
+        if (*fmt) fmt++;
+    }
+}
+
+void kprintf(const char *fmt, ...) {
+    __builtin_va_list ap;
+    __builtin_va_start(ap, fmt);
+    kvprintf(fmt, ap);
+    __builtin_va_end(ap);
+}
+
+// Minimal sprintf for shell use. Returns length.
+int ksnprintf(char *out, size_t cap, const char *fmt, ...) {
+    if (cap == 0) return 0;
+    char tmp[256];
+    int n = 0;
+
+    __builtin_va_list ap;
+    __builtin_va_start(ap, fmt);
+
+    #define EMIT(c) do { if ((size_t)n < sizeof(tmp) - 1) tmp[n] = (c); n++; } while (0)
+
+    while (*fmt) {
+        if (*fmt != '%') { EMIT(*fmt++); continue; }
+        fmt++;
+        char pad = ' ';
+        int width = 0;
+        if (*fmt == '0') { pad = '0'; fmt++; }
+        while (*fmt >= '0' && *fmt <= '9') { width = width * 10 + (*fmt - '0'); fmt++; }
+        int longflag = 0;
+        if (*fmt == 'l') { longflag = 1; fmt++; if (*fmt == 'l') fmt++; }
+
+        char numbuf[32];
+        int  ni = 0;
+        // Same cap as put_uint: refuse pathological widths that would
+        // walk past numbuf and corrupt the stack.
+        if (width > (int)sizeof(numbuf) - 1) width = (int)sizeof(numbuf) - 1;
+
+        switch (*fmt) {
+            case 'c': EMIT((char)__builtin_va_arg(ap, int)); break;
+            case 's': {
+                const char *s = __builtin_va_arg(ap, const char *);
+                if (!s) s = "(null)";
+                while (*s) EMIT(*s++);
+                break;
+            }
+            case 'd': case 'i': {
+                int64_t v = longflag ? __builtin_va_arg(ap, int64_t) : __builtin_va_arg(ap, int32_t);
+                int neg = v < 0;
+                // Negate via uint64_t so INT64_MIN doesn't trip signed
+                // overflow UB (-INT64_MIN as int64_t is undefined).
+                uint64_t uv = neg ? -(uint64_t)v : (uint64_t)v;
+                if (uv == 0) numbuf[ni++] = '0';
+                while (uv && ni < (int)sizeof(numbuf)) { numbuf[ni++] = '0' + (uv % 10); uv /= 10; }
+                if (neg) { EMIT('-'); if (width) width--; }
+                while (ni < width) numbuf[ni++] = pad;
+                while (ni--) EMIT(numbuf[ni]);
+                break;
+            }
+            case 'u': {
+                uint64_t v = longflag ? __builtin_va_arg(ap, uint64_t) : __builtin_va_arg(ap, uint32_t);
+                if (v == 0) numbuf[ni++] = '0';
+                while (v && ni < (int)sizeof(numbuf)) { numbuf[ni++] = '0' + (v % 10); v /= 10; }
+                while (ni < width) numbuf[ni++] = pad;
+                while (ni--) EMIT(numbuf[ni]);
+                break;
+            }
+            case 'x': case 'X': {
+                const char *digits = (*fmt == 'X') ? "0123456789ABCDEF" : "0123456789abcdef";
+                uint64_t v = longflag ? __builtin_va_arg(ap, uint64_t) : __builtin_va_arg(ap, uint32_t);
+                if (v == 0) numbuf[ni++] = '0';
+                while (v && ni < (int)sizeof(numbuf)) { numbuf[ni++] = digits[v & 0xF]; v >>= 4; }
+                while (ni < width) numbuf[ni++] = pad;
+                while (ni--) EMIT(numbuf[ni]);
+                break;
+            }
+            case '%': EMIT('%'); break;
+            default:  EMIT('%'); EMIT(*fmt); break;
+        }
+        if (*fmt) fmt++;
+    }
+    if ((size_t)n >= sizeof(tmp)) n = sizeof(tmp) - 1;
+    tmp[n] = 0;
+    __builtin_va_end(ap);
+
+    size_t copy = (size_t)n < cap - 1 ? (size_t)n : cap - 1;
+    for (size_t i = 0; i < copy; i++) out[i] = tmp[i];
+    out[copy] = 0;
+    return (int)copy;
+
+    #undef EMIT
+}
