@@ -90,8 +90,10 @@ DESKTOP_C := $(SRC)/kernel/wm.c \
 
 # Pi-hole-only sources — only linked into the Pi-hole flavour.
 # Excluded from the desktop binary so it can't accidentally answer
-# DNS or expose blocklist strings.
-PIHOLE_C := $(SRC)/kernel/pihole.c
+# DNS or expose blocklist strings. v2.0 adds the pihole2_*.c family
+# (cache, resolver shim, DHCP server, web UI, audit, policy, …).
+PIHOLE_C := $(SRC)/kernel/pihole.c \
+            $(wildcard $(SRC)/kernel/pihole2_*.c)
 
 ifeq ($(PIHOLE),1)
 EXCLUDE_C := $(DESKTOP_C)

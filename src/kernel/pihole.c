@@ -27,6 +27,7 @@
 #include "kernel.h"
 #include "net.h"
 #include "pihole.h"
+#include "pihole2.h"
 #include "io.h"
 #include "pihole_blocklist.h"
 #include "smolos/version.h"
@@ -402,6 +403,11 @@ static int pihole_udp_hook(uint32_t src_ip, uint16_t src_port,
     if (dst_port != 53) return 0;
     if (len < DNS_HDR_LEN) { g_q_failed++; return 1; }
 
+    // v2.0: let the resolver shim see the query first. If it answers
+    // from cache or applies a policy bypass, it returns 1 and we skip
+    // the v1 forwarder. Otherwise fall through unchanged.
+    if (pihole2_resolver_query(src_ip, src_port, body, len)) return 1;
+
     g_q_total++;
     uint16_t flags  = ((uint16_t)body[2] << 8) | body[3];
     uint16_t qdcount = ((uint16_t)body[4] << 8) | body[5];
@@ -545,8 +551,14 @@ static void draw_panel(void) {
     ksnprintf(line, sizeof(line), "Failed:     %lu",
               (unsigned long)g_q_failed);
     gfx_text(24, y, line, COL_COOL_GREY, COL_AUBERGINE, 2); y += 24;
-    ksnprintf(line, sizeof(line), "Blocklist:  %u entries",
-              (unsigned)BLOCKLIST_N);
+    ksnprintf(line, sizeof(line), "Blocklist:  %u entries (+%u runtime)",
+              (unsigned)BLOCKLIST_N,
+              (unsigned)pihole2_blocklist_runtime_size());
+    gfx_text(24, y, line, COL_WHITE, COL_AUBERGINE, 1); y += 18;
+    ksnprintf(line, sizeof(line), "Cache:      %u/%u  hits=%lu",
+              (unsigned)pihole2_cache_size(),
+              (unsigned)pihole2_cache_capacity(),
+              (unsigned long)pihole2_cache_hits());
     gfx_text(24, y, line, COL_WHITE, COL_AUBERGINE, 1); y += 24;
 
     // Recent queries.

@@ -12,6 +12,7 @@
 #include "smolos/version.h"
 #ifdef PIHOLE_BUILD
 #include "pihole.h"
+#include "pihole2.h"
 #endif
 
 #ifndef PIHOLE_BUILD
@@ -288,6 +289,10 @@ void kmain(boot_info_t *bi) {
     // Install the UDP/53 hook + reset stats before any tasks start so
     // that the very first inbound DNS query lands on the real handler.
     pihole_init();
+    // v2.0: cache, resolver shim, web UI, DHCP server, audit log,
+    // policy. Each subsystem degrades cleanly if its dependencies
+    // aren't ready (e.g. SmolFS not mounted -> qdb is RAM-only).
+    pihole_v2_init();
 #endif
 
 #ifndef PIHOLE_BUILD
@@ -339,6 +344,16 @@ void kmain(boot_info_t *bi) {
         panic("pihole: cannot spawn main task");
     if (!task_spawn_kernel("piwd", pihole_watchdog_task, 0))
         kprintf("[boot] warning: pihole watchdog spawn failed\n");
+    // v2.0 background tasks. None are fatal — pihole continues to
+    // forward queries even if a v2 task fails to spawn.
+    if (!task_spawn_kernel("p2res", pihole2_resolver_task, 0))
+        kprintf("[boot] warning: pihole2 resolver task spawn failed\n");
+    if (!task_spawn_kernel("p2dhcp", pihole2_dhcpd_task, 0))
+        kprintf("[boot] warning: pihole2 dhcpd task spawn failed\n");
+    if (!task_spawn_kernel("p2audit", pihole2_audit_task, 0))
+        kprintf("[boot] warning: pihole2 audit task spawn failed\n");
+    if (!task_spawn_kernel("p2web", pihole2_webui_task, 0))
+        kprintf("[boot] warning: pihole2 webui task spawn failed\n");
 #else
     if (!task_spawn_kernel("wm", wm_main_task, (void *)g_user))
         panic("boot: cannot spawn wm task");
