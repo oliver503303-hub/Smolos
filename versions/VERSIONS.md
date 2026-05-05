@@ -91,6 +91,7 @@ proxmox.md): :)
 - `versions/v1.2/` :)
 - `versions/v1.3/` :)
 - `versions/v1.4/` :)
+- `versions/v2.1/` :)
 - `versions/pihole-v1.0/` :)
 - `versions/pihole-v1.1/` :)
 - `versions/pihole-v1.2/` :)
@@ -122,6 +123,7 @@ username `ubuntu`. No Win98 chrome, no Pi-hole code path.
 | v1.2    | 2026-05-03 | yes | yes | Kernel stability hardening: page-fault triage, stack canaries, growable kheap, kernel watchdog, WP/NXE/SMEP, ATA timeout-with-abort, DHCP renew, SmolFS dirty flag + fsck, direct-serial panic. :) |
 | v1.3    | 2026-05-04 | yes | yes | 9-priority kernel rollup: BIOS E820 honored by PMM, version single-source-of-truth, smolos.iso/.img split + host mkfs/fsck.smolfs, dir/ls/cat/cp/mkdir/cd/pwd/stat/hexdump in shell + Terminal, Explorer text/binary dispatch (HexView), structured stage2 disk diag, VESA→VGA-text fallback, panic with full register dump + Ctrl+Alt+Del, branding cleanup (no more SmolDOS / 1985 / Ubuntu Edition), README/VERSION/BOOT/LICENSE/CHANGELOG in ISO root. :) |
 | v1.4    | 2026-05-04 | yes | yes | (`1.4v`) Maintenance bump piggybacking on the pihole-v1.4 release: SMOLOS_VERSION_STR 1.3→1.4, tshell.c text-mode banner now reads from SMOLOS_VERSION_TAG instead of a hardcoded "v1.3" literal, iso_root/BOOT.TXT recovery section bumped. Desktop binary is otherwise identical to v1.3. :) |
+| v2.1    | 2026-05-05 | yes | yes | (`2.1v`) First Ubuntu desktop release on the v2.x kernel (the Ubuntu line skipped v2.0 — only `pihole-v2.0` shipped at that kernel version, source-only). Two-priority release: P1 fixes a `ksnprintf` bug where the panic-screen register dump rendered literal `%p` placeholders instead of pointer values (one new `case 'p':` in `printf.c::ksnprintf`); P2 adds `mv` / `move` to the windowed shell built-ins (copy-then-unlink, with a same-name no-op guard). On-disk SmolFS layout, MBR partition entry, and bootloaders are byte-for-byte identical to v1.4. :) |
 
 ## Releases — Pi-hole line (`pihole-vMAJOR.MINOR`)
 

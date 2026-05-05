@@ -109,6 +109,7 @@ static void cmd_help(void) {
     shell_print("  ls / dir       list files");
     shell_print("  cat / type <f> print file contents");
     shell_print("  cp / copy <src> <dst>  duplicate a file");
+    shell_print("  mv / move <src> <dst>  rename a file");
     shell_print("  write <n> <s>  write string to file");
     shell_print("  rm / del <f>   delete file");
     shell_print("  touch <name>   create empty file");
@@ -245,6 +246,28 @@ static void cmd_cp(int argc, char *argv[]) {
     if (!src) { shell_print("cp: source not found"); return; }
     if (fs_write(argv[2], src->data, src->size) < 0)
         shell_print("cp: write failed");
+}
+
+// mv = rename. SmolFS has no in-place rename op so we do the obvious
+// copy-then-unlink. If <src> and <dst> are the same name we treat that
+// as a no-op rather than copying onto and then deleting ourselves. The
+// new file inherits the source's bytes verbatim; mtime is bumped by
+// fs_write (via sfs_write) to "now" — that matches how `mv` behaves on
+// an inter-volume move on Unix.
+static void cmd_mv(int argc, char *argv[]) {
+    if (argc < 3) { shell_print("usage: mv <src> <dst>"); return; }
+    if (!strcmp(argv[1], argv[2])) return;     // rename to self -> no-op
+    fs_file_t *src = fs_find(argv[1]);
+    if (!src) { shell_print("mv: source not found"); return; }
+    if (fs_write(argv[2], src->data, src->size) < 0) {
+        shell_print("mv: write failed");
+        return;
+    }
+    if (fs_unlink(argv[1]) < 0) {
+        // The dst is now created and the src is still around. That's a
+        // worse state than not starting, but at least no data is lost.
+        shell_print("mv: warning: dst written but src unlink failed");
+    }
 }
 
 static void cmd_stat(const char *name) {
@@ -445,6 +468,8 @@ static void run_command(char *line) {
                                           cmd_cat(argc > 1 ? argv[1] : 0);
     else if (!strcmp(argv[0], "cp") || !strcmp(argv[0], "copy"))
                                           cmd_cp(argc, argv);
+    else if (!strcmp(argv[0], "mv") || !strcmp(argv[0], "move"))
+                                          cmd_mv(argc, argv);
     else if (!strcmp(argv[0], "write"))   cmd_write(argc, argv);
     else if (!strcmp(argv[0], "rm") || !strcmp(argv[0], "del"))
                                           cmd_rm(argc > 1 ? argv[1] : 0);
