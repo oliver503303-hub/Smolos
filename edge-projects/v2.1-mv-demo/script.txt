@@ -1,0 +1,15 @@
+write demo-orig.txt hello from v2.1-mv-demo
+ls
+mv demo-orig.txt demo-renamed.txt
+ls
+cat demo-renamed.txt
+stat demo-renamed.txt
+mv demo-renamed.txt demo-renamed.txt
+ls
+mv demo-missing.txt does-not-exist.txt
+write demo-target.txt this will be overwritten
+mv demo-renamed.txt demo-target.txt
+cat demo-target.txt
+ls
+rm demo-target.txt
+ls

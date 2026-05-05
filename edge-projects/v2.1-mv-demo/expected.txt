@@ -1,0 +1,60 @@
+# SmolOS v2.1 — `mv` demo expected transcript.
+# Each block below corresponds one-to-one with a line in script.txt.
+# Lines starting with `#` are commentary; the rest is the literal
+# expected shell output (modulo the "total N" count which depends
+# on however many seed files were already in SmolFS at boot).
+
+# 1) write demo-orig.txt hello from v2.1-mv-demo
+wrote 33 bytes to demo-orig.txt
+
+# 2) ls
+total <N+1>
+   <existing files...>
+     33  demo-orig.txt
+
+# 3) mv demo-orig.txt demo-renamed.txt
+# (no output on the happy path — silent success, just like Unix `mv`)
+
+# 4) ls
+total <N+1>
+   <existing files...>
+     33  demo-renamed.txt
+# Note: demo-orig.txt is gone.
+
+# 5) cat demo-renamed.txt
+hello from v2.1-mv-demo
+
+# 6) stat demo-renamed.txt
+  name : demo-renamed.txt
+  size : 33 bytes
+  store: SmolFS on IDE disk
+# (or "ramfs (volatile)" if you booted from CD without the .img)
+
+# 7) mv demo-renamed.txt demo-renamed.txt
+# (no output — same-name no-op guard kicks in; the file is unchanged)
+
+# 8) ls
+# Same listing as step 4 — `mv x x` did not delete the file.
+
+# 9) mv demo-missing.txt does-not-exist.txt
+mv: source not found
+
+# 10) write demo-target.txt this will be overwritten
+wrote 24 bytes to demo-target.txt
+
+# 11) mv demo-renamed.txt demo-target.txt
+# (no output — overwrite-existing-destination is allowed and silent)
+
+# 12) cat demo-target.txt
+hello from v2.1-mv-demo
+# Confirms the bytes from demo-renamed.txt are now in demo-target.txt.
+
+# 13) ls
+# demo-renamed.txt is gone, demo-target.txt remains with the
+# 33 bytes of "hello from v2.1-mv-demo" content.
+
+# 14) rm demo-target.txt
+# (no output)
+
+# 15) ls
+# Back to whatever was on the FS before this demo started.

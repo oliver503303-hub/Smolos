@@ -151,6 +151,25 @@ int ksnprintf(char *out, size_t cap, const char *fmt, ...) {
                 while (ni--) EMIT(numbuf[ni]);
                 break;
             }
+            // %p: print a pointer as 0x followed by 16 zero-padded lowercase
+            // hex digits, matching the kvprintf path used by kprintf. Without
+            // this case ksnprintf used to fall through to the default branch
+            // and emit a literal "%p" while *not* consuming the va_arg, which
+            // made the panic dump in panic.c::render_dump render every
+            // RAX..R15 / RIP / CR* line with "%p" placeholders instead of
+            // the actual register value — exactly when the operator most
+            // needs to read it. The fix is one new case here; panic.c is
+            // unchanged.
+            case 'p': {
+                uint64_t v = (uint64_t)(uintptr_t)__builtin_va_arg(ap, void *);
+                EMIT('0'); EMIT('x');
+                for (int i = 0; i < 16 && ni < (int)sizeof(numbuf); i++) {
+                    numbuf[ni++] = "0123456789abcdef"[v & 0xF];
+                    v >>= 4;
+                }
+                while (ni--) EMIT(numbuf[ni]);
+                break;
+            }
             case '%': EMIT('%'); break;
             default:  EMIT('%'); EMIT(*fmt); break;
         }
