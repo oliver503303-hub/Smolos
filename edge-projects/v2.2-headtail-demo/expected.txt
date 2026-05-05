@@ -1,0 +1,138 @@
+# SmolOS v2.2 — `head` / `tail` demo expected transcript.
+# Each block below corresponds one-to-one with a line in script.txt.
+# Lines starting with `#` are commentary; the rest is the literal
+# expected shell output.
+
+# 1) ls
+# Whatever was already on the FS at boot. On the shipped v2.2 image
+# this includes README.TXT, VERSION.TXT, BOOT.TXT, LICENSE.TXT,
+# CHANGELOG.TXT, welcome.txt, and motd.
+total 7
+    <some sizes>  README.TXT
+    <some sizes>  VERSION.TXT
+    <some sizes>  BOOT.TXT
+    <some sizes>  LICENSE.TXT
+    <some sizes>  CHANGELOG.TXT
+    <some sizes>  welcome.txt
+    <some sizes>  motd
+
+# 2) head LICENSE.TXT
+# First 10 lines of LICENSE.TXT, with no leading "==>".
+                          MIT License
+
+Copyright (C) 2026 Oliver
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject
+
+# 3) head -n 3 LICENSE.TXT
+# First 3 lines.
+                          MIT License
+
+Copyright (C) 2026 Oliver
+
+# 4) head -n 1 LICENSE.TXT
+# First line only.
+                          MIT License
+
+# 5) head -n 0 LICENSE.TXT
+# No output — N=0 prints nothing.
+
+# 6) tail LICENSE.TXT
+# Last 10 lines of the 23-line file (lines 14..23).
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+# 7) tail -n 2 LICENSE.TXT
+# Last 2 lines.
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+# 8) tail -n 50 LICENSE.TXT
+# Asking for more lines than the file contains falls through to
+# "print every line", same as POSIX tail.
+                          MIT License
+
+Copyright (C) 2026 Oliver
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject
+to the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+# 9) head missing.txt
+head: not found
+
+# 10) tail missing.txt
+tail: not found
+
+# 11) head -n abc LICENSE.TXT
+# Non-numeric N is rejected with the usage line.
+usage: head [-n N] <file>
+
+# 12) tail -n -3 LICENSE.TXT
+# Negative N is rejected with the usage line.
+usage: tail [-n N] <file>
+
+# 13) help
+# The help screen now lists head and tail among the file commands.
+Built-in commands:
+  help           show this help
+  clear          clear the screen
+  ps             list tasks
+  uptime         seconds since boot
+  ver            kernel info
+  echo <text>    print arguments
+  free           memory stats
+  ls / dir       list files
+  cat / type <f> print file contents
+  head [-n N] <f> print the first N lines (default 10)
+  tail [-n N] <f> print the last N lines (default 10)
+  cp / copy <src> <dst>  duplicate a file
+  mv / move <src> <dst>  rename a file
+  write <n> <s>  write string to file
+  rm / del <f>   delete file
+  touch <name>   create empty file
+  mkdir <name>   create directory marker
+  cd [path]      change working directory
+  pwd            print working directory
+  stat <name>    show file metadata
+  hexdump <name> hex+ASCII dump of a file
+  date           wall clock from CMOS RTC
+  beep [hz] [ms] PC speaker tone
+  rand           random 64-bit number
+  cpu            CPU vendor + brand + features
+  disk           ATA / SmolFS info
+  pci            PCI device table
+  sync           flush + report SmolFS state
+  shutdown       power off the machine
+  reboot         restart the machine
+  usertest       launch a ring-3 user task
+  panic          deliberately crash

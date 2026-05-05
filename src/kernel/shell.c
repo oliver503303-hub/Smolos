@@ -108,6 +108,8 @@ static void cmd_help(void) {
     shell_print("  free           memory stats");
     shell_print("  ls / dir       list files");
     shell_print("  cat / type <f> print file contents");
+    shell_print("  head [-n N] <f> print the first N lines (default 10)");
+    shell_print("  tail [-n N] <f> print the last N lines (default 10)");
     shell_print("  cp / copy <src> <dst>  duplicate a file");
     shell_print("  mv / move <src> <dst>  rename a file");
     shell_print("  write <n> <s>  write string to file");
@@ -268,6 +270,112 @@ static void cmd_mv(int argc, char *argv[]) {
         // worse state than not starting, but at least no data is lost.
         shell_print("mv: warning: dst written but src unlink failed");
     }
+}
+
+// Print up to `lines_cap` lines starting at byte offset `start_off` of
+// the in-memory file mirror. Each line is pushed straight into the
+// console scrollback via con_push() rather than shell_print() so that
+// blank lines (row_n == 0 at the time we hit '\n') still occupy a row
+// in the scrollback — shell_print drops empty top-level strings on
+// the floor, which would silently swallow blank lines in the input.
+// Lines longer than MAX_COLS get split into multiple scrollback rows
+// at the column boundary. A final partial line (no trailing '\n') is
+// still printed.
+static void print_lines_range(const fs_file_t *f, uint32_t start_off,
+                              int lines_cap) {
+    char row[MAX_COLS + 1];
+    int row_n = 0;
+    int printed = 0;
+    for (uint32_t i = start_off; i < f->size && printed < lines_cap; i++) {
+        char c = (char)f->data[i];
+        if (c == '\n') {
+            row[row_n] = 0;
+            con_push(row);
+            row_n = 0;
+            printed++;
+            continue;
+        }
+        if (row_n == MAX_COLS) {
+            row[row_n] = 0;
+            con_push(row);
+            row_n = 0;
+        }
+        row[row_n++] = c;
+    }
+    if (printed < lines_cap && row_n > 0) {
+        row[row_n] = 0;
+        con_push(row);
+    }
+}
+
+// `head [-n N] <file>` and `tail [-n N] <file>`. N defaults to 10 to
+// match POSIX. SmolFS files are tiny (≤ 50 KiB) and already mirrored
+// in RAM via fs_find(), so a single linear scan over f->data is
+// fine — no need for a streaming reader.
+//
+// tail walks the file backwards counting newlines until it has found
+// N+1 of them (or hits the start), then forwards-prints the suffix.
+// The +1 is because the newline that terminates a line lives at the
+// END of that line, so to print the last N COMPLETE lines we have to
+// step back over the boundary newline of line N+1.
+static int parse_n_arg(int argc, char *argv[], int *file_idx_out) {
+    int n = 10;
+    int idx = 1;
+    if (argc >= 4 && !strcmp(argv[1], "-n")) {
+        n = 0;
+        const char *p = argv[2];
+        if (!*p) return -1;
+        while (*p >= '0' && *p <= '9') { n = n * 10 + (*p - '0'); p++; }
+        if (*p) return -1;     // non-numeric trailing chars
+        if (n < 0) return -1;
+        idx = 3;
+    }
+    *file_idx_out = idx;
+    return n;
+}
+
+static void cmd_head(int argc, char *argv[]) {
+    int file_idx = 1;
+    int n = parse_n_arg(argc, argv, &file_idx);
+    if (n < 0 || file_idx >= argc) {
+        shell_print("usage: head [-n N] <file>");
+        return;
+    }
+    fs_file_t *f = fs_find(argv[file_idx]);
+    if (!f) { shell_print("head: not found"); return; }
+    print_lines_range(f, 0, n);
+}
+
+static void cmd_tail(int argc, char *argv[]) {
+    int file_idx = 1;
+    int n = parse_n_arg(argc, argv, &file_idx);
+    if (n < 0 || file_idx >= argc) {
+        shell_print("usage: tail [-n N] <file>");
+        return;
+    }
+    fs_file_t *f = fs_find(argv[file_idx]);
+    if (!f) { shell_print("tail: not found"); return; }
+    if (n == 0 || f->size == 0) return;
+
+    // Walk backwards counting line terminators. We want the offset
+    // just after the (N+1)-th '\n' from the end so the forward print
+    // begins on the first byte of the last N lines. If the file has
+    // fewer than N+1 newlines we start at offset 0.
+    int seen = 0;
+    uint32_t start = 0;
+    // i ranges over [0, size-1]. A trailing '\n' at size-1 closes the
+    // last line, so we treat it as the boundary of line 1, not line 0.
+    // Skip it on the first iteration so it doesn't count.
+    int skip_trailing = (f->data[f->size - 1] == '\n') ? 1 : 0;
+    for (uint32_t off = f->size; off > 0; ) {
+        off--;
+        if (skip_trailing) { skip_trailing = 0; continue; }
+        if (f->data[off] == '\n') {
+            seen++;
+            if (seen == n) { start = off + 1; break; }
+        }
+    }
+    print_lines_range(f, start, n);
 }
 
 static void cmd_stat(const char *name) {
@@ -466,6 +574,8 @@ static void run_command(char *line) {
                                           cmd_ls();
     else if (!strcmp(argv[0], "cat") || !strcmp(argv[0], "type"))
                                           cmd_cat(argc > 1 ? argv[1] : 0);
+    else if (!strcmp(argv[0], "head"))    cmd_head(argc, argv);
+    else if (!strcmp(argv[0], "tail"))    cmd_tail(argc, argv);
     else if (!strcmp(argv[0], "cp") || !strcmp(argv[0], "copy"))
                                           cmd_cp(argc, argv);
     else if (!strcmp(argv[0], "mv") || !strcmp(argv[0], "move"))

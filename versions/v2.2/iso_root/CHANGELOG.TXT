@@ -1,0 +1,66 @@
+                       SmolOS — changelog
+                       ==================
+
+v1.3 — kernel-only release
+--------------------------
+  * P1: stage2 walks INT 15h E820 and passes the BIOS memory map to
+        the kernel. PMM consumes the real map: PCI MMIO holes / ACPI /
+        reserved regions stay reserved, no longer handed out to apps.
+        Falls back to the v1.2 flat-1-GiB assumption if the BIOS
+        doesn't supply a map.
+
+  * P2: include/smolos/version.h is now the single source of truth
+        for the version string. Boot banner, About, Help, terminal
+        'ver', shell 'ver', and the ISO/IMG filename all read from
+        the same macros.
+
+  * P3: ships two artefacts side by side:
+          - smolos.iso (bootable demo CD; ramfs fallback, clearly
+            labelled in the boot banner and Explorer status bar)
+          - smolos.img (writable raw image, SmolFS pre-formatted on
+            the host with a starter file set)
+        new host tools: tools/mkfs.smolfs, tools/fsck.smolfs.
+        new make target: smolfs-format.
+
+  * P4: shell + GUI commands. dir/ls, type/cat, copy/cp, mkdir, rm/del,
+        touch, cd, pwd, stat, hexdump in both the kernel terminal pane
+        and the windowed Terminal app. Explorer double-click now
+        dispatches to Notepad for text and HexView for binary
+        (90%-printable-ASCII heuristic).
+
+  * P5: stage2 now prints a structured diagnostic on disk-read
+        failure (drive, lba, count, ah, retry) instead of just the
+        AH status byte.
+
+  * P6: text-mode VGA fallback. If every VBE LFB mode fails, stage2
+        sets INT 10h text mode 0x03 and signals the kernel via a
+        boot_info flag. The kernel skips splash / login / WM and runs
+        a polled-keyboard recovery shell on the boot stack.
+
+  * P7: kernel panic now dumps RAX..R15, RIP, RFLAGS, CR0/CR2/CR3/CR4,
+        CS/SS, exception error code, an RBP backtrace (or top-16 RSP
+        with a code-address heuristic), and 16 bytes at RIP. Renders
+        in both VESA and text-fallback modes. Ctrl+Alt+Del actually
+        works (direct PS/2 polling, no IRQ infrastructure required).
+
+  * P8: dropped misleading branding. 'Microsoft(R) SmolDOS' /
+        '(C)Copyright Oliver 1985-2026.' / 'MS-DOS Prompt' /
+        '32 GiB host disk minimum spec' / 'Ubuntu Edition' all gone.
+        Renamed to 'Command Prompt' / 'Desktop Edition' / '(C) 2026
+        Oliver'. Login screen now reads '(demo build - any password
+        accepted)'.
+
+  * P9: README.TXT, VERSION.TXT, BOOT.TXT, LICENSE.TXT, and
+        CHANGELOG.TXT shipped in the ISO root.
+
+
+Earlier releases
+----------------
+v1.2 — kernel stability hardening (kwatchdog, stack canaries, dirty
+       SmolFS detection + lightweight fsck, ATA timeouts, recoverable
+       kernel-mode faults).
+v1.1 — Pi-hole edition with real blocklist and tighter disk image.
+v1.0 — Ubuntu-Edition reskin, 1 GiB PMM, 8 MiB SmolFS, virtio-net,
+       ring-3 isolation.
+v0.4 — full source tree shipped, BUILD.md mandate.
+v0.3 / v0.2 / v0.1 — early kernel work.
