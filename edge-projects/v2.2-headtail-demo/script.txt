@@ -1,0 +1,13 @@
+ls
+head LICENSE.TXT
+head -n 3 LICENSE.TXT
+head -n 1 LICENSE.TXT
+head -n 0 LICENSE.TXT
+tail LICENSE.TXT
+tail -n 2 LICENSE.TXT
+tail -n 50 LICENSE.TXT
+head missing.txt
+tail missing.txt
+head -n abc LICENSE.TXT
+tail -n -3 LICENSE.TXT
+help

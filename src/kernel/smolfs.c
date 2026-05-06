@@ -296,6 +296,36 @@ uint32_t sfs_mount_count(void)  { return g_super.mounted_count; }
 // ----------------------------------------------------------------------
 // File operations
 // ----------------------------------------------------------------------
+// v2.2: sfs_write is now atomic w.r.t. mid-flight failure.
+//
+// The pre-v2.2 implementation freed the inode's old blocks (in the
+// in-memory bitmap) BEFORE allocating the new ones, and bumped
+// in.block_count incrementally as it went. If alloc_block() failed
+// halfway through (full disk) or ata_write_sectors() returned -1
+// (write error), the function returned -1 and left the bitmap in a
+// state where the OLD blocks were marked free even though the
+// on-disk inode still pointed at them, and the partially-allocated
+// NEW blocks were marked used but referenced by no inode. The next
+// sfs_write would then happily hand out the freed-but-still-live old
+// blocks to a different file and silently corrupt its data.
+//
+// The fix is "stage everything into temporary buffers, only commit
+// at the end":
+//   1. Allocate ALL the new blocks first into a local array.
+//      On any alloc failure, free what we've already taken and
+//      return -1 with the in-memory bitmap restored to entry state
+//      and the on-disk inode untouched.
+//   2. Write ALL the new sector contents next. On any ata write
+//      failure, free the new blocks and return -1 — same clean
+//      rollback as case 1.
+//   3. Only after every block is allocated AND written, swing the
+//      inode to point at the new block list and commit it to disk
+//      with write_inode(). Free the OLD blocks AFTER the on-disk
+//      inode is updated so a write_inode() failure leaves the
+//      inode pointing at intact OLD blocks (with the new ones
+//      simply leaked from the bitmap, which is the lesser evil:
+//      the file is still readable, and the leak clears at next
+//      mount via rebuild_block_bitmap()).
 int sfs_write(const char *name, const void *data, uint32_t size) {
     if (!g_mounted) return -1;
     if (!name) return -1;
@@ -313,32 +343,69 @@ int sfs_write(const char *name, const void *data, uint32_t size) {
         in.name[n] = 0;
     }
 
-    // Free old blocks.
-    for (uint32_t i = 0; i < in.block_count && i < SFS_BLOCKS_PER_FILE; i++)
-        free_block((int)in.blocks[i]);
-    in.block_count = 0;
-
     uint32_t need = (size + 511) / 512;
     // Defensive: even though `size` is capped above, guard against future
     // refactors that change the cap without updating both.
     if (need > SFS_BLOCKS_PER_FILE) need = SFS_BLOCKS_PER_FILE;
-    uint8_t  sec[512];
+
+    // Step 1: allocate every new block before touching anything else.
+    // If allocation runs out partway, return them all and bail out
+    // with the inode and bitmap unchanged.
+    uint32_t new_blocks[SFS_BLOCKS_PER_FILE];
+    uint32_t allocated = 0;
     for (uint32_t i = 0; i < need; i++) {
         int b = alloc_block();
-        if (b < 0) return -1;
-        in.blocks[i] = (uint32_t)b;
-        in.block_count++;
+        if (b < 0) {
+            for (uint32_t j = 0; j < allocated; j++)
+                free_block((int)new_blocks[j]);
+            return -1;
+        }
+        new_blocks[i] = (uint32_t)b;
+        allocated++;
+    }
 
+    // Step 2: write the file contents into the new blocks. On any I/O
+    // failure, give the new blocks back to the bitmap and bail. The
+    // on-disk inode is still untouched at this point, so the file's
+    // previous contents (and its block list) survive intact.
+    uint8_t sec[512];
+    for (uint32_t i = 0; i < need; i++) {
         memset(sec, 0, sizeof(sec));
         uint32_t off = i * 512;
         uint32_t n   = (size - off) > 512 ? 512 : (size - off);
         memcpy(sec, (const uint8_t *)data + off, n);
-        if (ata_write_sectors(SFS_DATA_LBA + b, 1, sec) < 0) return -1;
+        if (ata_write_sectors(SFS_DATA_LBA + new_blocks[i], 1, sec) < 0) {
+            for (uint32_t j = 0; j < allocated; j++)
+                free_block((int)new_blocks[j]);
+            return -1;
+        }
     }
 
+    // Step 3: commit. Snapshot the OLD block list off the in-memory
+    // inode, then point the inode at the new blocks and persist it.
+    // Free the old blocks ONLY after write_inode() succeeds — that
+    // way the on-disk inode and the bitmap stay consistent at every
+    // observable point.
+    uint32_t old_count = in.block_count;
+    if (old_count > SFS_BLOCKS_PER_FILE) old_count = SFS_BLOCKS_PER_FILE;
+    uint32_t old_blocks[SFS_BLOCKS_PER_FILE];
+    for (uint32_t i = 0; i < old_count; i++) old_blocks[i] = in.blocks[i];
+
+    in.block_count = need;
+    for (uint32_t i = 0; i < need; i++) in.blocks[i] = new_blocks[i];
     in.size  = size;
     in.mtime = (uint32_t)rtc_unix_now();
-    if (write_inode(slot, &in) < 0) return -1;
+    if (write_inode(slot, &in) < 0) {
+        // Inode commit failed. We can't free the old blocks (the
+        // on-disk inode might still point at them), so we free the
+        // new ones we just claimed instead. The data we wrote into
+        // the new blocks is now orphaned in the bitmap but
+        // unreachable; rebuild_block_bitmap() at the next mount
+        // returns those sectors to the free pool.
+        for (uint32_t i = 0; i < need; i++) free_block((int)new_blocks[i]);
+        return -1;
+    }
+    for (uint32_t i = 0; i < old_count; i++) free_block((int)old_blocks[i]);
     return (int)size;
 }
 
@@ -368,15 +435,32 @@ int sfs_read(const char *name, void *out, uint32_t cap) {
     return (int)copied;
 }
 
+// v2.2: same atomicity ordering rule as sfs_write — clear the on-disk
+// inode FIRST, then free its blocks in the bitmap. The pre-v2.2
+// version freed the bitmap entries first; if write_inode() then
+// failed, the on-disk inode still pointed at sectors the allocator
+// considered free, so the very next sfs_write could hand those
+// blocks to another file and silently overwrite the unlinked file's
+// data (which `cat` could still race-read for an instant via the
+// stale inode). Fix: snapshot the block list, blank the inode on
+// disk, then return blocks to the free pool only on success.
 int sfs_unlink(const char *name) {
     if (!g_mounted) return -1;
     sfs_inode_t in;
     int slot = find_inode_by_name(name, &in);
     if (slot < 0) return -1;
-    for (uint32_t i = 0; i < in.block_count && i < SFS_BLOCKS_PER_FILE; i++)
-        free_block((int)in.blocks[i]);
-    memset(&in, 0, sizeof(in));
-    return write_inode(slot, &in);
+
+    uint32_t bc = in.block_count;
+    if (bc > SFS_BLOCKS_PER_FILE) bc = SFS_BLOCKS_PER_FILE;
+    uint32_t blocks[SFS_BLOCKS_PER_FILE];
+    for (uint32_t i = 0; i < bc; i++) blocks[i] = in.blocks[i];
+
+    sfs_inode_t blank;
+    memset(&blank, 0, sizeof(blank));
+    if (write_inode(slot, &blank) < 0) return -1;
+
+    for (uint32_t i = 0; i < bc; i++) free_block((int)blocks[i]);
+    return 0;
 }
 
 int sfs_stat_at(int idx, sfs_stat_t *out) {
