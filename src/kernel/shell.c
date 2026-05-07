@@ -97,6 +97,10 @@ static int tokenize(char *line, char *argv[], int max) {
 // ----------------------------------------------------------------------
 extern void usertest_run(void);
 
+// Forward decl — definition lives further down with `head` / `tail`.
+static void print_lines_range(const fs_file_t *f, uint32_t start_off,
+                              int lines_cap);
+
 static void cmd_help(void) {
     shell_print("Built-in commands:");
     shell_print("  help           show this help");
@@ -110,6 +114,7 @@ static void cmd_help(void) {
     shell_print("  cat / type <f> print file contents");
     shell_print("  head [-n N] <f> print the first N lines (default 10)");
     shell_print("  tail [-n N] <f> print the last N lines (default 10)");
+    shell_print("  wc [-l|-w|-c] <f> count lines / words / bytes");
     shell_print("  cp / copy <src> <dst>  duplicate a file");
     shell_print("  mv / move <src> <dst>  rename a file");
     shell_print("  write <n> <s>  write string to file");
@@ -169,24 +174,28 @@ static void cmd_ls(void) {
     }
 }
 
+// cat the whole file into the scrollback. Defers to `print_lines_range`,
+// which scans `f->data` directly and emits one console row per `\n` (or
+// per MAX_COLS column wrap). The previous implementation streamed the
+// file in 256-byte chunks through `shell_print` which had two bugs at
+// chunk boundaries: (1) a line spanning the boundary was torn into two
+// console rows because shell_print's tail-flush pushed the chunk's
+// trailing partial as a complete row, and (2) the same path could
+// silently drop an empty line if a file's blank-line `\n\n` straddled
+// the boundary in just the wrong way (the trailing chunk's `n==0`
+// tail-flush is a no-op). `print_lines_range` works on the in-RAM
+// mirror of the file and avoids both — it never emits a row mid-line
+// and it pushes blank lines via `con_push` directly. Stack pressure
+// is now `MAX_COLS+1 = 121` bytes, well under the 4 KiB the old
+// chunked path was already trying to avoid.
 static void cmd_cat(const char *name) {
     if (!name) { shell_print("usage: cat <file>"); return; }
     fs_file_t *f = fs_find(name);
     if (!f) { shell_print("no such file"); return; }
-    // Stream the file in 256-byte chunks so we don't park ~4 KiB on a
-    // 16 KiB kernel stack (which has no guard page below it). This used
-    // to copy the whole file into a stack buffer that was almost a
-    // quarter of the available stack.
-    uint32_t n = f->size < FS_MAX_SIZE ? f->size : FS_MAX_SIZE;
-    char chunk[257];
-    uint32_t off = 0;
-    while (off < n) {
-        uint32_t take = n - off > 256 ? 256 : n - off;
-        for (uint32_t i = 0; i < take; i++) chunk[i] = (char)f->data[off + i];
-        chunk[take] = 0;
-        shell_print(chunk);
-        off += take;
-    }
+    // FS_MAX_SIZE caps file size at 4096 bytes, so a file holds at
+    // most FS_MAX_SIZE lines. Pass that as the cap so the loop scans
+    // every byte without ever short-circuiting.
+    print_lines_range(f, 0, FS_MAX_SIZE);
 }
 
 static void cmd_write(int argc, char *argv[]) {
@@ -376,6 +385,78 @@ static void cmd_tail(int argc, char *argv[]) {
         }
     }
     print_lines_range(f, start, n);
+}
+
+// `wc [-l|-w|-c] <file>` — POSIX line / word / byte count. With no
+// flag the output mirrors real `wc`: `<lines> <words> <bytes> <name>`.
+// With one flag only the matching count is printed (still followed by
+// the filename, again per POSIX).
+//
+// Definitions follow POSIX:
+//   * "lines" is the count of '\n' characters. A trailing partial line
+//     with no terminator does NOT increment the line count.
+//   * "words" is the count of maximal runs of non-whitespace, where
+//     whitespace is space / tab / CR / LF (the same set the rest of the
+//     shell treats as a token separator in tokenize()).
+//   * "bytes" is f->size.
+//
+// The whole walk is a single pass over f->data; FS_MAX_SIZE caps a file
+// at 4096 bytes so the counters comfortably fit in 32-bit ints.
+#define WC_FLAG_LINES 0x1
+#define WC_FLAG_WORDS 0x2
+#define WC_FLAG_BYTES 0x4
+#define WC_FLAG_ALL   (WC_FLAG_LINES | WC_FLAG_WORDS | WC_FLAG_BYTES)
+
+static int wc_is_space(char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+static void cmd_wc(int argc, char *argv[]) {
+    int flags = 0;
+    int file_idx = 1;
+    if (argc >= 3 && argv[1][0] == '-' && argv[1][1] != 0 && argv[1][2] == 0) {
+        switch (argv[1][1]) {
+            case 'l': flags = WC_FLAG_LINES; break;
+            case 'w': flags = WC_FLAG_WORDS; break;
+            case 'c': flags = WC_FLAG_BYTES; break;
+            default:  shell_print("usage: wc [-l|-w|-c] <file>"); return;
+        }
+        file_idx = 2;
+    }
+    if (file_idx >= argc) {
+        shell_print("usage: wc [-l|-w|-c] <file>");
+        return;
+    }
+    if (flags == 0) flags = WC_FLAG_ALL;
+
+    fs_file_t *f = fs_find(argv[file_idx]);
+    if (!f) { shell_print("wc: not found"); return; }
+
+    uint32_t lines = 0, words = 0, bytes = f->size;
+    int in_word = 0;
+    for (uint32_t i = 0; i < f->size; i++) {
+        char c = (char)f->data[i];
+        if (c == '\n') lines++;
+        if (wc_is_space(c)) {
+            in_word = 0;
+        } else if (!in_word) {
+            in_word = 1;
+            words++;
+        }
+    }
+
+    char b[120];
+    if (flags == WC_FLAG_ALL) {
+        ksnprintf(b, sizeof(b), "%7u %7u %7u %s",
+                  lines, words, bytes, f->name);
+    } else if (flags == WC_FLAG_LINES) {
+        ksnprintf(b, sizeof(b), "%7u %s", lines, f->name);
+    } else if (flags == WC_FLAG_WORDS) {
+        ksnprintf(b, sizeof(b), "%7u %s", words, f->name);
+    } else { // WC_FLAG_BYTES
+        ksnprintf(b, sizeof(b), "%7u %s", bytes, f->name);
+    }
+    shell_print(b);
 }
 
 static void cmd_stat(const char *name) {
@@ -576,6 +657,7 @@ static void run_command(char *line) {
                                           cmd_cat(argc > 1 ? argv[1] : 0);
     else if (!strcmp(argv[0], "head"))    cmd_head(argc, argv);
     else if (!strcmp(argv[0], "tail"))    cmd_tail(argc, argv);
+    else if (!strcmp(argv[0], "wc"))      cmd_wc(argc, argv);
     else if (!strcmp(argv[0], "cp") || !strcmp(argv[0], "copy"))
                                           cmd_cp(argc, argv);
     else if (!strcmp(argv[0], "mv") || !strcmp(argv[0], "move"))

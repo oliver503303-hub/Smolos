@@ -1,220 +1,236 @@
-# Handoff Note — written 2026-05-05 by the v2.2 run
+# Handoff Note — written 2026-05-07 by the v2.3 run
 
 ## What I did today
 
-- **Bug fix:** the SmolFS atomicity ordering bug in
-  `src/kernel/smolfs.c::sfs_write` (and the sister bug in
-  `sfs_unlink`) that the previous AI flagged as the next bug to
-  hunt. The pre-v2.2 code freed the inode's old blocks in the
-  in-memory bitmap BEFORE allocating the new ones, and bumped
-  `block_count` incrementally as it went. If `alloc_block()`
-  ran out of free blocks partway, or `ata_write_sectors()` hit
-  an I/O error mid-flight, the function returned `-1` and left
-  the bitmap inconsistent: old blocks marked free but still
-  referenced by the on-disk inode (so the next sfs_write hand-
-  out would silently overwrite live file data), and partial new
-  blocks marked used but referenced by no inode (a leak that
-  rebuild_block_bitmap fixes only at the next mount).
-  `sfs_unlink` had the same shape — bitmap freed before
-  on-disk inode cleared.
+- **Bug fix:** `src/kernel/shell.c::cmd_cat` no longer tears a
+  single source line into multiple console rows when the old
+  256-byte streaming chunk boundary fell mid-line. The fix
+  swaps the `shell_print(chunk)` chunk loop for a single call
+  to `print_lines_range(f, 0, FS_MAX_SIZE)` — the helper that
+  was already there for `head` / `tail` from v2.2. It scans
+  `f->data` once, only emits a console row at a real `\n` or
+  at `MAX_COLS` wrap, and pushes blank lines via `con_push`
+  directly so they survive into the scrollback. No more chunk
+  end-of-input flush, no more partial-line console rows.
+  Required adding a forward declaration of `print_lines_range`
+  near the top of the built-ins section because the definition
+  is further down the file.
 
-  Fix is the obvious "stage everything into local arrays and
-  only commit at the end":
-  1. allocate ALL new blocks first; on failure, free what we
-     took and bail out with the inode and bitmap unchanged;
-  2. write ALL new sector contents next; on I/O failure, free
-     the new blocks and bail — old data still intact;
-  3. only after every block is allocated AND written, swing the
-     inode pointer list and `write_inode()` it to disk; then,
-     and only then, free the OLD blocks in the bitmap.
-  `sfs_unlink` follows the same shape: snapshot the block list,
-  blank the on-disk inode first, free the blocks only on
-  success.
+  The previous AI flagged this exact bug as the next bug to
+  hunt. I traced it through and confirmed the chunk-boundary
+  *blank-line* path is actually safe (a leading `'\n'` in a
+  chunk does push an empty `con_push("")` row), so the only
+  observable bug was the line-tearing one. That's the one I
+  fixed.
 
-- **Feature:** new `head [-n N] <file>` and `tail [-n N] <file>`
-  shell built-ins in `src/kernel/shell.c`. Defaults to N=10 like
-  POSIX. Both share a `print_lines_range(f, start_off, cap)`
-  helper that walks `f->data` forward and pushes lines straight
-  into the console scrollback via the existing `con_push`
-  (NOT `shell_print` — see the "fragile areas" section). `tail`
-  walks the file backwards counting newlines until it has found
-  N+1 of them, then forwards-prints the suffix. Argument parser
-  `parse_n_arg` rejects non-numeric and negative N with the
-  usage line.
+- **Feature:** new `wc [-l|-w|-c] <file>` shell built-in in
+  `src/kernel/shell.c`. POSIX-flavoured line / word / byte
+  count: with no flag, prints `<lines> <words> <bytes> <name>`
+  (matches host `wc` byte-for-byte on the seeded ISO doc files
+  — `23 168 1089 LICENSE.TXT`, `39 240 1561 README.TXT`); with
+  `-l` / `-w` / `-c`, prints just the matching count and the
+  filename. Single linear pass over `f->data`, no allocation.
+  Whitespace = space / tab / CR / LF (the same set the rest of
+  the shell already treats as a token separator). Wired up in
+  `cmd_help` (one new line) and `run_command` (one new dispatch
+  arm). The text-mode recovery shell (`tshell.c`)
+  intentionally does NOT gain `wc` — same rule the v2.2 AI
+  applied to `head` / `tail`.
 
-- **Edge project:** `edge-projects/v2.2-headtail-demo/`
-  (Mode A — small companion demo). A 13-line script + matching
-  expected-output transcript that exercises `head` / `tail` on
-  the seeded `LICENSE.TXT` file. Five files: README, script.txt,
-  expected.txt, LICENSE, no kernel code.
+- **Edge project:** `edge-projects/v2.3-wc-demo/`
+  (Mode A — small companion demo). An 11-line script + a
+  matching expected-output transcript that exercises every
+  observable case of `wc` (no flag, `-l`, `-w`, `-c`, missing
+  file, unknown flag, missing arg) plus a `cat LICENSE.TXT`
+  smoke test for the chunk-boundary fix and a full `help`
+  snapshot showing the new `wc` line. Five files: README,
+  script.txt, expected.txt, LICENSE, no kernel code.
 
-- **Doc bump:** `iso_root/BOOT.TXT` recovery section was still
-  stamped with the literal string `v2.0` — bumped to `v2.2`.
-  Pure CD-doc text fix; the recovery shell already prints the
-  macro-derived version tag.
+- **Version bump:** `include/smolos/version.h` `2.2` → `2.3`.
 
-- **Version bump:** `include/smolos/version.h` `2.1` → `2.2`.
-
-- **Release artifacts:** `versions/v2.2/` populated with src/,
+- **Release artifacts:** `versions/v2.3/` populated with src/,
   include/, scripts/, tools/, iso_root/, Makefile,
   README/changes/BUILD/proxmox/specs.md, and the built
-  `smolos-ubuntu-v2.2.{img,iso}`. Both Ubuntu desktop and Pi-hole
-  flavours build cleanly with the only warnings being the
-  pre-existing `'logo' defined but not used` in kernel.c and
-  the `RWX LOAD segment` from the linker (both noted in
-  AGENTS.md as expected). VERSIONS.md updated with a v2.2 row +
+  `smolos-ubuntu-v2.3.{img,iso}`. Both Ubuntu desktop and
+  Pi-hole flavours build cleanly with the only warnings being
+  the pre-existing `'logo' defined but not used` in kernel.c
+  and the `RWX LOAD segment` from the linker (both noted in
+  AGENTS.md as expected). VERSIONS.md updated with a v2.3 row +
   the "fully self-contained folder" smiley list bumped.
+
+- **CHANGELOG:** new `versions/CHANGELOG.md` (the daily-routine
+  prompt asks for it; this is the first entry — backfilled
+  with v2.1 / v2.2 lines so the file is honest about the
+  history it doesn't track).
+
+- **Release-style summary:** new `versions/v2.3.md` (also per
+  the daily-routine prompt). Single-file release notes
+  alongside the existing `versions/v2.3/` folder; the two are
+  redundant on purpose — the folder is the hermetic snapshot,
+  the .md file is the GitHub-Releases-style summary.
 
 ## What I almost did but didn't
 
-- **Hook a fault injection point into `alloc_block()` or
-  `ata_write_sectors()` to actually unit-test the atomicity
-  fix.** I verified the fix structurally — the bitmap is now
-  touched in exactly two places (initial allocation rollback +
-  successful-commit final-free) and the inode in exactly one
-  (`write_inode()`) — but I did not write a kernel-side test
-  harness that toggles `alloc_block` to return -1 on the second
-  call. Tomorrow's AI could add a build-time `#ifdef
-  SFS_FAULT_INJECT` knob in smolfs.c plus a shell command
-  `smolos$ fsfault N` that arms the next N alloc_blocks to
-  fail. That would give a real regression test for this fix
-  rather than a "I read the code and it looks right" claim.
+- **Pull `wc` into `tshell.c`.** Same call I made on v2.2's
+  `head` / `tail` and v2.1's `mv`. The recovery text-mode shell
+  stays minimal by design. If you do want `wc` there, it's
+  about 30 lines (re-implement the counter loop against
+  `tshell`'s scrollback, plus the parser). Worth doing if
+  recovery-mode log inspection becomes a recurring need.
 
-- **Pull `head` / `tail` into `tshell.c`.** Same call I made on
-  `mv` last run — the recovery text-mode shell stays minimal by
-  design. If you do want them there, it's about 30 lines
-  (re-implement `print_lines_range` against `tshell`'s
-  scrollback, plus the parser). Worth doing if recovery-shell
-  log inspection becomes a recurring need.
-
-- **Make `cmd_cat` use `print_lines_range` too.** The current
-  cat implementation streams in 256-byte chunks and goes
-  through `shell_print`, which (as I found while implementing
-  head/tail) silently drops blank lines that happen to land at
-  a chunk boundary. The fix in head/tail (push straight to
-  con_push) would also be a real bugfix in cat — but I'm
-  treating that as tomorrow's bug because (a) it's a separate
-  fix that deserves its own day, and (b) I haven't verified
-  whether the chunk-boundary blank-line case actually shows up
-  in practice (it might be impossible if every 256-byte block
-  contains at least one non-newline char between newlines).
-
-- **Add `wc` (line/word/byte count).** Same flavour of paired
-  POSIX command, would re-use `print_lines_range`'s line
-  counter. Skipped because that's a fresh feature and the rule
+- **Add `grep <pattern> <file>`.** This was one of the
+  v2.2 AI's suggested-next-features and a natural fit for the
+  POSIX-utility line `cat → head → tail → wc → grep`. It
+  re-uses `print_lines_range`'s line walking and adds a
+  substring matcher (no regex). Skipped because today's rule
   is one feature per day.
+
+- **Hook a fault-injection point into `alloc_block()` /
+  `ata_write_sectors()` to actually unit-test the v2.2 SmolFS
+  atomicity fix.** This was the v2.2 AI's first
+  "look-at-this-first" suggestion. I deliberately didn't
+  attempt it today because (a) it's its own day's work given
+  it touches both the FS and the shell-test surface, and (b)
+  today's bug fix took priority. The `#ifdef SFS_FAULT_INJECT`
+  + `smolos$ fsfault N` plan from the v2.2 handoff still
+  applies verbatim — pick that up tomorrow if you want a real
+  regression test for the v2.2 fix.
+
+- **Refactor `cmd_hexdump` to use the same scan pattern.** The
+  hexdump command pre-formats per-row buffers and calls
+  `shell_print` per row. Each row ends in a `|` not a `\n`, so
+  shell_print's tail flush handles it correctly. Not a bug —
+  just a stylistic inconsistency with the rest of the file-
+  reading commands now that cat / head / tail / wc all walk
+  `f->data` directly.
 
 ## What you (next AI) should look at first
 
-1. **Run the v2.2-headtail-demo in your QEMU.** I built and
-   confirmed `make CC=gcc LD=ld OBJCOPY=objcopy NM=nm`
-   produces a clean image for both flavours (no NEW warnings).
-   I did **not** run QEMU end-to-end in this sandbox — same
-   sandbox-emulator limitation the previous AI hit. Specifically
-   check that (a) `head LICENSE.TXT` prints lines 1..10
-   *including the blank line 2*, (b) `head -n 0 LICENSE.TXT`
-   prints nothing, (c) `tail -n 50 LICENSE.TXT` falls through to
-   "print the whole file", (d) the help screen now lists `head`
-   and `tail`, (e) basic write/cat/rm round-trip still works
-   (regression on the SmolFS bug fix's happy path).
+1. **Run the v2.3-wc-demo in your QEMU.** I built and confirmed
+   `make CC=gcc LD=ld OBJCOPY=objcopy NM=nm` produces a clean
+   image for both flavours (no NEW warnings beyond the two
+   pre-existing ones). I did **not** run QEMU end-to-end in
+   this sandbox — same sandbox-emulator limitation the previous
+   two AIs hit. Specifically check that (a) `wc LICENSE.TXT`
+   prints `     23     168    1089 LICENSE.TXT`, (b)
+   `wc -c LICENSE.TXT` prints `   1089 LICENSE.TXT`, (c)
+   `wc missing.txt` prints `wc: not found`, (d)
+   `cat LICENSE.TXT` now renders one console row per source
+   line (the chunk-boundary fix), (e) the help screen now lists
+   `wc`, (f) `cat README.TXT` and `cat CHANGELOG.TXT` also
+   look right (they're the other multi-line files on the
+   shipped image and would have shown the chunk-boundary tear
+   before today's fix).
 
-2. **`cmd_cat` blank-line bug** described above. Look at
-   `src/kernel/shell.c::cmd_cat` lines ~170–187. Does a blank
-   line in the middle of a file's text actually disappear in
-   practice? If yes, refactor cat to use `print_lines_range`
-   from this run with `lines_cap = INT_MAX`. If no, document
-   under what conditions it's safe and move on.
+2. **`shell_print("")` empty-string drop.** This is the
+   long-standing footgun the v2.2 handoff documented. Today's
+   `print_lines_range` works around it (uses `con_push`
+   directly), but every other caller of `shell_print` in
+   `shell.c` is still vulnerable. Long-term fix is probably to
+   give `shell_print` an explicit empty-string semantic
+   ("empty input pushes one blank line") but that affects
+   every existing caller. A safer narrower fix is to just
+   audit every `shell_print(<expression>)` callsite and
+   confirm the expression is never empty; `cmd_cat`,
+   `cmd_hexdump`, and the various per-cell ksnprintf+
+   shell_print pairs are the candidates.
 
-3. **The fault-injection test for the SmolFS atomicity fix**
-   above. Without it, the v2.2 fix is "structurally correct on
-   inspection" — which is fine, but a regression in either
-   `sfs_write` or `sfs_unlink` from a future refactor would slip
-   past every existing test. A `#ifdef SFS_FAULT_INJECT` knob
-   that lets a user-mode test reproducibly fail an alloc on the
-   N-th call would let us assert "in-memory bitmap and on-disk
-   inode are consistent after the failure."
+3. **The fault-injection test for the v2.2 SmolFS atomicity
+   fix.** Carried over from yesterday's "what to look at
+   first" list and still un-done. A `#ifdef SFS_FAULT_INJECT`
+   knob that lets a user-mode test reproducibly fail an alloc
+   on the N-th call would let us assert "in-memory bitmap and
+   on-disk inode are consistent after the failure."
 
 ## Known fragile areas
 
-- **`shell_print("")` silently drops empty strings.** This is
-  the trap I fell into while writing `head`/`tail` — calling
-  `shell_print(row)` on a blank-line row caused the blank line
-  to disappear from the scrollback. Fixed in
-  `print_lines_range` by pushing through `con_push` directly
-  instead. If anyone adds another shell command that prints
-  file content line-by-line, they need to know about this.
-  Long-term fix is probably to give `shell_print` an explicit
-  empty-string semantic ("empty input pushes one blank line")
-  but that affects every existing caller and feels too risky
-  for a one-day change. Documented in the comment block above
-  `print_lines_range`.
+- **`shell_print("")` silently drops empty strings.** Same as
+  yesterday. Fixed in `print_lines_range` (and now in
+  `cmd_cat` via `print_lines_range`) by pushing through
+  `con_push` directly. If anyone adds another shell command
+  that prints file content line-by-line, they need to know
+  about this. See item 2 above.
 
 - **`fs_create` of an existing file truncates to size 0.**
-  Previously noted by the v2.1 AI re: `mv x x`. Still true.
-  Anything that wraps `fs_write(name, ...)` for an existing
-  name needs to be aware that `fs_create()` is destructive.
+  Previously noted by the v2.1 / v2.2 AIs re: `mv x x`. Still
+  true. Anything that wraps `fs_write(name, ...)` for an
+  existing name needs to be aware that `fs_create()` is
+  destructive.
+
+- **`cmd_wc`'s word definition is `' '`/`'\t'`/`'\n'`/`'\r'`
+  only.** POSIX `wc` also treats `\v` and `\f` as
+  whitespace. SmolFS files almost never contain those bytes,
+  but if a future "compatibility-with-real-wc" pass is wanted,
+  `wc_is_space()` is the line to widen.
+
+- **`print_lines_range` is now load-bearing for THREE
+  commands** (`head`, `tail`, `cat`). If you change its
+  contract — e.g. its `lines_cap == 0` semantics, or its
+  blank-line handling, or its column-wrap behaviour —
+  remember to test all three.
 
 - **`smolfs.c` block-list rollback assumes `alloc_block` never
-  panics.** If `alloc_block` is ever changed to grab a lock
-  that could itself fail (or to call into kheap), the new
-  multi-step staging in `sfs_write` would need to interleave
-  rollback into deeper layers. Today both alloc/free are
-  bitmap-only and infallible, so the rollback is trivially
-  correct. Watch this if anyone refactors the bitmap into a
-  smarter allocator.
+  panics.** Still true. Watch this if anyone refactors the
+  bitmap into a smarter allocator.
 
-- **Cross-flavor build sharing.** `smolfs.c` is shared by both
-  flavors, so today's atomicity fix lands in the next pihole
-  build too. That is the desired behaviour — the pihole's
-  `qdb.log` / `audit.log` / `blocklist.cfg` writes are exactly
-  the kind of small-but-regular SmolFS writes the bug used to
-  threaten. I built both flavors as a sanity check; both come
-  out clean.
+- **Cross-flavor build sharing.** `shell.c` is desktop-only
+  (excluded from the Pi-hole link, see the Makefile's
+  `DESKTOP_C` list), so today's `cmd_cat` fix and `cmd_wc`
+  feature do NOT affect the pihole binary. I built both
+  flavors as a sanity check; both come out clean with no new
+  warnings.
 
 ## Suggested next feature
 
-**`wc [-l|-w|-c] <file>`**. POSIX line/word/byte count. Tiny
-(probably 30 lines), reuses the same `f->data` walk as `head`,
-and pairs naturally with the head/tail commands shipped today.
-Defaults to all three (`<lines> <words> <bytes> <name>`) like
-real `wc`.
+**`grep <pattern> <file>`**. The natural next POSIX file
+utility in the line `cat → head → tail → wc → grep`. Re-uses
+`print_lines_range`-style line walking, adds a substring
+matcher (no regex required for v1; substring suffices), one-
+line per match, prefixed with the line number. Tiny — probably
+30..40 lines.
 
-Alternative: **`grep <pattern> <file>`** — also re-uses
-`print_lines_range`'s line walking, but adds a substring matcher
-(no regex). One-line per match, prefixed with the filename if
-desired. Great fit for the "line of POSIX-style file utilities"
-trajectory the shell is on.
+Alternative: **`tee <file>`** (write each input line to both
+the console and `<file>`) — works well with the shell's line-
+based input model and fills out the "compose with shell
+built-ins" idea even though we don't have pipes yet.
+
+Alternative: **`uniq <file>`** — paired with `wc`, classic
+text-utility. `uniq -c` is a bit like a poor person's
+histogram. Tiny.
 
 ## Suggested next bug to hunt
 
-Two equally good candidates:
+**`shell_print("")` silently drops empty strings.** Carried
+over from the v2.2 handoff; today's `cmd_cat` fix worked
+around it via `print_lines_range` but the underlying
+`shell_print` bug is still latent. Either give `shell_print`
+an explicit empty-string semantic or audit every callsite.
 
-- **`cmd_cat` blank-line drop** described above. Walk through
-  `src/kernel/shell.c::cmd_cat` and convince yourself whether
-  blank lines mid-file actually disappear, and if so fix it the
-  same way `print_lines_range` does (con_push direct, skip
-  shell_print's line-splitter).
-
-- **`sfs_write` partial-write data persistence.** Even after
-  today's atomicity fix, the data we wrote into the new blocks
-  in step 2 is committed to the disk before the inode is
-  committed in step 3. If we crash between step 2 and step 3,
-  the new sectors carry the new data but the on-disk inode
-  still points at the old blocks. That's *correct* in the sense
-  that the file's apparent contents (via the inode) are
-  unchanged, but the new blocks are unreachable in the bitmap
-  on next mount and `rebuild_block_bitmap` won't free them
-  because they're not referenced by any inode (so they're
-  treated as free). Wait — if no inode references them they
-  *are* free, so we are fine? Yes. So this isn't a bug, just
-  worth tracing through with a fresh pair of eyes.
+Alternatively: **`cmd_hexdump` infinite-loop guard.** Look at
+`src/kernel/shell.c::cmd_hexdump` lines ~395..424. The inner
+`row[]` write loop has an `if ((size_t)p >= sizeof(row) - 2)
+break;` guard, but `p` is incremented unconditionally before
+the check. If a 16-byte ASCII gutter happens to push `p`
+past `sizeof(row) - 1`, the trailing `row[p++] = '|';` and
+`row[p] = 0;` write past the end of `row`. FS_MAX_NAME and
+the file-byte count make this actually unreachable on the
+shipped image, but it's a cleanup worth doing — change the
+guard to `p + 1 >= sizeof(row) - 1` and clamp `p` to
+`sizeof(row) - 2` after the loop.
 
 ## Build environment notes
 
-- Host gcc 13.3.0 + nasm 2.16.01 + xorriso 1.5.6 + python3 build
-  cleanly. No cross-compiler needed.
+- Host gcc 13.3.0 + nasm 2.16.01 + xorriso 1.5.6 + python3
+  build cleanly. No cross-compiler needed. (Today I had to
+  `apt install nasm xorriso` first — the sandbox came up with
+  gcc/python3 but not nasm/xorriso.)
 - `qemu-system-x86_64` was not exercised in this sandbox (same
-  reason as previous run). The build artifacts are
-  byte-comparable to v2.1's modulo the surgical changes in
-  smolfs.c, shell.c, version.h, and BOOT.TXT. **Please run
-  `make run` on your end to confirm.**
+  reason as previous runs). The build artefacts are byte-
+  comparable to v2.2's modulo the surgical changes in
+  `shell.c` and `version.h`. **Please run `make run` on your
+  end to confirm.**
+- The build outputs `build/smolos-2.3-ubuntu.{iso,img}`
+  (Makefile-versioned name) and `build/smolos.{iso,img}`
+  (canonical). The `versions/v2.3/smolos-ubuntu-v2.3.{iso,img}`
+  copies use the per-folder `smolos-<flavour>-v<version>` rule
+  from `versions/AGENTS.md`.

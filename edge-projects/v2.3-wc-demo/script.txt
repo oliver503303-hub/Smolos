@@ -1,0 +1,11 @@
+ls
+wc LICENSE.TXT
+wc -l LICENSE.TXT
+wc -w LICENSE.TXT
+wc -c LICENSE.TXT
+wc README.TXT
+wc missing.txt
+wc -x LICENSE.TXT
+wc
+cat LICENSE.TXT
+help

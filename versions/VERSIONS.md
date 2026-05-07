@@ -93,6 +93,7 @@ proxmox.md): :)
 - `versions/v1.4/` :)
 - `versions/v2.1/` :)
 - `versions/v2.2/` :)
+- `versions/v2.3/` :)
 - `versions/pihole-v1.0/` :)
 - `versions/pihole-v1.1/` :)
 - `versions/pihole-v1.2/` :)
@@ -126,6 +127,7 @@ username `ubuntu`. No Win98 chrome, no Pi-hole code path.
 | v1.4    | 2026-05-04 | yes | yes | (`1.4v`) Maintenance bump piggybacking on the pihole-v1.4 release: SMOLOS_VERSION_STR 1.3→1.4, tshell.c text-mode banner now reads from SMOLOS_VERSION_TAG instead of a hardcoded "v1.3" literal, iso_root/BOOT.TXT recovery section bumped. Desktop binary is otherwise identical to v1.3. :) |
 | v2.1    | 2026-05-05 | yes | yes | (`2.1v`) First Ubuntu desktop release on the v2.x kernel (the Ubuntu line skipped v2.0 — only `pihole-v2.0` shipped at that kernel version, source-only). Two-priority release: P1 fixes a `ksnprintf` bug where the panic-screen register dump rendered literal `%p` placeholders instead of pointer values (one new `case 'p':` in `printf.c::ksnprintf`); P2 adds `mv` / `move` to the windowed shell built-ins (copy-then-unlink, with a same-name no-op guard). On-disk SmolFS layout, MBR partition entry, and bootloaders are byte-for-byte identical to v1.4. :) |
 | v2.2    | 2026-05-05 | yes | yes | (`2.2v`) Two-priority release: P1 fixes a SmolFS atomicity ordering bug in `sfs_write` and `sfs_unlink` (old code freed bitmap blocks before allocating new ones / before clearing the on-disk inode, so a mid-flight allocation or write failure left the bitmap and the inode out of sync — could silently corrupt other files); P2 adds the paired POSIX `head [-n N] <f>` and `tail [-n N] <f>` shell built-ins. Plus `iso_root/BOOT.TXT` recovery section bumped from v2.0 → v2.2. On-disk SmolFS layout, MBR partition entry, and bootloaders are byte-for-byte identical to v2.1. :) |
+| v2.3    | 2026-05-07 | yes | yes | (`2.3v`) Two-priority release: P1 fixes `shell.c::cmd_cat` chunk-boundary line tearing (multi-line files were rendering with single source lines split into multiple console rows when the streaming 256-byte chunk boundary fell mid-line; cat now defers to the v2.2 `print_lines_range` helper); P2 adds the POSIX `wc [-l\|-w\|-c] <f>` shell built-in (line / word / byte count, single linear pass). On-disk SmolFS layout, MBR partition entry, bootloaders, and every kernel module other than `shell.c` are byte-for-byte identical to v2.2. :) |
 
 ## Releases — Pi-hole line (`pihole-vMAJOR.MINOR`)
 
