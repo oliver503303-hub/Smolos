@@ -1,0 +1,9 @@
+[kwd] kernel alive: uptime=30s heap=2956K/3020K live=2 faults=0
+[kwd] kernel alive: uptime=60s heap=2956K/3020K live=2 faults=0
+[kwd] kernel alive: uptime=90s heap=2956K/3020K live=2 faults=0
+[kwd] kernel alive: uptime=120s heap=2956K/3020K live=2 faults=0
+[kwd] kernel alive: uptime=150s heap=2956K/3020K live=2 faults=0
+[kwd] kernel alive: uptime=180s heap=3520K/3584K live=3 faults=0
+[kwd] kernel alive: uptime=210s heap=2956K/3020K live=2 faults=0
+[kwd] kernel alive: uptime=240s heap=2959K/3084K live=3 faults=0
+[kwd] kernel alive: uptime=270s heap=2959K/3084K live=3 faults=0

@@ -202,12 +202,12 @@ uint64_t pmm_alloc_frame(void);
 void     pmm_free_frame(uint64_t pa);
 uint64_t pmm_free_count_frames(void);
 uint64_t pmm_total_frames(void);
-void     kheap_init(void);
-void    *kmalloc(size_t n);
-void    *kzalloc(size_t n);
-void     kfree(void *p);
-uint64_t kheap_total_bytes(void);
-uint64_t kheap_used_bytes(void);
+uint64_t pmm_alloc_contig(uint64_t n);          // n contiguous frames, not zeroed
+void     pmm_free_contig(uint64_t pa, uint64_t n);
+int      pmm_addr_in_range(uint64_t pa);
+
+// ----- kheap.c -----
+#include "kheap.h"
 
 // ----- boot mode query (set by gfx_init based on boot_info flags) -----
 int      boot_text_only(void);

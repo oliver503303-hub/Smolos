@@ -110,6 +110,7 @@ static void cmd_help(void) {
     shell_print("  ver            kernel info");
     shell_print("  echo <text>    print arguments");
     shell_print("  free           memory stats");
+    shell_print("  heap [classes|leaks|check]  kernel heap stats / leak sites / integrity walk");
     shell_print("  ls / dir       list files");
     shell_print("  cat / type <f> print file contents");
     shell_print("  head [-n N] <f> print the first N lines (default 10)");
@@ -159,6 +160,22 @@ static void cmd_free(void) {
               (unsigned long)((f * PAGE_SIZE) >> 20),
               (unsigned long)((t * PAGE_SIZE) >> 20));
     shell_print(b);
+}
+
+static void cmd_heap(int argc, char **argv) {
+    const char *sub = argc > 1 ? argv[1] : "";
+    if (!strcmp(sub, "check")) {
+        int f = kheap_check(1);
+        char b[80];
+        ksnprintf(b, sizeof(b), "heap check: %d fault(s) found (details on serial)", f);
+        shell_print(b);
+    } else if (!strcmp(sub, "leaks")) {
+        kheap_dump(shell_print, KHEAP_DUMP_SITES);
+    } else if (!strcmp(sub, "classes")) {
+        kheap_dump(shell_print, KHEAP_DUMP_CLASSES);
+    } else {
+        kheap_dump(shell_print, KHEAP_DUMP_SUMMARY);
+    }
 }
 
 static void cmd_ls(void) {
@@ -656,6 +673,7 @@ static void run_command(char *line) {
         shell_print(buf);
     }
     else if (!strcmp(argv[0], "free"))    cmd_free();
+    else if (!strcmp(argv[0], "heap"))    cmd_heap(argc, argv);
     else if (!strcmp(argv[0], "ls") || !strcmp(argv[0], "dir"))
                                           cmd_ls();
     else if (!strcmp(argv[0], "cat") || !strcmp(argv[0], "type"))

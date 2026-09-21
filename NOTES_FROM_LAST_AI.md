@@ -133,3 +133,32 @@ Only `net.c`, `net_proto.c`, `net.h` and `app_network.c` changed; see
 - `wm_create` returning 0 (17th window) is now checked in the
   launchers the agents touched; a few app launchers may still ignore
   it (harmless leak of one state struct).
+
+## v3.2 addendum — the heap is real now
+
+The user's roadmap after v3.1 was: (1) real allocator, (2) apps as
+user-space processes, (3) libc, then filesystem / lwIP TCP + HTTP
+server / observability, skipping drivers and CI, with a stop after each
+numbered item. v3.2 is item 1. Everything you need is in `STABILITY.md`
+("v3.2 hardening — the kernel heap") and `versions/v3.2/changes.md`;
+the points that bite when you touch code next:
+
+- **`kfree` frees.** The "kfree is still a no-op" bullet above is
+  history. If you keep a pointer to an app state after its
+  `WM_EVT_CLOSE`, that is now a use-after-free — the watchdog's light
+  `kheap_check` will log a `CHECK write after free` line if you write
+  through it.
+- **`kmalloc` zero-fills** (deliberately, see STABILITY.md). Don't
+  "optimise" that away without auditing every caller.
+- **Large blocks (> 4 KiB payload) are page runs from the PMM** and go
+  back on free. That is what user-space process memory (item 2) should
+  build on: `pmm_alloc_contig` / `pmm_free_contig` for page tables and
+  address-space chunks, not `kmalloc`.
+- **Guards are address-keyed**; if you ever move a block (you shouldn't)
+  the trailer must be rewritten (`krealloc` does this).
+- **Run `tools/test_kheap.c` under ASan** after any allocator change;
+  it is the regression test for every detector.
+- The watchdog heartbeat now reads
+  `heap=usedK/totalK live=N faults=F`. `faults` must stay 0 across the
+  smoke script and the Paint churn script; a non-zero value is a bug in
+  whatever ran, not in the heap.

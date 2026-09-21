@@ -1,6 +1,31 @@
                        SmolOS — changelog
                        ==================
 
+v3.2 — real kernel heap
+------------------------
+  * kfree works. The bump allocator (whose kfree was a no-op, so every
+    closed app leaked its state and Paint leaked 576 KiB per open) is
+    replaced by src/kernel/kheap.c: 16 size-class free lists carved
+    from 64 KiB arenas, large blocks (> 4 KiB) taken from and returned
+    to the PMM, 32-byte block headers with address-keyed front guards
+    and an 8-byte trailer guard, 0xDD poison on free, zero-fill on
+    allocation, per-class and per-call-site leak counters, krealloc
+    and ksize.
+  * Misuse is detected and survived, never trusted: double free,
+    foreign pointer, buffer overflow (on free and by the walker),
+    write after free (poison check), free-list corruption. Each is
+    counted and logged on serial with the caller address.
+  * New shell command `heap` (summary), `heap classes`, `heap leaks`
+    (live blocks by allocation site), `heap check` (deep walk). The
+    watchdog heartbeat now runs a light integrity walk every 30 s and
+    prints live block and fault counts.
+  * Dialog completion callbacks are bound to the owner window's
+    handler as well as its state pointer (freed state addresses are
+    now recycled).
+  * New host test tools/test_kheap.c (ASan/UBSan): 300 k random ops,
+    Paint-style churn, every detector exercised.
+  * Same desktop, apps and disk layout as v3.1.
+
 v3.1 — network path hardening
 ------------------------------
   * ARP cache can no longer be poisoned by unsolicited ARP or passive
