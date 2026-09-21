@@ -7,8 +7,9 @@
 #include "wm.h"
 
 typedef struct {
-    int last_note;
-    int playing;
+    int      last_note;
+    int      playing;
+    uint64_t note_off_tick;   // PIT tick to silence a manual note (0 = idle)
 } mb_state_t;
 
 #define BASE_MIDI 60     // middle C
@@ -84,7 +85,6 @@ static const note_t *g_play_score = 0;
 
 static void play_task(void *arg) {
     (void)arg;
-    g_play_active = 1;
     const note_t *p = g_play_score;
     if (p) {
         for (int i = 0; p[i].ms != 0; i++) {
@@ -104,8 +104,11 @@ static void play_task(void *arg) {
 
 static void start_tune(const note_t *score) {
     if (g_play_active) return;
+    // Claim the player here, not in the task: two quick key presses
+    // would otherwise both get past the check and spawn two tasks.
+    g_play_active = 1;
     g_play_score = score;
-    task_spawn_kernel("musicbox", play_task, 0);
+    if (!task_spawn_kernel("musicbox", play_task, 0)) g_play_active = 0;
 }
 
 // 12-key on-screen keyboard.
@@ -196,15 +199,23 @@ static int mb_event(window_t *w, wm_msg_t *m) {
             int st = key_to_semitone(c);
             if (st >= 0) {
                 s->last_note = st;
-                pcspk_beep(pcspk_note_hz(BASE_MIDI + st), 180);
+                // Non-blocking: start the tone now and let the 10 Hz
+                // timer stop it, instead of stalling the desktop 180 ms.
+                pcspk_on(pcspk_note_hz(BASE_MIDI + st));
+                s->note_off_tick = pit_ticks() + 18;   // ~180 ms @ 100 Hz
                 wm_invalidate(w);
             }
             return 0;
         }
         case WM_EVT_TIMER:
+            if (s->note_off_tick && pit_ticks() >= s->note_off_tick) {
+                s->note_off_tick = 0;
+                pcspk_off();
+            }
             wm_invalidate(w);
             return 0;
         case WM_EVT_CLOSE:
+            s->note_off_tick = 0;
             pcspk_off();
             kfree(s);
             return 0;
@@ -218,6 +229,6 @@ void musicbox_launch(void) {
     s->last_note = -1;
     int W = (int)gfx_w(), H = (int)gfx_h();
     int w = 560, h = 320;
-    wm_create("Music Box", (W - w) / 2, (H - h) / 2, w, h,
-              COL_LIGHT_GRAY, mb_event, s);
+    if (!wm_create("Music Box", (W - w) / 2, (H - h) / 2, w, h,
+                   COL_LIGHT_GRAY, mb_event, s)) { kfree(s); return; }
 }

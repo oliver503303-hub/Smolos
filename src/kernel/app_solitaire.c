@@ -34,6 +34,8 @@ typedef struct {
     int     drag_offset_y;
     int     drag_x, drag_y;
     int     won;
+
+    int     lx, ly;           // layout origin, recomputed per event
 } sol_state_t;
 
 static const char *suit_str[] = { "C", "D", "H", "S" };
@@ -86,17 +88,32 @@ static void sol_new(sol_state_t *s) {
     s->won = 0;
 }
 
-static int g_layout_x = 12, g_layout_y = 12;
-
-static void card_pos_stock(int *x, int *y) { *x = g_layout_x;                *y = g_layout_y; }
-static void card_pos_waste(int *x, int *y) { *x = g_layout_x + CARD_W + 12;  *y = g_layout_y; }
-static void card_pos_foundation(int idx, int *x, int *y) {
-    *x = g_layout_x + (3 + idx) * (CARD_W + 12);
-    *y = g_layout_y;
+// Layout origin for the current window geometry. Paint and hit tests
+// both go through this so two instances can't confuse each other.
+static void sol_layout(window_t *w, sol_state_t *s) {
+    int cx, cy, cw, ch;
+    wm_get_content_rect(w, &cx, &cy, &cw, &ch);
+    (void)cw; (void)ch;
+    s->lx = cx + 12;
+    s->ly = cy + 12;
 }
-static void card_pos_tab(int col, int row, int *x, int *y) {
-    *x = g_layout_x + col * (CARD_W + 12);
-    *y = g_layout_y + CARD_H + 16 + row * CARD_GAP_Y;
+
+static void card_pos_stock(sol_state_t *s, int *x, int *y) { *x = s->lx;               *y = s->ly; }
+static void card_pos_waste(sol_state_t *s, int *x, int *y) { *x = s->lx + CARD_W + 12; *y = s->ly; }
+static void card_pos_foundation(sol_state_t *s, int idx, int *x, int *y) {
+    *x = s->lx + (3 + idx) * (CARD_W + 12);
+    *y = s->ly;
+}
+static void card_pos_tab(sol_state_t *s, int col, int row, int *x, int *y) {
+    *x = s->lx + col * (CARD_W + 12);
+    *y = s->ly + CARD_H + 16 + row * CARD_GAP_Y;
+}
+
+// The game is over once all 52 cards sit on the foundations.
+static void sol_check_win(sol_state_t *s) {
+    int total = 0;
+    for (int i = 0; i < 4; i++) total += s->found[i].count;
+    if (total == 52) s->won = 1;
 }
 
 static void draw_card(int x, int y, int card, int face_up) {
@@ -126,22 +143,20 @@ static void draw_empty_slot(int x, int y) {
 static void sol_draw(window_t *w, sol_state_t *s) {
     int cx, cy, cw, ch;
     wm_get_content_rect(w, &cx, &cy, &cw, &ch);
-    g_layout_x = cx + 12;
-    g_layout_y = cy + 12;
     gfx_fill(cx, cy, cw, ch, 0x008000);
 
     int x, y;
     // stock
-    card_pos_stock(&x, &y);
+    card_pos_stock(s, &x, &y);
     if (s->stock.count > 0) draw_card(x, y, 0, 0);
     else                    draw_empty_slot(x, y);
     // waste
-    card_pos_waste(&x, &y);
+    card_pos_waste(s, &x, &y);
     if (s->waste.count > 0) draw_card(x, y, s->waste.cards[s->waste.count - 1], 1);
     else                    draw_empty_slot(x, y);
     // foundations
     for (int i = 0; i < 4; i++) {
-        card_pos_foundation(i, &x, &y);
+        card_pos_foundation(s, i, &x, &y);
         if (s->found[i].count > 0)
             draw_card(x, y, s->found[i].cards[s->found[i].count - 1], 1);
         else {
@@ -154,12 +169,12 @@ static void sol_draw(window_t *w, sol_state_t *s) {
     for (int c = 0; c < 7; c++) {
         pile_t *p = &s->tab[c];
         if (p->count == 0) {
-            card_pos_tab(c, 0, &x, &y);
+            card_pos_tab(s, c, 0, &x, &y);
             draw_empty_slot(x, y);
             continue;
         }
         for (int r = 0; r < p->count; r++) {
-            card_pos_tab(c, r, &x, &y);
+            card_pos_tab(s, c, r, &x, &y);
             draw_card(x, y, p->cards[r], p->face_up[r]);
         }
     }
@@ -189,17 +204,18 @@ static int can_place_on_tab(int card, pile_t *t) {
 
 // Return pile index 0..6 if (mx, my) is over a tab column.
 static int hit_tab(int mx, int my, int *row, sol_state_t *s) {
-    int tab_y0 = g_layout_y + CARD_H + 16;
+    int tab_y0 = s->ly + CARD_H + 16;
     if (my < tab_y0) return -1;
-    int col = (mx - g_layout_x) / (CARD_W + 12);
-    if (col < 0 || col >= 7) return -1;
-    int x0 = g_layout_x + col * (CARD_W + 12);
+    if (mx < s->lx) return -1;
+    int col = (mx - s->lx) / (CARD_W + 12);
+    if (col >= 7) return -1;
+    int x0 = s->lx + col * (CARD_W + 12);
     if (mx < x0 || mx >= x0 + CARD_W) return -1;
     pile_t *p = &s->tab[col];
     if (p->count == 0) { *row = 0; return col; }
     for (int r = p->count - 1; r >= 0; r--) {
         int rx, ry;
-        card_pos_tab(col, r, &rx, &ry);
+        card_pos_tab(s, col, r, &rx, &ry);
         if (my >= ry && my < ry + CARD_H) { *row = r; return col; }
     }
     return -1;
@@ -207,6 +223,7 @@ static int hit_tab(int mx, int my, int *row, sol_state_t *s) {
 
 static int sol_event(window_t *w, wm_msg_t *m) {
     sol_state_t *s = (sol_state_t *)w->user;
+    sol_layout(w, s);
 
     switch (m->type) {
         case WM_EVT_PAINT: sol_draw(w, s); return 0;
@@ -214,7 +231,7 @@ static int sol_event(window_t *w, wm_msg_t *m) {
             int mx = m->x, my = m->y;
             int x, y;
             // stock click -> deal to waste
-            card_pos_stock(&x, &y);
+            card_pos_stock(s, &x, &y);
             if (mx >= x && mx < x + CARD_W && my >= y && my < y + CARD_H) {
                 if (s->stock.count > 0) {
                     int8_t c; int up;
@@ -232,7 +249,7 @@ static int sol_event(window_t *w, wm_msg_t *m) {
                 return 0;
             }
             // waste click -> auto-move to foundation if possible
-            card_pos_waste(&x, &y);
+            card_pos_waste(s, &x, &y);
             if (mx >= x && mx < x + CARD_W && my >= y && my < y + CARD_H && s->waste.count > 0) {
                 int top = s->waste.cards[s->waste.count - 1];
                 for (int i = 0; i < 4; i++) {
@@ -240,6 +257,7 @@ static int sol_event(window_t *w, wm_msg_t *m) {
                         int8_t c; int up;
                         pile_pop(&s->waste, &c, &up);
                         pile_push(&s->found[i], c, 1);
+                        sol_check_win(s);
                         wm_invalidate(w);
                         return 0;
                     }
@@ -250,6 +268,7 @@ static int sol_event(window_t *w, wm_msg_t *m) {
                         int8_t c; int up;
                         pile_pop(&s->waste, &c, &up);
                         pile_push(&s->tab[t], c, 1);
+                        sol_check_win(s);
                         wm_invalidate(w);
                         return 0;
                     }
@@ -276,6 +295,7 @@ static int sol_event(window_t *w, wm_msg_t *m) {
                             // flip new top if needed
                             if (p->count > 0 && !p->face_up[p->count - 1])
                                 p->face_up[p->count - 1] = 1;
+                            sol_check_win(s);
                             wm_invalidate(w);
                             return 0;
                         }
@@ -288,16 +308,13 @@ static int sol_event(window_t *w, wm_msg_t *m) {
                             pile_push(&s->tab[t], top, 1);
                             if (p->count > 0 && !p->face_up[p->count - 1])
                                 p->face_up[p->count - 1] = 1;
+                            sol_check_win(s);
                             wm_invalidate(w);
                             return 0;
                         }
                     }
                 }
             }
-            // check win
-            int total = 0;
-            for (int i = 0; i < 4; i++) total += s->found[i].count;
-            if (total == 52) s->won = 1;
             return 0;
         }
         case WM_EVT_KEY:
@@ -316,6 +333,6 @@ void solitaire_launch(void) {
     int w = 7 * (CARD_W + 12) + 24;
     int h = CARD_H + 16 + 19 * CARD_GAP_Y + 24 + WM_TITLE_H;
     if (h > H - WM_TASKBAR_H - 40) h = H - WM_TASKBAR_H - 40;
-    wm_create("Solitaire", (W - w) / 2, (H - h) / 2 - 30,
-              w, h, 0x008000, sol_event, s);
+    if (!wm_create("Solitaire", (W - w) / 2, (H - h) / 2 - 30,
+                   w, h, 0x008000, sol_event, s)) { kfree(s); return; }
 }

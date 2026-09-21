@@ -33,10 +33,33 @@ typedef struct {
     int       scroll;
     ex_view_t view;
     char      addr[80];
+    int       last_row;          // per-window double-click tracking
+    uint64_t  last_tick;
 } ex_state_t;
 
 static int ex_count(fs_file_t **files, int max) {
     return fs_list(files, max);
+}
+
+// Y of the first list row. The Details view reserves a header row, so
+// the painter and the hit-test have to agree on this or clicks select
+// the wrong file.
+static int ex_rows_top(const ex_state_t *s, int ly) {
+    return ly + (s->view == VIEW_DETAILS ? 22 : 4) - s->scroll * ROW_H;
+}
+
+// Select `row` and open it when this is the second click on it.
+static void ex_pick(window_t *w, ex_state_t *s, fs_file_t **files,
+                    int n, int row) {
+    if (row < 0 || row >= n) return;
+    int prev = s->selected;
+    s->selected = row;
+    uint64_t now = pit_ticks();
+    if (s->last_row == row && now - s->last_tick < 50 && prev == row)
+        open_file_smart(files[row]);
+    s->last_row = row;
+    s->last_tick = now;
+    wm_invalidate(w);
 }
 
 static void ex_draw(window_t *w, ex_state_t *s) {
@@ -79,7 +102,7 @@ static void ex_draw(window_t *w, ex_state_t *s) {
             gfx_text(cx + cw / 2,       ly + 6, "Size",   COL_BLACK, COL_LIGHT_GRAY, 1);
             gfx_text(cx + cw / 2 + 80,  ly + 6, "Type",   COL_BLACK, COL_LIGHT_GRAY, 1);
         }
-        int row_y = ly + (s->view == VIEW_DETAILS ? 22 : 4) - s->scroll * ROW_H;
+        int row_y = ex_rows_top(s, ly);
         for (int i = 0; i < n; i++) {
             int yy = row_y + i * ROW_H;
             if (yy < ly + 2 || yy + ROW_H > ly + lh - 2) continue;
@@ -161,18 +184,21 @@ static int ex_event(window_t *w, wm_msg_t *m) {
             if (m->y >= ly && m->y < ly + lh) {
                 fs_file_t *files[FS_MAX_FILES];
                 int n = ex_count(files, FS_MAX_FILES);
-                int row = (m->y - ly - 4) / ROW_H;
-                if (row >= 0 && row < n) {
-                    static int last_row = -1;
-                    static uint64_t last_tick;
-                    int prev = s->selected;
-                    s->selected = row;
-                    uint64_t now = pit_ticks();
-                    if (last_row == row && now - last_tick < 50 && prev == row) {
-                        open_file_smart(files[row]);
-                    }
-                    last_row = row; last_tick = now;
-                    wm_invalidate(w);
+                if (s->view == VIEW_LARGE) {
+                    // mirrors the 80x80 icon grid drawn above
+                    int per_row = (cw - 16) / 80;
+                    if (per_row < 1) per_row = 1;
+                    int ox = m->x - (cx + 8);
+                    int oy = m->y - (ly + 8);
+                    if (ox < 0 || oy < 0) return 0;
+                    int col = ox / 80, row = oy / 80;
+                    if (col >= per_row) return 0;
+                    if (ly + 8 + row * 80 + 80 > ly + lh) return 0;
+                    ex_pick(w, s, files, n, row * per_row + col);
+                } else {
+                    int off = m->y - ex_rows_top(s, ly);
+                    if (off < 0) return 0;      // header row / above list
+                    ex_pick(w, s, files, n, off / ROW_H);
                 }
             }
             return 0;
@@ -195,13 +221,14 @@ void explorer_launch(void) {
     if (!s) return;
     s->selected = 0;
     s->view = VIEW_DETAILS;
+    s->last_row = -1;
     int n = 0;
     while ("C:\\"[n]) { s->addr[n] = "C:\\"[n]; n++; }
     s->addr[n] = 0;
     int W = (int)gfx_w(), H = (int)gfx_h();
     int w = 600, h = 380;
-    wm_create("Exploring - C:\\", (W - w) / 2 + 30, (H - h) / 2 - 40,
-              w, h, COL_LIGHT_GRAY, ex_event, s);
+    if (!wm_create("Exploring - C:\\", (W - w) / 2 + 30, (H - h) / 2 - 40,
+                   w, h, COL_LIGHT_GRAY, ex_event, s)) { kfree(s); return; }
 }
 
 // "My Computer" reuses Explorer.
@@ -228,8 +255,8 @@ void recyclebin_launch(void) {
     rb_state_t *s = (rb_state_t *)kzalloc(sizeof(*s));
     if (!s) return;
     int W = (int)gfx_w(), H = (int)gfx_h();
-    wm_create("Recycle Bin", (W - 380) / 2, (H - 220) / 2,
-              380, 220, COL_LIGHT_GRAY, rb_event, s);
+    if (!wm_create("Recycle Bin", (W - 380) / 2, (H - 220) / 2,
+                   380, 220, COL_LIGHT_GRAY, rb_event, s)) { kfree(s); return; }
 }
 
 // Network Neighborhood lives in app_network.c.
@@ -309,6 +336,6 @@ void find_launch(void) {
     fd_state_t *s = (fd_state_t *)kzalloc(sizeof(*s));
     if (!s) return;
     int W = (int)gfx_w(), H = (int)gfx_h();
-    wm_create("Find: Files named", (W - 480) / 2, (H - 320) / 2,
-              480, 320, COL_LIGHT_GRAY, fd_event, s);
+    if (!wm_create("Find: Files named", (W - 480) / 2, (H - 320) / 2,
+                   480, 320, COL_LIGHT_GRAY, fd_event, s)) { kfree(s); return; }
 }

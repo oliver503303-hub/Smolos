@@ -25,16 +25,16 @@ static const tour_page_t pages[MAX_PAGES] = {
      "Click Skip to close the wizard at any time.",
      COL_BLUE},
     {"The Desktop",
-     "The aubergine background you're staring at is your\n"
-     "desktop. Right-click it to get a context menu.\n"
+     "The green hills and blue sky behind this window are\n"
+     "your desktop. Right-click it to get a context menu.\n"
      "Double-click any icon to launch the app.\n"
      "Drag any window's title bar to move it.",
-     COL_AUBERGINE},
+     COL_XP_TITLE_A},
     {"The Start Menu",
-     "Click the Start button at the bottom-left to\n"
-     "open the Start menu. Hover over Programs to\n"
-     "see every app on the system. The Documents\n"
-     "submenu lists files in the in-memory C: drive.",
+     "Click the green start button at the bottom-left\n"
+     "to open the Start menu. Pinned programs are on\n"
+     "the left, places and settings on the right, and\n"
+     "All Programs lists every app on the system.",
      COL_GREEN},
     {"Apps & Games",
      "SmolOS ships with Notepad, WordPad, Paint,\n"

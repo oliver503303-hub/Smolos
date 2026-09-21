@@ -18,6 +18,7 @@ typedef struct {
     uint64_t reveal_tick;
     int      pending_close;
     uint32_t rng;
+    int      bx, by;          // screen origin of the card grid
 } mm_state_t;
 
 static const color_t pair_color[8] = {
@@ -45,17 +46,13 @@ static void mm_new(mm_state_t *s) {
     s->pending_close = 0;
 }
 
-static int g_bx, g_by;
-
 static void mm_draw(window_t *w, mm_state_t *s) {
     int cx, cy, cw, ch;
     wm_get_content_rect(w, &cx, &cy, &cw, &ch);
     gfx_fill(cx, cy, cw, ch, COL_LIGHT_GRAY);
-    g_bx = cx + (cw - MM_C * MM_CELL) / 2;
-    g_by = cy + 12;
     for (int i = 0; i < MM_CARDS; i++) {
-        int xx = g_bx + (i % MM_C) * MM_CELL;
-        int yy = g_by + (i / MM_C) * MM_CELL;
+        int xx = s->bx + (i % MM_C) * MM_CELL;
+        int yy = s->by + (i / MM_C) * MM_CELL;
         if (s->matched[i]) {
             gfx_fill(xx + 2, yy + 2, MM_CELL - 4, MM_CELL - 4, COL_LIGHT_GRAY);
         } else if (s->flipped[i]) {
@@ -74,6 +71,12 @@ static void mm_draw(window_t *w, mm_state_t *s) {
 
 static int mm_event(window_t *w, wm_msg_t *m) {
     mm_state_t *s = (mm_state_t *)w->user;
+    int cx, cy, cw, ch;
+    wm_get_content_rect(w, &cx, &cy, &cw, &ch);
+    (void)ch;
+    s->bx = cx + (cw - MM_C * MM_CELL) / 2;
+    s->by = cy + 12;
+
     switch (m->type) {
         case WM_EVT_PAINT: mm_draw(w, s); return 0;
         case WM_EVT_TIMER:
@@ -87,9 +90,10 @@ static int mm_event(window_t *w, wm_msg_t *m) {
             return 0;
         case WM_EVT_MOUSE_DOWN: {
             if (s->pending_close) return 0;
-            int gx = (m->x - g_bx) / MM_CELL;
-            int gy = (m->y - g_by) / MM_CELL;
-            if (gx < 0 || gx >= MM_C || gy < 0 || gy >= MM_R) return 0;
+            int ox = m->x - s->bx, oy = m->y - s->by;
+            if (ox < 0 || oy < 0) return 0;
+            int gx = ox / MM_CELL, gy = oy / MM_CELL;
+            if (gx >= MM_C || gy >= MM_R) return 0;
             int i = gy * MM_C + gx;
             if (s->matched[i] || s->flipped[i]) return 0;
             s->flipped[i] = 1;
@@ -126,6 +130,6 @@ void memorymatch_launch(void) {
     int W = (int)gfx_w(), H = (int)gfx_h();
     int w = MM_C * MM_CELL + 28;
     int h = MM_R * MM_CELL + 56 + WM_TITLE_H;
-    wm_create("Memory Match", (W - w) / 2, (H - h) / 2 - 20,
-              w, h, COL_LIGHT_GRAY, mm_event, s);
+    if (!wm_create("Memory Match", (W - w) / 2, (H - h) / 2 - 20,
+                   w, h, COL_LIGHT_GRAY, mm_event, s)) { kfree(s); return; }
 }

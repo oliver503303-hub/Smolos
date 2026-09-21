@@ -28,6 +28,10 @@ typedef struct {
     int     start_x, start_y;
     int     last_x, last_y;
     int     thickness;
+    // layout origins, recomputed from the content rect on every event
+    int     tool_x, tool_y;
+    int     pal_x,  pal_y;
+    int     canvas_x, canvas_y;
     color_t pixels[CANVAS_H][CANVAS_W];
 } pt_state_t;
 
@@ -42,10 +46,6 @@ static const color_t palette[28] = {
     0x000080,  0x400080, 0x808080,   0x804040,
     0x404040,  0x808080,
 };
-
-static int  g_tool_x, g_tool_y;        // top-left of toolbar
-static int  g_pal_x,  g_pal_y;
-static int  g_canvas_x, g_canvas_y;
 
 static color_t pt_get(pt_state_t *s, int x, int y) {
     if (x < 0 || y < 0 || x >= CANVAS_W || y >= CANVAS_H) return COL_WHITE;
@@ -149,7 +149,7 @@ static const char *tool_names[TL_COUNT] = {
 };
 
 static void draw_tools(pt_state_t *s) {
-    int x = g_tool_x, y = g_tool_y;
+    int x = s->tool_x, y = s->tool_y;
     for (int i = 0; i < TL_COUNT; i++) {
         int tx = x + (i % 2) * 32;
         int ty = y + (i / 2) * 32;
@@ -162,35 +162,43 @@ static void draw_tools(pt_state_t *s) {
 
 static void draw_palette(pt_state_t *s) {
     for (int i = 0; i < 28; i++) {
-        int px = g_pal_x + (i % PALETTE_COLS) * 18;
-        int py = g_pal_y + (i / PALETTE_COLS) * 18;
+        int px = s->pal_x + (i % PALETTE_COLS) * 18;
+        int py = s->pal_y + (i / PALETTE_COLS) * 18;
         gfx_fill(px, py, 16, 16, palette[i]);
         gfx_rect(px, py, 16, 16, COL_BLACK);
         if (palette[i] == s->fg) gfx_dotted_rect(px - 1, py - 1, 18, 18, COL_WHITE);
     }
     // active swatch
-    gfx_fill(g_pal_x - 36, g_pal_y, 12, 12, s->fg);
-    gfx_rect(g_pal_x - 36, g_pal_y, 12, 12, COL_BLACK);
-    gfx_fill(g_pal_x - 28, g_pal_y + 6, 12, 12, s->bg);
-    gfx_rect(g_pal_x - 28, g_pal_y + 6, 12, 12, COL_BLACK);
+    gfx_fill(s->pal_x - 36, s->pal_y, 12, 12, s->fg);
+    gfx_rect(s->pal_x - 36, s->pal_y, 12, 12, COL_BLACK);
+    gfx_fill(s->pal_x - 28, s->pal_y + 6, 12, 12, s->bg);
+    gfx_rect(s->pal_x - 28, s->pal_y + 6, 12, 12, COL_BLACK);
 }
 
 static void blit_canvas(pt_state_t *s) {
     for (int y = 0; y < CANVAS_H; y++)
         for (int x = 0; x < CANVAS_W; x++)
-            gfx_put_px(g_canvas_x + x, g_canvas_y + y, s->pixels[y][x]);
+            gfx_put_px(s->canvas_x + x, s->canvas_y + y, s->pixels[y][x]);
+}
+
+// Layout origins for the current window geometry. Paint and hit tests
+// both go through this so two instances can't confuse each other.
+static void pt_layout(window_t *w, pt_state_t *s) {
+    int cx, cy, cw, ch;
+    wm_get_content_rect(w, &cx, &cy, &cw, &ch);
+    (void)cw;
+    s->tool_x = cx + 6;
+    s->tool_y = cy + 6;
+    s->pal_x  = cx + 110;
+    s->pal_y  = cy + ch - 40;
+    s->canvas_x = cx + 80;
+    s->canvas_y = cy + 6;
 }
 
 static void draw_chrome(window_t *w, pt_state_t *s) {
     int cx, cy, cw, ch;
     wm_get_content_rect(w, &cx, &cy, &cw, &ch);
-    g_tool_x = cx + 6;
-    g_tool_y = cy + 6;
-    g_pal_x  = cx + 110;
-    g_pal_y  = cy + ch - 40;
-    g_canvas_x = cx + 80;
-    g_canvas_y = cy + 6;
-    wm_draw_panel_sunken(g_canvas_x - 2, g_canvas_y - 2, CANVAS_W + 4, CANVAS_H + 4);
+    wm_draw_panel_sunken(s->canvas_x - 2, s->canvas_y - 2, CANVAS_W + 4, CANVAS_H + 4);
     blit_canvas(s);
     draw_tools(s);
     draw_palette(s);
@@ -210,9 +218,9 @@ static void pt_save(const char *name, void *user) {
     wm_msgbox("Paint", "Saved (truncated to ramfs cap of 4 KiB).");
 }
 
-static int pt_in_canvas(int mx, int my, int *cx, int *cy) {
-    if (mx < g_canvas_x || my < g_canvas_y) return 0;
-    int x = mx - g_canvas_x, y = my - g_canvas_y;
+static int pt_in_canvas(pt_state_t *s, int mx, int my, int *cx, int *cy) {
+    if (mx < s->canvas_x || my < s->canvas_y) return 0;
+    int x = mx - s->canvas_x, y = my - s->canvas_y;
     if (x >= CANVAS_W || y >= CANVAS_H) return 0;
     *cx = x; *cy = y;
     return 1;
@@ -220,13 +228,14 @@ static int pt_in_canvas(int mx, int my, int *cx, int *cy) {
 
 static int pt_event(window_t *w, wm_msg_t *m) {
     pt_state_t *s = (pt_state_t *)w->user;
+    pt_layout(w, s);
     switch (m->type) {
         case WM_EVT_PAINT: draw_chrome(w, s); return 0;
         case WM_EVT_MOUSE_DOWN: {
             // tool select?
             for (int i = 0; i < TL_COUNT; i++) {
-                int tx = g_tool_x + (i % 2) * 32;
-                int ty = g_tool_y + (i / 2) * 32;
+                int tx = s->tool_x + (i % 2) * 32;
+                int ty = s->tool_y + (i / 2) * 32;
                 if (m->x >= tx && m->x < tx + 30 && m->y >= ty && m->y < ty + 30) {
                     s->tool = (pt_tool_t)i;
                     wm_invalidate(w);
@@ -235,8 +244,8 @@ static int pt_event(window_t *w, wm_msg_t *m) {
             }
             // palette select?
             for (int i = 0; i < 28; i++) {
-                int px = g_pal_x + (i % PALETTE_COLS) * 18;
-                int py = g_pal_y + (i / PALETTE_COLS) * 18;
+                int px = s->pal_x + (i % PALETTE_COLS) * 18;
+                int py = s->pal_y + (i / PALETTE_COLS) * 18;
                 if (m->x >= px && m->x < px + 16 && m->y >= py && m->y < py + 16) {
                     if (m->button == 2) s->bg = palette[i];
                     else                s->fg = palette[i];
@@ -246,7 +255,7 @@ static int pt_event(window_t *w, wm_msg_t *m) {
             }
             // canvas click
             int cx, cy;
-            if (pt_in_canvas(m->x, m->y, &cx, &cy)) {
+            if (pt_in_canvas(s, m->x, m->y, &cx, &cy)) {
                 s->drawing = 1;
                 s->start_x = cx; s->start_y = cy;
                 s->last_x  = cx; s->last_y  = cy;
@@ -261,10 +270,23 @@ static int pt_event(window_t *w, wm_msg_t *m) {
             }
             return 0;
         }
+        case WM_EVT_MOUSE_MOVE: {
+            // freehand: keep laying down segments while the button is held
+            if (!s->drawing) return 0;
+            if (s->tool != TL_PENCIL && s->tool != TL_BRUSH) return 0;
+            int cx, cy;
+            if (!pt_in_canvas(s, m->x, m->y, &cx, &cy)) return 0;
+            color_t c = s->fg;
+            pt_line(s, s->last_x, s->last_y, cx, cy, c);
+            if (s->tool == TL_BRUSH) pt_rect(s, cx - 2, cy - 2, cx + 2, cy + 2, c, 1);
+            s->last_x = cx; s->last_y = cy;
+            wm_invalidate(w);
+            return 0;
+        }
         case WM_EVT_MOUSE_UP: {
             if (!s->drawing) return 0;
             int cx, cy;
-            if (pt_in_canvas(m->x, m->y, &cx, &cy)) {
+            if (pt_in_canvas(s, m->x, m->y, &cx, &cy)) {
                 color_t c = s->fg;
                 if (s->tool == TL_LINE)       pt_line(s, s->start_x, s->start_y, cx, cy, c);
                 else if (s->tool == TL_RECT)  pt_rect(s, s->start_x, s->start_y, cx, cy, c, 0);
@@ -293,6 +315,10 @@ static int pt_event(window_t *w, wm_msg_t *m) {
                 wm_invalidate(w);
             }
             return 0;
+        case WM_EVT_BLUR:
+            // a release outside the window never reaches us as MOUSE_UP
+            s->drawing = 0;
+            return 0;
         case WM_EVT_CLOSE: kfree(s); return 0;
         default: return 0;
     }
@@ -316,7 +342,7 @@ void paint_launch(void) {
     int W = (int)gfx_w(), H = (int)gfx_h();
     int w = CANVAS_W + 130;
     int h = CANVAS_H + 100;
-    wm_create("untitled - Paint",
-              (W - w) / 2, (H - h) / 2 - 20,
-              w, h, COL_LIGHT_GRAY, pt_event, s);
+    if (!wm_create("untitled - Paint",
+                   (W - w) / 2, (H - h) / 2 - 20,
+                   w, h, COL_LIGHT_GRAY, pt_event, s)) { kfree(s); return; }
 }

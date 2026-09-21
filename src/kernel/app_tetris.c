@@ -191,8 +191,9 @@ static int tt_event(window_t *w, wm_msg_t *m) {
         case WM_EVT_PAINT: tt_draw(w, s); return 0;
         case WM_EVT_TIMER: {
             uint64_t now = pit_ticks();
-            uint64_t drop_interval = 50 - 4 * s->level;
-            if (drop_interval < 5) drop_interval = 5;
+            int iv = 50 - 4 * s->level;
+            if (iv < 5) iv = 5;
+            uint64_t drop_interval = (uint64_t)iv;
             if (now - s->fall_tick >= drop_interval) {
                 s->fall_tick = now;
                 tt_step(s);
@@ -206,6 +207,7 @@ static int tt_event(window_t *w, wm_msg_t *m) {
                     for (int x = 0; x < BW; x++) s->board[y][x] = 0;
                 s->score = s->lines = s->level = 0;
                 s->gameover = 0;
+                s->paused   = 0;
                 tt_load(s, tt_rand(s) % 7);
                 s->next_type = tt_rand(s) % 7;
             } else if (m->ch == 'a' || m->ch == 'A') {
@@ -241,6 +243,6 @@ void tetris_launch(void) {
     int w = BW * BLOCK + 250;
     int h = BH * BLOCK + 50 + WM_TITLE_H;
     if (h > H - WM_TASKBAR_H - 40) h = H - WM_TASKBAR_H - 40;
-    wm_create("Tetris", (W - w) / 2, (H - h) / 2 - 30,
-              w, h, COL_LIGHT_GRAY, tt_event, s);
+    if (!wm_create("Tetris", (W - w) / 2, (H - h) / 2 - 30,
+                   w, h, COL_LIGHT_GRAY, tt_event, s)) { kfree(s); return; }
 }

@@ -24,11 +24,10 @@ static int about_event(window_t *w, wm_msg_t *m) {
     int bx = cx + cw - bw - 14, by = cy + ch - bh - 14;
     switch (m->type) {
         case WM_EVT_PAINT:
-            // Aubergine "Ubuntu logo" tile on the left.
-            gfx_fill(cx + 14, cy + 14, 80, 80, COL_AUBERGINE);
-            gfx_fill(cx + 32, cy + 26, 12, 12, COL_UBUNTU_ORANGE);
-            gfx_fill(cx + 56, cy + 50, 12, 12, COL_UBUNTU_ORANGE);
-            gfx_fill(cx + 32, cy + 74, 12, 12, COL_UBUNTU_ORANGE);
+            // Blue orb logo tile on the left.
+            gfx_fill_round(cx + 14, cy + 14, 80, 80, 8, 0x1E5CD8);
+            gfx_gradient_v_round(cx + 16, cy + 16, 76, 76, 8, 3, 0x6FB8FF, 0x1A4FC0);
+            gfx_text_t(cx + 42, cy + 42, "S", COL_WHITE, 3);
             gfx_text(cx + 110, cy + 18, SMOLOS_NAME, COL_BLACK, w->bg, 2);
             {
                 char ver_line[64];
@@ -40,7 +39,7 @@ static int about_event(window_t *w, wm_msg_t *m) {
             }
             gfx_text(cx + 110, cy + 56, "(C) 2026 Oliver", COL_BLACK, w->bg, 1);
             wm_draw_separator_h(cx + 14, cy + 110, cw - 28);
-            gfx_text(cx + 14, cy + 124, "Ubuntu-inspired theme; not affiliated with Canonical.",
+            gfx_text(cx + 14, cy + 124, "Classic-XP-inspired theme; not affiliated with Microsoft.",
                      COL_BLACK, w->bg, 1);
             gfx_text(cx + 14, cy + 138, "MIT license. Source on GitHub.", COL_BLACK, w->bg, 1);
             wm_draw_separator_h(cx + 14, cy + 168, cw - 28);
@@ -223,7 +222,7 @@ typedef struct {
     int  bg_choice;      // 0..3
 } disp_state_t;
 
-static const char *bg_names[] = { "(None)", "Plus Teal", "Bricks", "Stars" };
+static const char *bg_names[] = { "(None)", "Rolling Hills (CC0)", "Bricks", "Stars" };
 
 static int disp_event(window_t *w, wm_msg_t *m) {
     disp_state_t *s = (disp_state_t *)w->user;
@@ -282,7 +281,7 @@ static int disp_event(window_t *w, wm_msg_t *m) {
                          COL_BLACK, COL_LIGHT_GRAY, 1);
             } else if (s->tab == 2) {
                 gfx_text(cx + 24, body_y + 14,
-                         "Scheme: Windows Standard",
+                         "Scheme: SmolOS Blue (Luna-inspired)",
                          COL_BLACK, COL_LIGHT_GRAY, 1);
             } else {
                 gfx_text(cx + 24, body_y + 14,

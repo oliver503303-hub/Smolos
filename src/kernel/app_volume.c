@@ -72,7 +72,9 @@ static int vol_event(window_t *w, wm_msg_t *m) {
                 int sh = ch - 100;
                 if (m->x >= sx - 8 && m->x < sx + 20 &&
                     m->y >= sy && m->y < sy + sh) {
-                    int v = (sy + sh - 10 - m->y) * 100 / (sh - 16);
+                    int span = sh - 16;
+                    if (span <= 0) return 0;   // window collapsed: no room
+                    int v = (sy + sh - 10 - m->y) * 100 / span;
                     if (v < 0) v = 0;
                     if (v > 100) v = 100;
                     *vals[i] = v;
@@ -99,6 +101,9 @@ void volume_launch(void) {
     s->master = s->wave = s->midi = s->cd = 80;
     s->mic    = 50;
     int W = (int)gfx_w(), H = (int)gfx_h();
-    wm_create("Volume Control", (W - 500) / 2, (H - 280) / 2,
-              500, 280, COL_LIGHT_GRAY, vol_event, s);
+    window_t *w = wm_create("Volume Control", (W - 500) / 2, (H - 280) / 2,
+                            500, 280, COL_LIGHT_GRAY, vol_event, s);
+    if (!w) { kfree(s); return; }
+    w->min_w = 300;
+    w->min_h = 200;
 }

@@ -62,6 +62,7 @@ static void np_load(np_state_t *s, const char *name) {
     s->len = n;
     s->buf[n] = 0;
     s->cur = 0;
+    s->scroll = 0;
     s->modified = 0;
     int k = 0;
     while (name[k] && k < (int)sizeof(s->filename) - 1) { s->filename[k] = name[k]; k++; }
@@ -77,6 +78,33 @@ static void np_save(np_state_t *s) {
 // ---------- Drawing ----------
 #define LINE_H   12
 #define COL_W    8
+
+// Display row of the caret, using the same soft-wrap rule as np_draw.
+static int np_caret_display_row(np_state_t *s, int max_cols) {
+    int row = 0, col = 0;
+    for (int i = 0; i < s->cur && i < s->len; i++) {
+        if (s->buf[i] == '\n') { row++; col = 0; continue; }
+        if (max_cols > 1 && col >= max_cols - 1) { row++; col = 0; }
+        else col++;
+    }
+    return row;
+}
+
+// Scroll the text pane so the caret's row stays visible.
+static void np_follow_caret(window_t *w, np_state_t *s) {
+    int cx, cy, cw, ch;
+    wm_get_content_rect(w, &cx, &cy, &cw, &ch);
+    (void)cx; (void)cy;
+    int th = ch - NP_MENU_H - 28;
+    int tw = cw - 12;
+    int max_rows = th / LINE_H;
+    int max_cols = tw / COL_W;
+    if (max_rows < 1) max_rows = 1;
+    int row = np_caret_display_row(s, max_cols);
+    if (row < s->scroll) s->scroll = row;
+    if (row >= s->scroll + max_rows) s->scroll = row - max_rows + 1;
+    if (s->scroll < 0) s->scroll = 0;
+}
 
 static void np_draw_menu(window_t *w, np_state_t *s) {
     int cx, cy, cw, ch;
@@ -208,23 +236,23 @@ static int np_menu_click(np_state_t *s, int mx, int my, int cx, int cy) {
         int dmx = cx + 4, dmy = cy + NP_MENU_H + 1;
         int mw = 130;
         if (mx >= dmx && mx < dmx + mw) {
-            int i = (my - dmy - 6) / 18;
-            if (i >= 0 && i < 5) {
-                s->menu_open = 0;
-                switch (i) {
-                    case 0: s->len = 0; s->buf[0] = 0; s->cur = 0;
-                            s->filename[0] = 0; s->modified = 0; break;
-                    case 1: g_pending_ns = s; wm_prompt("Open", "File name:", "", np_do_open, s); break;
-                    case 2:
-                        if (!s->filename[0])
-                            wm_prompt("Save As", "File name:", "", np_do_saveas, s);
-                        else np_save(s);
-                        break;
-                    case 3: wm_prompt("Save As", "File name:", s->filename, np_do_saveas, s); break;
-                    case 4: /* exit handled by caller (close window) */ return 2;
-                }
-                return 1;
+            int off_y = my - dmy - 6;
+            if (off_y < 0 || off_y >= 5 * 18) { s->menu_open = 0; return 1; }
+            int i = off_y / 18;
+            s->menu_open = 0;
+            switch (i) {
+                case 0: s->len = 0; s->buf[0] = 0; s->cur = 0; s->scroll = 0;
+                        s->filename[0] = 0; s->modified = 0; break;
+                case 1: g_pending_ns = s; wm_prompt("Open", "File name:", "", np_do_open, s); break;
+                case 2:
+                    if (!s->filename[0])
+                        wm_prompt("Save As", "File name:", "", np_do_saveas, s);
+                    else np_save(s);
+                    break;
+                case 3: wm_prompt("Save As", "File name:", s->filename, np_do_saveas, s); break;
+                case 4: /* exit handled by caller (close window) */ return 2;
             }
+            return 1;
         }
     }
     if (s->menu_open == 2) {
@@ -254,6 +282,7 @@ static int np_event(window_t *w, wm_msg_t *m) {
             else if (m->ch == KEY_ENTER) np_insert(s, '\n');
             else if (m->ch == KEY_TAB)   { for (int k = 0; k < 4; k++) np_insert(s, ' '); }
             else if (m->ch >= 0x20 && m->ch <= 0x7E) np_insert(s, m->ch);
+            np_follow_caret(w, s);
             wm_invalidate(w);
             return 0;
         case WM_EVT_MOUSE_DOWN: {
@@ -274,6 +303,7 @@ static int np_event(window_t *w, wm_msg_t *m) {
                 } else { c2++; }
             }
             s->cur = off;
+            np_follow_caret(w, s);
             wm_invalidate(w);
             return 0;
         }
@@ -292,7 +322,10 @@ void notepad_open_file(const char *name) {
     char title[NP_TITLE_LEN];
     ksnprintf(title, sizeof(title), "Notepad - %s",
               name ? name : "(untitled)");
-    wm_create(title, 120, 80, 540, 380, COL_LIGHT_GRAY, np_event, s);
+    if (!wm_create(title, 120, 80, 540, 380, COL_LIGHT_GRAY, np_event, s)) {
+        kfree(s);
+        return;
+    }
 }
 
 void notepad_launch(void) { notepad_open_file(0); }
