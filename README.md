@@ -1,4 +1,4 @@
-# SmolOS — Desktop Edition v3.0 (classic-XP-style)
+# SmolOS — Desktop Edition v3.1 (classic-XP-style)
 
 A small but real custom 64-bit x86 operating system that boots from
 BIOS into a graphical desktop with a working window manager, mouse,
@@ -14,7 +14,11 @@ All icons are drawn procedurally by `tools/gen_icons.py`; nothing is
 copied from any commercial OS. v3.0 also ships a large reliability
 sweep (scheduler, syscall gate, RTC, ATA, SmolFS, window manager and
 ~40 app-level fixes — see `versions/v3.0/changes.md` and
-`STABILITY.md`). **Proxmox/QEMU-only** — see `versions/v3.0/proxmox.md`.
+`STABILITY.md`). v3.1 hardens the network path (ARP/IPv4/ICMP/UDP/
+DHCP/DNS parsers fuzzed under ASan/UBSan, ARP-poisoning resistance, DNS
+reply validation, DHCP lease/NAK handling — see `STABILITY.md`) ahead
+of TCP, SMB and browser work. **Proxmox/QEMU-only** — see
+`versions/v3.1/proxmox.md`.
 
 This started as a teal splash screen and a fake Win98 desktop. It is
 now a full(ish) toy OS:
@@ -175,7 +179,7 @@ Pick a flavour. The output filename carries the flavour so you can
 tell which binary you've got at a glance.
 
 ```bash
-make            # XP-style desktop. Output: build/smolos-3.0-xp.{iso,img} + smolos.{iso,img}
+make            # XP-style desktop. Output: build/smolos-3.1-xp.{iso,img} + smolos.{iso,img}
 make desktop    # same; force-cleans first so flavour switches are safe
 make pihole     # Pi-hole headless.  Output: build/smolos-pihole.{iso,img}
                 # (auto-cleans the build dir before linking)
@@ -188,8 +192,8 @@ Produces (desktop shown; substitute `pihole` for the Pi-hole flavour):
 | `build/boot.bin`              | 512-byte MBR                            |
 | `build/stage2.bin`            | 32 KiB stage-2 loader                   |
 | `build/kernel.bin`            | Flat 64-bit kernel binary               |
-| `build/smolos-3.0-xp.img`     | Raw bootable disk image (16 MiB, MBR-partitioned, hosts SmolFS) |
-| `build/smolos-3.0-xp.iso`     | El Torito BIOS-bootable CD image        |
+| `build/smolos-3.1-xp.img`     | Raw bootable disk image (16 MiB, MBR-partitioned, hosts SmolFS) |
+| `build/smolos-3.1-xp.iso`     | El Torito BIOS-bootable CD image        |
 | `build/smolos.img` / `.iso`   | Canonical-name copies of the two above  |
 
 The desktop build does NOT link Pi-hole code, and the Pi-hole build

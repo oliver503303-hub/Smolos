@@ -500,6 +500,61 @@ gets a MOUSE_UP); and a prompt's completion callback could run into
 an app state whose window had been closed. All fixed; the prompt now
 verifies its owner window is still alive (`wm_find_by_user`).
 
+## v3.1 hardening — the network path
+
+Preparation for anything that talks to the Internet for real (an SMB
+client, a browser): the desktop build's ARP / IPv4 / ICMP / UDP / DHCP
+/ DNS path was fuzzed and hardened. `tools/fuzz_netproto.c` compiles
+`net_proto.c` on the host with stubbed driver entry points and throws
+millions of random and mutated frames at `net_proto_rx()` under
+AddressSanitizer + UBSan; it is the regression test for everything
+below (run it after touching the parsers).
+
+- **ARP-cache poisoning** — any frame from the LAN could rebind the
+  gateway's IP to an attacker's MAC (passive learning from IP traffic
+  and unsolicited ARP both overwrote existing entries). Now: passive
+  information only *fills* an empty slot; a binding is *replaced* only
+  by an ARP reply to a request we sent for that IP within the last 3 s;
+  multicast / zero / broadcast / our-own MACs are never learned; an ARP
+  claiming our IP is logged as a conflict and ignored; eviction is
+  round-robin and skips the gateway. Outgoing requests are rate-limited
+  (100 ms per target) and the bogus duplicate request to a
+  00:00:00:00:00:00 destination is gone.
+- **IPv4** — header checksum verified; fragments (offset ≠ 0 or MF)
+  dropped instead of parsed as whole datagrams.
+- **ICMP** — echo requests from non-unicast sources (0.0.0.0, broadcast,
+  multicast, our own address) are not answered (reflection /
+  amplification).
+- **DNS** — a reply is accepted only from the configured resolver, on
+  the exact ephemeral port we asked from, with the matching transaction
+  ID, QR set and RCODE 0; answers that aren't unicast addresses are
+  rejected; negative answers are cached for 5 s (the old code re-sent
+  the query on every 100 ms app tick); names are validated
+  (`[A-Za-z0-9.-]`, ≤ 63 chars — long names used to be truncated for
+  retries but sent whole, so they never matched the cache). Shared
+  DNS/ping state touched from the WM task is updated under `cli`.
+- **DHCP** — option 51 (lease time) is parsed and clamped instead of a
+  fixed hour; NAK restarts discovery (it used to re-REQUEST forever);
+  an unanswered renew drops the address when the lease actually
+  expires; retransmits back off 2 → 4 → 8 → 16 s; offered addresses
+  must be unicast; a renew that changes the address flushes the ARP
+  cache.
+- **Ping** — the first echo to a host with no ARP entry used to be
+  reported as "failed"; it is now retried every 200 ms until ARP
+  resolves and the RTT clock starts at the real send.
+- **virtio-net** — the driver no longer trusts what the device wrote to
+  the used ring: RX ids must be our descriptors, buffer addresses must
+  be our RX buffers, byte counts must fit; TX descriptors are freed only
+  if we actually handed them out (a repeated id double-linked the free
+  list); both drain loops are bounded per poll.
+- Signed-shift UB in the DHCP option decoder (found by UBSan) fixed.
+
+Still missing for a browser or SMB: there is no TCP in the desktop
+build at all (the Pi-hole flavour has a passive listener only), no
+socket layer, no IP reassembly, no IPv6. A TCP client with
+retransmission and a receive window is the next milestone; the parsers
+underneath it are now the part you can trust.
+
 ## What's already good and shouldn't change
 
 A few things in this codebase look like potential issues but are

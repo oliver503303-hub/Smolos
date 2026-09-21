@@ -91,6 +91,36 @@ submenu → 45 s idle. Screenshots of the shipped build are in
 `versions/v3.0/screenshots/`. Serial showed no `[sched]`/`WARN`
 lines and `[kwd] kernel alive` heartbeats throughout.
 
+## v3.1 addendum — network hardening
+
+Second pass, same day, at the user's request ("I want it to connect to
+the internet so in the future it can do SMB and even a web browser").
+Only `net.c`, `net_proto.c`, `net.h` and `app_network.c` changed; see
+`STABILITY.md` ("v3.1 hardening") and `versions/v3.1/changes.md`.
+
+- **Fuzz first, then patch.** `tools/fuzz_netproto.c` builds
+  `net_proto.c` on the host (`#define HOST_FUZZ` skips `io.h`) with
+  stubs for `pit_ticks`, `rand32`, `net_mac`, `net_send_frame`,
+  `kprintf`, `ksnprintf`, `irq_save_cli`, and hammers `net_proto_rx()`
+  under ASan/UBSan. Run it after any parser change:
+  `gcc -O1 -g -fsanitize=address,undefined -Iinclude -Isrc/kernel
+  tools/fuzz_netproto.c -o build/fuzz_netproto && build/fuzz_netproto
+  2000000`.
+- **ARP semantics now matter:** `arp_insert(ip, mac, trusted)` —
+  `trusted` is only 1 for a reply to our own recent request. If you add
+  a protocol that needs to learn neighbours, go through a request, don't
+  poke the cache.
+- **DNS answers are bound to the query's source port and the resolver
+  IP.** A future TCP/HTTP stack should keep that pattern (random source
+  ports, reply matched on the 4-tuple).
+- **`net_resolve()` returns -1 for a negative answer**; callers should
+  stop polling on that.
+- **Next milestone is TCP.** Nothing in the desktop build speaks TCP;
+  `pihole2_tcp.c` is a passive listener for the Pi-hole web UI and
+  isn't linked here. A client-side TCP (SYN/ACK state machine,
+  retransmit timer, receive window, `net_tcp_connect/send/recv`) is the
+  prerequisite for both SMB and HTTP.
+
 ## Things I noticed but did not do
 
 - Control Panel applet labels overlap at 80 px spacing with the 8x8

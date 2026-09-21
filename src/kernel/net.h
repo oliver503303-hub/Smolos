@@ -46,7 +46,10 @@ uint32_t net_ping_last_ms(void);
 int  net_ping_replied(void);
 
 // Resolve "host" via DNS (uses net_dns_ip). Returns 1 if a result is
-// available in *out, 0 if still pending or failed. Repeat-call to retry.
+// available in *out, 0 if still pending (repeat-call to poll), -1 if the
+// resolver answered negatively (NXDOMAIN / no A record); a negative
+// answer is held for ~5 s before the same name is asked again. Names
+// are limited to [A-Za-z0-9.-] and 63 characters.
 int  net_resolve(const char *host, uint32_t *out);
 
 // Format dotted-quad into "1.2.3.4". Always writes a NUL terminator.

@@ -1,6 +1,20 @@
                        SmolOS — changelog
                        ==================
 
+v3.1 — network path hardening
+------------------------------
+  * ARP cache can no longer be poisoned by unsolicited ARP or passive
+    IP learning (fill-only; rebinding needs a reply to our own request;
+    gateway slot never evicted; conflicts logged). IPv4 header checksum
+    verified, fragments dropped. ICMP echo not answered for non-unicast
+    sources. DNS replies validated by resolver IP, port, ID, QR, RCODE;
+    negative answers cached. DHCP lease time parsed, NAK handled,
+    backoff, lease expiry. Ping retried until ARP resolves. virtio-net
+    validates used-ring ids/addresses/lengths, TX double-free guarded.
+  * New host-side fuzzer tools/fuzz_netproto.c (ASan/UBSan) — 2.5 M
+    mutated frames, no findings on the shipped parsers.
+  * Same desktop, apps and disk layout as v3.0.
+
 v3.0 — classic-XP-style desktop + reliability sweep
 ----------------------------------------------------
   * The whole desktop is reskinned in the style of an early-2000s

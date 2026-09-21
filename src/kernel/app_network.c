@@ -162,8 +162,14 @@ static void do_ping_input(net_state_t *s) {
         return;
     }
     // Hostname — kick a DNS resolution.
-    if (net_resolve(s->input, &ip)) {
+    int r = net_resolve(s->input, &ip);
+    if (r == 1) {
         start_ping(s, ip);
+        return;
+    }
+    if (r < 0) {
+        log_push(s, "  could not resolve (no such host)");
+        s->btn_pressed = 0;
         return;
     }
     int i = 0;
@@ -190,7 +196,11 @@ static int net_event(window_t *w, wm_msg_t *m) {
             // Resolve pending DNS, fire ping if it lands.
             if (s->pending_resolve_target) {
                 uint32_t ip;
-                if (net_resolve(s->pending_host, &ip)) {
+                int r = net_resolve(s->pending_host, &ip);
+                if (r < 0) {
+                    s->pending_resolve_target = 0;
+                    log_push(s, "  could not resolve (no such host)");
+                } else if (r == 1) {
                     s->pending_resolve_target = 0;
                     char ips[24], line[80];
                     net_ip_str(ip, ips, sizeof(ips));

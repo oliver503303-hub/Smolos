@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""fsck.smolfs — host-side checker for the SmolOS SmolFS layout.
+
+Verifies:
+  - Superblock magic + version
+  - Inode count and data-region pointer match the kernel constants
+  - Each in-use inode has a NUL-terminated name within FS_MAX_NAME bytes
+  - Each in-use inode's block_count fits in SFS_BLOCKS_PER_FILE
+  - Each block index is < SFS_DATA_BLOCKS
+  - No two inodes claim the same data block
+
+Exit codes:
+  0  clean
+  1  corruption found (read-only check; image NOT modified)
+  2  cannot open / not a SmolFS image
+
+Usage:
+  python3 tools/fsck.smolfs IMAGE
+"""
+
+import struct
+import sys
+
+SECTOR              = 512
+SFS_MAGIC           = 0x5346534F4C4F4D53
+SFS_SUPER_LBA       = 2048
+SFS_INODE_LBA       = 2049
+SFS_INODE_COUNT     = 128
+SFS_DATA_LBA        = SFS_INODE_LBA + SFS_INODE_COUNT
+SFS_DATA_BLOCKS     = 16384
+SFS_BLOCKS_PER_FILE = 100
+FS_MAX_NAME         = 32
+
+
+def read_super(f):
+    f.seek(SFS_SUPER_LBA * SECTOR)
+    raw = f.read(SECTOR)
+    fmt = "<QIIIIIIII"
+    fields = struct.unpack_from(fmt, raw, 0)
+    return {
+        "magic":          fields[0],
+        "version":        fields[1],
+        "inode_count":    fields[2],
+        "data_blocks":    fields[3],
+        "first_data_lba": fields[4],
+        "mounted_count":  fields[5],
+        "dirty":          fields[6],
+        "fsck_repairs":   fields[7],
+    }
+
+
+def read_inode(f, slot):
+    f.seek((SFS_INODE_LBA + slot) * SECTOR)
+    raw = f.read(SECTOR)
+    used, size, mtime, block_count = struct.unpack_from("<B3xIII", raw, 0)
+    name_bytes = raw[16:16 + FS_MAX_NAME]
+    nul = name_bytes.find(b"\x00")
+    name = name_bytes[:nul if nul >= 0 else len(name_bytes)]
+    blocks_off = 16 + FS_MAX_NAME
+    blocks = list(struct.unpack_from(f"<{SFS_BLOCKS_PER_FILE}I",
+                                     raw, blocks_off))
+    return {
+        "used":        used,
+        "size":        size,
+        "mtime":       mtime,
+        "block_count": block_count,
+        "name":        name,
+        "name_terminated": nul >= 0,
+        "blocks":      blocks,
+    }
+
+
+def main(argv):
+    if len(argv) < 2:
+        print(__doc__, file=sys.stderr)
+        return 2
+
+    img_path = argv[1]
+    try:
+        f = open(img_path, "rb")
+    except OSError as e:
+        print(f"fsck.smolfs: cannot open {img_path}: {e}", file=sys.stderr)
+        return 2
+
+    with f:
+        super_blk = read_super(f)
+        errors = []
+        warnings = []
+
+        if super_blk["magic"] != SFS_MAGIC:
+            print(f"fsck.smolfs: bad superblock magic: "
+                  f"0x{super_blk['magic']:016x} (expected 0x{SFS_MAGIC:016x})",
+                  file=sys.stderr)
+            print("not a SmolFS image", file=sys.stderr)
+            return 2
+
+        print(f"superblock: version={super_blk['version']} "
+              f"inodes={super_blk['inode_count']} "
+              f"data_blocks={super_blk['data_blocks']} "
+              f"data_lba={super_blk['first_data_lba']} "
+              f"mounted={super_blk['mounted_count']} "
+              f"dirty={super_blk['dirty']} "
+              f"fsck_repairs={super_blk['fsck_repairs']}")
+
+        if super_blk["inode_count"] != SFS_INODE_COUNT:
+            warnings.append(f"superblock inode_count={super_blk['inode_count']} "
+                            f"!= compiled-in {SFS_INODE_COUNT}")
+        if super_blk["data_blocks"] != SFS_DATA_BLOCKS:
+            warnings.append(f"superblock data_blocks={super_blk['data_blocks']} "
+                            f"!= compiled-in {SFS_DATA_BLOCKS}")
+        if super_blk["first_data_lba"] != SFS_DATA_LBA:
+            warnings.append(f"superblock first_data_lba={super_blk['first_data_lba']} "
+                            f"!= compiled-in {SFS_DATA_LBA}")
+
+        block_owner = {}
+        used_inodes = 0
+        for slot in range(SFS_INODE_COUNT):
+            ino = read_inode(f, slot)
+            if not ino["used"]:
+                continue
+            used_inodes += 1
+            tag = f"inode {slot} ({ino['name'].decode('latin1','replace')})"
+            if not ino["name_terminated"]:
+                errors.append(f"{tag}: name not NUL-terminated")
+            if ino["block_count"] > SFS_BLOCKS_PER_FILE:
+                errors.append(f"{tag}: block_count={ino['block_count']} > "
+                              f"{SFS_BLOCKS_PER_FILE}")
+            if ino["size"] > SFS_BLOCKS_PER_FILE * SECTOR:
+                errors.append(f"{tag}: size={ino['size']} exceeds inode capacity")
+            n = min(ino["block_count"], SFS_BLOCKS_PER_FILE)
+            for j in range(n):
+                b = ino["blocks"][j]
+                if b >= SFS_DATA_BLOCKS:
+                    errors.append(f"{tag}: block[{j}]={b} >= {SFS_DATA_BLOCKS}")
+                    continue
+                prev = block_owner.get(b)
+                if prev is not None:
+                    errors.append(f"{tag}: block {b} also claimed by inode {prev}")
+                else:
+                    block_owner[b] = slot
+
+        print(f"used: {used_inodes}/{SFS_INODE_COUNT} inodes, "
+              f"{len(block_owner)}/{SFS_DATA_BLOCKS} data blocks")
+
+        for w in warnings:
+            print(f"WARN: {w}", file=sys.stderr)
+        for e in errors:
+            print(f"ERROR: {e}", file=sys.stderr)
+
+        if errors:
+            return 1
+        if super_blk["dirty"]:
+            print("note: dirty bit set — filesystem was mounted without a clean unmount")
+        print("fsck.smolfs: clean")
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

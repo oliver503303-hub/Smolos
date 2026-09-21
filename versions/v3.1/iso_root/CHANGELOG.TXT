@@ -1,0 +1,116 @@
+                       SmolOS — changelog
+                       ==================
+
+v3.1 — network path hardening
+------------------------------
+  * ARP cache can no longer be poisoned by unsolicited ARP or passive
+    IP learning (fill-only; rebinding needs a reply to our own request;
+    gateway slot never evicted; conflicts logged). IPv4 header checksum
+    verified, fragments dropped. ICMP echo not answered for non-unicast
+    sources. DNS replies validated by resolver IP, port, ID, QR, RCODE;
+    negative answers cached. DHCP lease time parsed, NAK handled,
+    backoff, lease expiry. Ping retried until ARP resolves. virtio-net
+    validates used-ring ids/addresses/lengths, TX double-free guarded.
+  * New host-side fuzzer tools/fuzz_netproto.c (ASan/UBSan) — 2.5 M
+    mutated frames, no findings on the shipped parsers.
+  * Same desktop, apps and disk layout as v3.0.
+
+v3.0 — classic-XP-style desktop + reliability sweep
+----------------------------------------------------
+  * The whole desktop is reskinned in the style of an early-2000s
+    "Luna" desktop: CC0 photo wallpaper of green hills (NOT the
+    copyrighted "Bliss"; see assets/README.md), blue rounded title
+    bars with a red close button, blue-gradient taskbar with a green
+    start button and tray clock, two-column Start menu with user
+    picture and cascading submenus, "Welcome" login screen, beige
+    dialogs, white context menu, blue screen on panic. All icons are
+    drawn procedurally (tools/gen_icons.py).
+
+  * Kernel fixes: atomic sched_yield (a PIT tick mid-switch could
+    save one task's stack pointer into another's slot), deferred
+    task-stack release, 32 KiB task stacks, syscalls on a trap gate
+    (SYS_READ used to halt the machine), bounded + tear-free RTC reads
+    with correct 12-hour handling, ATA locking/range-check/abort +
+    PIT-independent timeout, SmolFS bitmap-failure and superblock
+    geometry safety, fs_write reports disk-full instead of losing the
+    file, spurious IRQ 7/15, safe i8042 mouse init, volatile mouse
+    state + virtio rings, unbounded ksnprintf, watchdog that sees a
+    wedged desktop.
+
+  * Window manager: context menu actually painted, no stale drag into
+    freed windows, cursor kept on partial repaints, mouse-move events,
+    10th desktop icon visible, dialogs ignore right-click, prompt
+    callbacks can't run into a closed app.
+
+  * ~40 app fixes (Maze stack overflow, Explorer deleting the wrong
+    file, Volume divide-by-zero panic, Notepad menu wiping the buffer,
+    WordPad drawing over other windows, Tetris/Snake/Breakout/
+    Calculator/Clock/Music Box/Paint/Solitaire/Task Manager/Network/
+    PCI Inspector/Hex View/Files/Control Panel/shell). See
+    versions/v3.0/changes.md.
+
+  * On-disk layout, partition table and bootloaders unchanged.
+
+v1.3 — kernel-only release
+--------------------------
+  * P1: stage2 walks INT 15h E820 and passes the BIOS memory map to
+        the kernel. PMM consumes the real map: PCI MMIO holes / ACPI /
+        reserved regions stay reserved, no longer handed out to apps.
+        Falls back to the v1.2 flat-1-GiB assumption if the BIOS
+        doesn't supply a map.
+
+  * P2: include/smolos/version.h is now the single source of truth
+        for the version string. Boot banner, About, Help, terminal
+        'ver', shell 'ver', and the ISO/IMG filename all read from
+        the same macros.
+
+  * P3: ships two artefacts side by side:
+          - smolos.iso (bootable demo CD; ramfs fallback, clearly
+            labelled in the boot banner and Explorer status bar)
+          - smolos.img (writable raw image, SmolFS pre-formatted on
+            the host with a starter file set)
+        new host tools: tools/mkfs.smolfs, tools/fsck.smolfs.
+        new make target: smolfs-format.
+
+  * P4: shell + GUI commands. dir/ls, type/cat, copy/cp, mkdir, rm/del,
+        touch, cd, pwd, stat, hexdump in both the kernel terminal pane
+        and the windowed Terminal app. Explorer double-click now
+        dispatches to Notepad for text and HexView for binary
+        (90%-printable-ASCII heuristic).
+
+  * P5: stage2 now prints a structured diagnostic on disk-read
+        failure (drive, lba, count, ah, retry) instead of just the
+        AH status byte.
+
+  * P6: text-mode VGA fallback. If every VBE LFB mode fails, stage2
+        sets INT 10h text mode 0x03 and signals the kernel via a
+        boot_info flag. The kernel skips splash / login / WM and runs
+        a polled-keyboard recovery shell on the boot stack.
+
+  * P7: kernel panic now dumps RAX..R15, RIP, RFLAGS, CR0/CR2/CR3/CR4,
+        CS/SS, exception error code, an RBP backtrace (or top-16 RSP
+        with a code-address heuristic), and 16 bytes at RIP. Renders
+        in both VESA and text-fallback modes. Ctrl+Alt+Del actually
+        works (direct PS/2 polling, no IRQ infrastructure required).
+
+  * P8: dropped misleading branding. 'Microsoft(R) SmolDOS' /
+        '(C)Copyright Oliver 1985-2026.' / 'MS-DOS Prompt' /
+        '32 GiB host disk minimum spec' / 'Ubuntu Edition' all gone.
+        Renamed to 'Command Prompt' / 'Desktop Edition' / '(C) 2026
+        Oliver'. Login screen now reads '(demo build - any password
+        accepted)'.
+
+  * P9: README.TXT, VERSION.TXT, BOOT.TXT, LICENSE.TXT, and
+        CHANGELOG.TXT shipped in the ISO root.
+
+
+Earlier releases
+----------------
+v1.2 — kernel stability hardening (kwatchdog, stack canaries, dirty
+       SmolFS detection + lightweight fsck, ATA timeouts, recoverable
+       kernel-mode faults).
+v1.1 — Pi-hole edition with real blocklist and tighter disk image.
+v1.0 — Ubuntu-Edition reskin, 1 GiB PMM, 8 MiB SmolFS, virtio-net,
+       ring-3 isolation.
+v0.4 — full source tree shipped, BUILD.md mandate.
+v0.3 / v0.2 / v0.1 — early kernel work.
