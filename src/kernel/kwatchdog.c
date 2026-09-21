@@ -26,14 +26,38 @@
 #define WD_LOG_EVERY_S   30
 #define WD_REBOOT_AFTER_S 20
 
+// Bumped once per iteration of the WM main loop (desktop build). The
+// watchdog can't see a dead PIT from inside the scheduler (its own
+// task_sleep_ms depends on it), but it CAN see a wedged desktop: an app
+// handler spinning inside the WM task stops this counter while ticks
+// keep flowing.
+volatile uint64_t g_wm_heartbeat = 0;
+#define WD_WM_STALL_S 10
+
 void kwatchdog_task(void *arg) {
     (void)arg;
     uint64_t last_irq = pit_irq_count();
     uint64_t stale_secs = 0;
     uint64_t alive_secs = 0;
+    uint64_t last_wm = g_wm_heartbeat;
+    uint64_t wm_stale = 0;
 
     for (;;) {
         task_sleep_ms(WD_PERIOD_MS);
+
+        uint64_t wm_now = g_wm_heartbeat;
+        if (wm_now == last_wm && wm_now != 0) {
+            wm_stale++;
+            if (wm_stale == WD_WM_STALL_S || (wm_stale % 60) == 0) {
+                task_t *cur = task_current();
+                kprintf("[kwd] WARN: desktop (wm task) has not iterated for %lus "
+                        "(current task '%s') — an app handler is probably stuck\n",
+                        (unsigned long)wm_stale, cur ? task_name(cur) : "?");
+            }
+        } else {
+            wm_stale = 0;
+            last_wm = wm_now;
+        }
 
         uint64_t now_irq = pit_irq_count();
         if (now_irq == last_irq) {

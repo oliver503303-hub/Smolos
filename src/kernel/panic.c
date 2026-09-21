@@ -81,9 +81,8 @@ static void screen_clear(void) {
     }
     int W = (int)gfx_w(), H = (int)gfx_h();
     if (!W || !H) return;
-    gfx_fill(0, 0, W, H, COL_AUBERGINE);
-    gfx_fill(0, 0, W, 8, COL_UBUNTU_ORANGE);
-    gfx_fill(0, H - 8, W, 8, COL_UBUNTU_ORANGE);
+    // Classic blue screen: solid blue, white text.
+    gfx_fill(0, 0, W, H, COL_XP_BSOD);
     g_panic_y = 24;
 }
 
@@ -96,7 +95,7 @@ static void screen_line(const char *s) {
     int W = (int)gfx_w(), H = (int)gfx_h();
     if (!W || !H) return;
     if (g_panic_y + PANIC_LINE_H > H - 16) return;   // out of screen room
-    gfx_text(PANIC_LEFT, g_panic_y, s, COL_WHITE, COL_AUBERGINE, 1);
+    gfx_text(PANIC_LEFT, g_panic_y, s, COL_WHITE, COL_XP_BSOD, 1);
     g_panic_y += PANIC_LINE_H;
 }
 

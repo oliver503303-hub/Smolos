@@ -21,16 +21,19 @@
 mouse_state_t g_mouse;
 
 static void kbc_wait_in(void)  { for (int i = 0; i < 100000; i++) if (!(inb(KBC_STATUS) & KBC_IBF)) return; }
-static void kbc_wait_out(void) { for (int i = 0; i < 100000; i++) if  (inb(KBC_STATUS) & KBC_OBF)  return; }
+// Returns 1 when a byte is waiting, 0 on timeout — callers must not
+// treat a timed-out read as data.
+static int  kbc_wait_out(void) { for (int i = 0; i < 100000; i++) if  (inb(KBC_STATUS) & KBC_OBF)  return 1; return 0; }
 
 static void mouse_write(uint8_t v) {
     kbc_wait_in(); outb(KBC_CMD, 0xD4);
     kbc_wait_in(); outb(KBC_DATA, v);
 }
 
-static uint8_t mouse_read(void) {
-    kbc_wait_out();
-    return inb(KBC_DATA);
+static int mouse_read(uint8_t *out) {
+    if (!kbc_wait_out()) return -1;
+    *out = inb(KBC_DATA);
+    return 0;
 }
 
 void mouse_init(void) {
@@ -39,20 +42,42 @@ void mouse_init(void) {
     g_mouse.buttons = 0;
     g_mouse.dirty = 1;
 
+    // The keyboard IRQ is already live at this point and its handler
+    // drains port 0x60 on every OBF — including the controller's reply
+    // to our config-byte read. Run the whole handshake with IRQs off so
+    // the replies land here and not in the scancode translator.
+    uint64_t fl = irq_save_cli();
+
     // Enable aux device (mouse).
     kbc_wait_in(); outb(KBC_CMD, 0xA8);
 
     // Read controller config, set bit 1 (aux IRQ on), keep clock bits.
+    // If the controller never answers, do NOT write a fabricated config
+    // byte back (that could disable the keyboard clock) — leave the
+    // mouse off and IRQ12 masked.
     kbc_wait_in(); outb(KBC_CMD, 0x20);
-    uint8_t cfg = mouse_read();
+    uint8_t cfg = 0;
+    if (mouse_read(&cfg) < 0) {
+        irq_restore(fl);
+        kprintf("[mouse] i8042 did not return its config byte; mouse disabled\n");
+        return;
+    }
     cfg |= 0x02;       // bit1 = aux IRQ
     cfg &= ~0x20;      // bit5 clear = aux clock enable
     kbc_wait_in(); outb(KBC_CMD, 0x60);
     kbc_wait_in(); outb(KBC_DATA, cfg);
 
-    // Set defaults + enable streaming.
-    mouse_write(0xF6); (void)mouse_read();
-    mouse_write(0xF4); (void)mouse_read();
+    // Set defaults + enable streaming; each expects an 0xFA ACK.
+    uint8_t ack = 0;
+    mouse_write(0xF6);
+    if (mouse_read(&ack) < 0 || ack != 0xFA) kprintf("[mouse] warn: no ACK for set-defaults\n");
+    mouse_write(0xF4);
+    if (mouse_read(&ack) < 0 || ack != 0xFA) kprintf("[mouse] warn: no ACK for enable\n");
+
+    // Drain anything still queued (a late ACK) before re-enabling IRQs
+    // so the keyboard handler doesn't see it as a keystroke.
+    while (inb(KBC_STATUS) & KBC_OBF) (void)inb(KBC_DATA);
+    irq_restore(fl);
 
     pic_unmask(12);
     // also unmask IRQ2 (cascade) so IRQ8..15 reach the CPU

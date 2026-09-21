@@ -41,15 +41,6 @@ static uint64_t pmm_total_count;
 // per-allocation O(n) walk into amortised O(1).
 static uint64_t pmm_cursor;
 
-static inline uint64_t irq_save_cli(void) {
-    uint64_t flags;
-    __asm__ __volatile__("pushfq; pop %0; cli" : "=r"(flags) :: "memory");
-    return flags;
-}
-static inline void irq_restore(uint64_t flags) {
-    __asm__ __volatile__("push %0; popfq" :: "r"(flags) : "memory", "cc");
-}
-
 static void bm_set(uint64_t i)   { pmm_bitmap[i / 8] |=  (1u << (i % 8)); }
 static void bm_clear(uint64_t i) { pmm_bitmap[i / 8] &= ~(1u << (i % 8)); }
 static int  bm_test(uint64_t i)  { return (pmm_bitmap[i / 8] >> (i % 8)) & 1; }

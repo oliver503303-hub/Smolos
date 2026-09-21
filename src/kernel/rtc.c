@@ -8,7 +8,10 @@
 #define CMOS_DATA 0x71
 
 static uint8_t cmos_read(uint8_t reg) {
-    outb(CMOS_ADDR, reg | 0x80);          // bit 7 set = NMI disable while reading
+    // Bit 7 of the index port is the NMI-disable latch; keep it clear so
+    // NMIs stay enabled (the old `reg | 0x80` masked NMIs for the whole
+    // uptime after the first read).
+    outb(CMOS_ADDR, reg & 0x7F);
     return inb(CMOS_DATA);
 }
 
@@ -20,16 +23,34 @@ static uint8_t bcd_to_bin(uint8_t v) {
     return ((v >> 4) * 10) + (v & 0x0F);
 }
 
-void rtc_read(rtc_time_t *t) {
-    while (update_in_progress()) { }
+static void read_raw(uint8_t *v) {
+    v[0] = cmos_read(0x00); v[1] = cmos_read(0x02); v[2] = cmos_read(0x04);
+    v[3] = cmos_read(0x07); v[4] = cmos_read(0x08); v[5] = cmos_read(0x09);
+    v[6] = cmos_read(0x32);
+}
 
-    uint8_t sec  = cmos_read(0x00);
-    uint8_t min  = cmos_read(0x02);
-    uint8_t hour = cmos_read(0x04);
-    uint8_t day  = cmos_read(0x07);
-    uint8_t mon  = cmos_read(0x08);
-    uint8_t yr   = cmos_read(0x09);
-    uint8_t cent = cmos_read(0x32);       // ACPI century register; may be junk
+void rtc_read(rtc_time_t *t) {
+    // Bounded UIP wait: a board with no RTC reads 0xFF here forever, and
+    // this runs once a second from the WM loop.
+    for (int spin = 0; spin < 200000 && update_in_progress(); spin++) { }
+
+    // Read the register set twice until both passes agree, so an update
+    // that starts between the UIP check and the reads can't tear the
+    // time (12:59:59 -> 13:59:59).
+    uint8_t a[7], b[7];
+    read_raw(a);
+    for (int tries = 0; tries < 4; tries++) {
+        read_raw(b);
+        if (memcmp(a, b, sizeof(a)) == 0) break;
+        memcpy(a, b, sizeof(a));
+    }
+    uint8_t sec  = a[0];
+    uint8_t min  = a[1];
+    uint8_t hour = a[2];
+    uint8_t day  = a[3];
+    uint8_t mon  = a[4];
+    uint8_t yr   = a[5];
+    uint8_t cent = a[6];                  // ACPI century register; may be junk
 
     uint8_t status_b = cmos_read(0x0B);
     int bcd = !(status_b & 0x04);
@@ -45,9 +66,15 @@ void rtc_read(rtc_time_t *t) {
         if (cent) cent = bcd_to_bin(cent);
     }
 
-    if (h12 && (hour & 0x80)) {
-        hour = ((hour & 0x7F) + 12) % 24;
+    if (h12) {
+        // 12-hour mode: bit 7 = PM. 12 AM is 0h, 12 PM is 12h.
+        int h  = hour & 0x7F;
+        int pm = hour & 0x80;
+        if (h == 12) h = 0;
+        if (pm) h += 12;
+        hour = (uint8_t)h;
     }
+    hour &= 0x7F;
 
     // Some BIOSes don't expose the ACPI century register at all and
     // CMOS register 0x32 reads back garbage (0xFF, 0x00, etc.). Sanity-
@@ -61,6 +88,13 @@ void rtc_read(rtc_time_t *t) {
     // produce a wildly out-of-range year.
     if (yr > 99) year = 2000 + (yr % 100);
 
+    // Clamp everything to a sane range so a dead CMOS (0x00 / 0xFF reads)
+    // can't feed out-of-range indices to the calendar apps.
+    if (sec  > 59) sec = 59;
+    if (min  > 59) min = 59;
+    if (hour > 23) hour = 23;
+    if (mon < 1 || mon > 12) mon = 1;
+    if (day < 1 || day > 31) day = 1;
     t->second = sec;
     t->minute = min;
     t->hour   = hour;

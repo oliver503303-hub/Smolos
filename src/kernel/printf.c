@@ -89,13 +89,14 @@ void kprintf(const char *fmt, ...) {
 // Minimal sprintf for shell use. Returns length.
 int ksnprintf(char *out, size_t cap, const char *fmt, ...) {
     if (cap == 0) return 0;
-    char tmp[256];
     int n = 0;
 
     __builtin_va_list ap;
     __builtin_va_start(ap, fmt);
 
-    #define EMIT(c) do { if ((size_t)n < sizeof(tmp) - 1) tmp[n] = (c); n++; } while (0)
+    // Stage straight into the caller's buffer; `n` counts what we would
+    // have written so the return value is the truncated length.
+    #define EMIT(c) do { if ((size_t)n < cap - 1) out[n] = (c); n++; } while (0)
 
     while (*fmt) {
         if (*fmt != '%') { EMIT(*fmt++); continue; }
@@ -175,12 +176,9 @@ int ksnprintf(char *out, size_t cap, const char *fmt, ...) {
         }
         if (*fmt) fmt++;
     }
-    if ((size_t)n >= sizeof(tmp)) n = sizeof(tmp) - 1;
-    tmp[n] = 0;
     __builtin_va_end(ap);
 
     size_t copy = (size_t)n < cap - 1 ? (size_t)n : cap - 1;
-    for (size_t i = 0; i < copy; i++) out[i] = tmp[i];
     out[copy] = 0;
     return (int)copy;
 

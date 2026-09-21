@@ -400,6 +400,106 @@ via raw `outb`, *before* touching kprintf or gfx. A panic caused
 by a corrupted printf path or a wedged framebuffer still reaches
 the operator over serial.
 
+## v3.0 hardening — what changed and why
+
+v3.0 was the first release developed with the OS actually running
+under QEMU on every change (headless, driven over QMP — see
+`NOTES_FROM_LAST_AI.md`). Three independent code audits fed a fix
+sweep; the kernel-side items are below, the ~40 app-level items are
+listed in `versions/v3.0/changes.md`.
+
+### Scheduler: `sched_yield` is now atomic (`task.c`)
+
+`sched_yield()` used to run `pick_next()` + `switch_to()` with
+interrupts enabled. A PIT tick landing between `g_current = next`
+and `task_switch` made the nested `sched_tick` save the *outgoing*
+task's RSP into the *next* task's slot — two tasks then resumed on
+one stack. The pair now runs under `irq_save_cli()`; `task_switch`
+already saves/restores RFLAGS per task so the incoming task gets its
+own IF state back.
+
+### Deferred stack release (`task.c`)
+
+`task_exit()` returned its own stack to the pool while still running
+on it (and then re-enabled IRQs, so ISR frames were pushed onto a
+"free" stack a concurrent spawn could hand out). Exiting tasks are
+now `TASK_ZOMBIE`; `pick_next` releases the stack only when a
+*different* task is current. `task_kill_current` uses the same path
+instead of leaking the slot. Kernel task stacks also grew from 16 KiB
+to 32 KiB — the Terminal / DOS-prompt shells plus a SmolFS write
+stacked ~8 KiB of frames on top of the WM loop.
+
+### Syscalls run with interrupts enabled (`idt.c`)
+
+Vector 0x80 was a 64-bit *interrupt* gate, so every syscall ran with
+IF=0. `SYS_READ` → `kbd_getc()` → `hlt` with IF=0 halted the machine
+for good, and the PIT-timed ATA timeouts could never expire from a
+syscall. It is a trap gate (type 0xF) now.
+
+### RTC (`rtc.c`)
+
+Bounded UIP wait (a board with no RTC reads 0xFF forever, and the WM
+polls the clock every second); read-twice-until-equal so an update
+starting between the UIP check and the reads can't tear the time;
+correct 12-hour mode (12 AM / 12 PM were both off by 12 h); CMOS
+reads no longer set the NMI-disable bit; month/day/hour clamped so a
+dead CMOS can't index the calendar apps' tables out of bounds.
+
+### ATA (`ata.c`)
+
+A single-owner busy flag around each command (two tasks interleaving
+port writes corrupted both transfers); LBA range checked against the
+drive's IDENTIFY capacity, not just LBA28; `ata_abort()` on every
+error exit, not only the timeout; and a raw-iteration bound on the
+poll so it still terminates when the PIT is dead — which is exactly
+when the watchdog is trying to reboot through `sfs_sync_clean()`.
+
+### SmolFS + fs mirror (`smolfs.c`, `fs.c`)
+
+A read error while rebuilding the block bitmap used to leave it
+half-built and mount anyway, so the next write could allocate a
+block owned by a live file. The bitmap is now marked invalid (all
+blocks "used") and writes fail cleanly while reads keep working. The
+superblock geometry (version, inode count, block count, first data
+LBA) is validated against the compile-time layout before mounting.
+`fs_write`/`fs_unlink` commit to disk *first* and propagate the
+result, so a full disk is reported instead of silently losing the
+file at reboot; on-disk files larger than the 4 KiB mirror are
+flagged read-only instead of being truncated by the next write.
+
+### IRQ, mouse, cursor, net, printf (`irq.c`, `mouse.c`, `cursor.c`, `net.c`, `printf.c`)
+
+Spurious IRQ 7/15 are detected via the PIC in-service register and
+not EOI'd as real interrupts. `mouse_init` bails out (mouse off,
+keyboard intact) when the i8042 never returns its config byte
+instead of writing a fabricated one back. `g_mouse` is volatile and
+`cursor_tick` clears `dirty` before sampling so a packet can't be
+lost; the WM snapshots x/y/buttons under `cli`. The virtio rings are
+`volatile` (the compiler had hoisted `used->idx` out of the reap
+loop) and TX reaps before reusing a buffer. `ksnprintf` stages into
+the caller's buffer directly instead of a 256-byte temp.
+
+### Watchdog (`kwatchdog.c`)
+
+The PIT-stall detector could never fire (it sleeps on the very tick
+counter it watches). It now also monitors a heartbeat the WM loop
+bumps every iteration and logs, with the current task name, when
+the desktop has stopped iterating for 10 s — the realistic failure
+(an app handler spinning) is now visible on serial.
+
+### Window manager (`wm.c`, `dialog.c`, `desktop.c`, `contextmenu.c`)
+
+Right-click used to skip the redraw, so the context menu was never
+painted and the cursor froze while it was open; `dragging_idx` /
+`resizing_idx` survived the window they pointed at being closed
+(the next window created in that slot inherited the drag); the
+cursor was painted over on incremental repaints; `WM_EVT_MOUSE_MOVE`
+was declared but never sent; the tenth desktop icon sat under the
+taskbar; dialogs latched their OK button on right-click (which never
+gets a MOUSE_UP); and a prompt's completion callback could run into
+an app state whose window had been closed. All fixed; the prompt now
+verifies its owner window is still alive (`wm_find_by_user`).
+
 ## What's already good and shouldn't change
 
 A few things in this codebase look like potential issues but are

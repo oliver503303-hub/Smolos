@@ -9,9 +9,12 @@ this project uses so you don't accidentally break them.
 SmolOS is a small custom 64-bit x86 OS. It boots from BIOS, sets a
 VESA framebuffer mode, drops into long mode, and depending on the
 flavour runs either a windowed desktop (Win98 on the v0.x line,
-Ubuntu on the v1.x line, ~30 apps in both) or a headless Pi-hole DNS
-sinkhole (the `pihole-vX.Y` line). All three flavours come out of the
-same unified kernel tree under `src/`. There is no libc; the kernel
+Ubuntu on the v1.x/v2.x lines, classic-XP-style on the v3.x line —
+~30 apps in each) or a headless Pi-hole DNS sinkhole (the
+`pihole-vX.Y` line). All flavours come out of the same unified kernel
+tree under `src/`. The desktop artwork (wallpaper + icons) lives in
+`assets/` + `tools/gen_*.py` and is compiled into
+`src/kernel/asset_*.c`; it is excluded from the Pi-hole link. There is no libc; the kernel
 is freestanding C compiled with `-ffreestanding -mno-sse`. Source
 layout, boot path, and a tour of the architecture are in the
 top-level `README.md`. The `STABILITY.md` file documents the known
@@ -43,7 +46,8 @@ three flavours are:
 | Line             | Folder prefix          | What it boots into                  | Build command       | Output filename                      |
 | ---------------- | ---------------------- | ----------------------------------- | ------------------- | ------------------------------------ |
 | Win98 desktop    | `versions/v0.MINOR`    | Win98-flavoured WM, ~30 apps        | (legacy snapshots)  | `smolos-win98-v0.X.{iso,img}`        |
-| Ubuntu desktop   | `versions/v1.MINOR`    | Ubuntu-flavoured WM, ~30 apps       | `make` or `make ubuntu` | `smolos-ubuntu-v1.X.{iso,img}`   |
+| Ubuntu desktop   | `versions/v1.MINOR`, `v2.MINOR` | Ubuntu-flavoured WM, ~30 apps | (legacy snapshots)  | `smolos-ubuntu-vX.Y.{iso,img}`      |
+| XP-style desktop | `versions/v3.MINOR`    | Luna-inspired WM, ~30 apps          | `make` or `make desktop` | `smolos-xp-v3.X.{iso,img}`     |
 | Pi-hole headless | `versions/pihole-vX.Y` | DNS sinkhole status panel only      | `make pihole`       | `smolos-pihole-vX.Y.{iso,img}`       |
 
 The build artefacts under `build/` are also flavour-named
@@ -70,9 +74,9 @@ folder:**
    `strings` output must not mention Notepad/Paint/Solitaire/Ubuntu
    chrome, and an Ubuntu binary's `strings` output must not mention
    the DNS sinkhole or blocklist. Verify with:
-   `strings build/smolos-pihole.iso | grep -i notepad` (must be empty)
+   `strings build/smolos-<ver>-pihole.iso | grep -i notepad` (must be empty)
    and
-   `strings build/smolos-ubuntu.iso | grep -i sinkhole` (must be empty).
+   `strings build/smolos-<ver>-xp.iso | grep -i sinkhole` (must be empty).
 3. **One folder = one flavour.** A `versions/v0.x/` folder ships
    Win98 and only Win98. A `versions/v1.x/` folder ships Ubuntu and
    only Ubuntu. A `versions/pihole-vX.Y/` folder ships Pi-hole and
@@ -151,7 +155,9 @@ folder:**
 For a release you should at minimum:
 
 - `make clean && make` succeeds without new warnings.
-- `make run` reaches the desktop.
+- `make run` reaches the desktop. (v3.0 added a headless QMP-driven
+  QEMU harness — see `NOTES_FROM_LAST_AI.md` — that takes screenshots
+  and clicks through the Start menu; use it, don't just build.)
 - The Network app shows a sensible state (either "no NIC" if you didn't
   pass `-nic`, or "online" with an IP after a few seconds).
 - Open a couple of apps from Start menu, close them, watch for any

@@ -53,11 +53,13 @@ struct window {
 };
 
 // Window chrome metrics
-#define WM_TITLE_H   22
-#define WM_BORDER    3
-#define WM_BTN_W     16
-#define WM_BTN_H     14
-#define WM_TASKBAR_H 36
+// XP-style metrics: 4 px blue frame, 26 px title (30 px including the
+// top frame), 21 px round buttons, 30 px taskbar.
+#define WM_TITLE_H   26
+#define WM_BORDER    4
+#define WM_BTN_W     21
+#define WM_BTN_H     21
+#define WM_TASKBAR_H 30
 
 void      wm_init(void);
 window_t *wm_create(const char *title, int x, int y, int w, int h,
@@ -67,6 +69,7 @@ void      wm_focus(window_t *w);
 void      wm_invalidate(window_t *w);
 void      wm_invalidate_all(void);
 window_t *wm_focused(void);
+window_t *wm_find_by_user(const void *user);   // live window owning this app state, or 0
 int       wm_window_count(void);
 window_t *wm_window_at(int idx);
 void      wm_get_content_rect(window_t *w, int *cx, int *cy, int *cw, int *ch);
@@ -95,6 +98,9 @@ void wm_draw_panel_raised(int x, int y, int w, int h);
 void wm_draw_titlebar(int x, int y, int w, int h, const char *title, int active);
 void wm_draw_separator_h(int x, int y, int w);
 void wm_draw_separator_v(int x, int y, int h);
+// Start-menu hover tracking (called by the WM each tick while open).
+// Returns non-zero if the highlight changed and a repaint is needed.
+int  start_menu_hover(int x, int y);
 
 // "MessageBox" — modal-ish info popup.
 void wm_msgbox(const char *title, const char *body);

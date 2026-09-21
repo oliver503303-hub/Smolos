@@ -24,140 +24,142 @@ static void delay(uint64_t loops) {
 static int strlen_(const char *s) { int n = 0; while (s[n]) n++; return n; }
 
 // ----------------------------------------------------------------------
-// Boot splash: SmolOS logo + progress bar
+// Boot splash: black screen, product name, sliding blue progress blocks
+// (the classic early-2000s boot look, drawn with our own primitives).
 // ----------------------------------------------------------------------
 #ifndef PIHOLE_BUILD
-static const char *logo[] = {
-    "  SSSSS  M     M  OOOOO  L      OOOOO  SSSSS ",
-    " S       MM   MM  O   O  L      O   O  S     ",
-    "  SSSS   M M M M  O   O  L      O   O   SSSS ",
-    "      S  M  M  M  O   O  L      O   O       S",
-    " SSSSS   M     M  OOOOO  LLLLL  OOOOO  SSSSS ",
-};
-
 static void draw_splash(void) {
     int W = (int)gfx_w(), H = (int)gfx_h();
-    // Aubergine background — kept very minimal so the splash works
-    // identically on real HW, KVM, and slow TCG without display.
-    gfx_clear(COL_AUBERGINE);
+    gfx_clear(COL_BLACK);
 
-    // Brand caption near the top.
-    const char *brand = SMOLOS_NAME " " SMOLOS_EDITION_DESKTOP;
-    int brand_w = strlen_(brand) * 8 * 2;
-    gfx_text_t((W - brand_w) / 2, H / 2 - 40, brand, COL_WHITE, 2);
+    // Product name: big white "SmolOS" with a small blue orb logo.
+    const char *name = SMOLOS_NAME;
+    int nw = strlen_(name) * 8 * 4;
+    int nx = (W - nw - 60) / 2 + 60;
+    int ny = H / 2 - 70;
+    gfx_fill_round(nx - 60, ny - 2, 40, 40, 8, 0x1E5CD8);
+    gfx_gradient_v_round(nx - 58, ny, 36, 36, 8, 3, 0x6FB8FF, 0x1A4FC0);
+    gfx_text_t(nx - 48, ny + 12, "S", COL_WHITE, 2);
+    gfx_text_t(nx + 2, ny + 2, name, 0x303030, 4);
+    gfx_text_bold(nx, ny, name, COL_WHITE, 4);
+    const char *ed = SMOLOS_EDITION_DESKTOP;
+    gfx_text_t(nx + nw - strlen_(ed) * 8 * 2, ny + 36, ed, 0xF0A030, 2);
 
-    // Version + tagline below.
-    const char *tag = SMOLOS_VERSION_TAG "  -  starting up...";
-    int tag_w = strlen_(tag) * 8;
-    gfx_text_t((W - tag_w) / 2, H / 2, tag, COL_COOL_GREY, 1);
-
-    // Brief animated orange bar so the screen shows life. Kept short
-    // so do_login is reachable quickly on every backend.
-    int pbw = 400, pbh = 8;
-    int px = (W - pbw) / 2;
-    int py = H / 2 + 30;
-    for (int step = 0; step <= 8; step++) {
-        gfx_fill(px, py, pbw * step / 8, pbh, COL_UBUNTU_ORANGE);
-        delay(50000);
+    // Progress trough with three sliding blue blocks.
+    int pw = 160, ph = 14;
+    int px = (W - pw) / 2, py = H / 2 + 40;
+    gfx_rect(px, py, pw, ph, 0x8A8A8A);
+    gfx_rect(px + 1, py + 1, pw - 2, ph - 2, 0x3A3A3A);
+    for (int frame = 0; frame < 44; frame++) {
+        gfx_fill(px + 2, py + 2, pw - 4, ph - 4, COL_BLACK);
+        for (int b = 0; b < 3; b++) {
+            int bx = px + 2 + (frame * 8 - b * 12);
+            if (bx < px + 2 || bx + 10 > px + pw - 2) continue;
+            gfx_gradient_v(bx, py + 3, 10, ph - 6, 0x6FB8FF, 0x1A4FC0);
+        }
+        delay(12000);
     }
+    gfx_text_t((W - 29 * 8) / 2, H - 40, "SmolOS " SMOLOS_VERSION_TAG "  -  starting up", 0x808080, 1);
+    delay(40000);
 }
 
 // ----------------------------------------------------------------------
-// Login screen
+// Login: "Welcome" screen — blue gradient, dark bands top and bottom
+// with an orange rule, user tile on the right, password prompt.
 // ----------------------------------------------------------------------
-static void draw_login_chrome(int W, int H, const char *user, const char *pwmask) {
-    // Aubergine background — Ubuntu greeter look.
-    gfx_clear(COL_AUBERGINE);
-    // Top brand strip
-    gfx_fill(0, 0, W, 32, COL_AUBERGINE_DARK);
-    gfx_text(20, 12, SMOLOS_NAME " " SMOLOS_EDITION_DESKTOP " " SMOLOS_VERSION_TAG,
-             COL_WHITE, COL_AUBERGINE_DARK, 1);
-    gfx_fill(W - 100, 0, 100, 32, COL_UBUNTU_ORANGE);
-    gfx_text(W - 90, 12, SMOLOS_VERSION_TAG, COL_WHITE, COL_UBUNTU_ORANGE, 2);
+static void draw_login_chrome(int W, int H, const char *user, const char *pwmask, int field) {
+    int band_top = 90, band_bot = 70;
+    gfx_gradient_v(0, band_top, W, H - band_top - band_bot, COL_XP_WELCOME_A, COL_XP_WELCOME_B);
+    gfx_fill(0, 0, W, band_top, COL_XP_WELCOME_BAND);
+    gfx_fill(0, band_top, W, 2, COL_XP_WELCOME_LINE);
+    gfx_fill(0, H - band_bot, W, band_bot, COL_XP_WELCOME_BAND);
+    gfx_fill(0, H - band_bot, W, 2, COL_XP_WELCOME_LINE);
+    // Small logo in the top band.
+    gfx_fill_round(24, 27, 36, 36, 8, 0x1E5CD8);
+    gfx_gradient_v_round(26, 29, 32, 32, 7, 3, 0x6FB8FF, 0x1A4FC0);
+    gfx_text_t(37, 41, "S", COL_WHITE, 2);
+    gfx_text_bold(72, 36, SMOLOS_NAME, COL_WHITE, 2);
+    gfx_text_t(72 + 8 * 2 * 6 + 8, 40, SMOLOS_EDITION_DESKTOP " " SMOLOS_VERSION_TAG, 0xC8D8F8, 1);
 
-    // login dialog box
-    int bw = 520, bh = 280;
-    int bx = (W - bw) / 2;
-    int by = (H - bh) / 2;
+    // Centre divider (soft vertical line).
+    int mid = W / 2;
+    gfx_gradient_v(mid - 1, band_top + 40, 2, H - band_top - band_bot - 80, 0x8FA8E8, 0x6F8CD8);
 
-    gfx_fill(bx, by, bw, bh, COL_AUBERGINE_MID);
-    gfx_rect(bx, by, bw, bh, COL_UBUNTU_ORANGE);
+    // Left: "Welcome" + hint.
+    gfx_text_t(mid - 300 + 2, H / 2 - 60 + 2, "Welcome", 0x1F3C8C, 4);
+    gfx_text_bold(mid - 300, H / 2 - 60, "Welcome", COL_WHITE, 4);
+    gfx_text_t(mid - 300, H / 2 - 10, "To begin, click your user name", 0xDCE6FA, 1);
 
-    // title bar
-    int tbh = 32;
-    gfx_fill(bx, by, bw, tbh, COL_AUBERGINE_DARK);
-    gfx_text(bx + 14, by + 12, "Sign in to SmolOS", COL_WHITE, COL_AUBERGINE_DARK, 1);
+    // Right: user tile.
+    int tx = mid + 40, ty = H / 2 - 60;
+    int selected = 1;
+    if (selected) gfx_fill_round(tx - 10, ty - 10, 360, 100, 6, 0x4E74D8);
+    gfx_fill_round(tx, ty, 56, 56, 4, COL_WHITE);
+    gfx_fill(tx + 4, ty + 4, 48, 48, 0x9CC8F8);
+    gfx_image_draw(tx + 4, ty + 4, &img_userpic);
+    // username (editable when field == 0)
+    color_t ubg = field == 0 ? COL_WHITE : 0x4E74D8;
+    if (field == 0) gfx_fill(tx + 70, ty - 2, 240, 24, COL_WHITE);
+    gfx_text(tx + 74, ty + 2, user, field == 0 ? COL_BLACK : COL_WHITE, ubg, 2);
+    // password
+    gfx_text_t(tx + 70, ty + 32, "Type your password", COL_WHITE, 1);
+    gfx_fill(tx + 70, ty + 46, 190, 22, COL_WHITE);
+    gfx_rect(tx + 70, ty + 46, 190, 22, field == 1 ? 0xF0A030 : 0x7F9DB9);
+    gfx_text(tx + 76, ty + 53, pwmask, COL_BLACK, COL_WHITE, 1);
+    // green "go" arrow button
+    gfx_fill_round(tx + 268, ty + 46, 26, 22, 4, 0x2E7B1F);
+    gfx_gradient_v_round(tx + 269, ty + 47, 24, 20, 4, 3, 0x6FCF55, 0x2E7B1F);
+    for (int i = 0; i < 6; i++) gfx_fill(tx + 276 + i, ty + 52 + i, 1, 11 - 2 * i, COL_WHITE);
 
-    // labels
-    gfx_text(bx + 30, by + 70,  "Username:", COL_WHITE, COL_AUBERGINE_MID, 2);
-    gfx_text(bx + 30, by + 130, "Password:", COL_WHITE, COL_AUBERGINE_MID, 2);
-
-    // username field
-    int fx = bx + 220, fy = by + 66;
-    int fw = 260,      fh = 28;
-    gfx_fill(fx, fy, fw, fh, COL_WHITE);
-    gfx_rect(fx, fy, fw, fh, COL_UBUNTU_ORANGE);
-    gfx_text(fx + 6, fy + 6, user, COL_BLACK, COL_WHITE, 2);
-
-    // password field
-    int px = bx + 220, py = by + 126;
-    gfx_fill(px, py, fw, fh, COL_WHITE);
-    gfx_rect(px, py, fw, fh, COL_UBUNTU_ORANGE);
-    gfx_text(px + 6, py + 6, pwmask, COL_BLACK, COL_WHITE, 2);
-
-    // OK button — orange Ubuntu accent
-    int ow = 120, oh = 36;
-    int ox = bx + bw - ow - 30;
-    int oy = by + bh - oh - 24;
-    gfx_fill(ox, oy, ow, oh, COL_UBUNTU_ORANGE);
-    gfx_rect(ox, oy, ow, oh, COL_UBUNTU_ORANGE_LT);
-    gfx_text(ox + 36, oy + 12, "Sign In", COL_WHITE, COL_UBUNTU_ORANGE, 1);
-
-    // hint — make the demo nature of the build explicit so nobody
-    // mistakes this for an authentication boundary.
-    gfx_text(bx + 30, by + bh - 32, "(demo build - any password accepted)",
-             COL_COOL_GREY, COL_AUBERGINE_MID, 1);
+    // Bottom band: turn off hint + note.
+    gfx_image_draw(24, H - band_bot + 27, &icon_poweroff_16);
+    gfx_text_t(48, H - band_bot + 31, "Turn off computer", COL_WHITE, 1);
+    gfx_text_t(W - 8 * 44 - 24, H - band_bot + 31,
+               "Demo build: any password is accepted. Enter", 0xC8D8F8, 1);
 }
 
 // Returns when login is "successful"; fills `user_out` with the typed username.
 static void do_login(char *user_out, int user_max) {
     int W = (int)gfx_w(), H = (int)gfx_h();
 
-    // pre-filled username "ubuntu" (per v1.0 build config)
-    char user[64] = "ubuntu";
-    int  ulen = 6;
-    char pw[64]   = {0};
+    char user[64] = "user";
+    int  ulen = 4;
+    char pw[64]   = {0};   (void)pw;
     int  plen = 0;
     char pwmask[64] = {0};
 
-    int field = 0; // 0 = username, 1 = password
+    int field = 1; // 0 = username, 1 = password (Tab toggles)
 
-    draw_login_chrome(W, H, user, pwmask);
+    draw_login_chrome(W, H, user, pwmask, field);
 
     for (;;) {
         char c = kbd_getc();
         if (c == KEY_ENTER) {
-            if (field == 0) { field = 1; continue; }
+            if (field == 0) { field = 1; draw_login_chrome(W, H, user, pwmask, field); continue; }
             // any password accepted -> done
             break;
         }
         if (c == '\t') {
             field ^= 1;
+            draw_login_chrome(W, H, user, pwmask, field);
             continue;
         }
         if (c == KEY_BACKSPACE) {
             if (field == 0 && ulen > 0)      { user[--ulen] = 0; }
             else if (field == 1 && plen > 0) { pw[--plen] = 0; pwmask[plen] = 0; }
         } else if (c >= 0x20 && c <= 0x7E) {
-            if (field == 0 && ulen < (int)sizeof(user) - 1) {
+            if (field == 0 && ulen < 14) {
                 user[ulen++] = c; user[ulen] = 0;
-            } else if (field == 1 && plen < (int)sizeof(pw) - 1) {
+            } else if (field == 1 && plen < 22) {
                 pw[plen] = c; pwmask[plen] = '*';
                 plen++; pw[plen] = 0; pwmask[plen] = 0;
             }
+        } else {
+            continue;           // arrows etc: nothing to redraw
         }
-        draw_login_chrome(W, H, user, pwmask);
+        draw_login_chrome(W, H, user, pwmask, field);
     }
+    if (ulen == 0) { user[0] = 'u'; user[1] = 's'; user[2] = 'e'; user[3] = 'r'; user[4] = 0; ulen = 4; }
 
     int n = ulen < user_max - 1 ? ulen : user_max - 1;
     for (int i = 0; i < n; i++) user_out[i] = user[i];

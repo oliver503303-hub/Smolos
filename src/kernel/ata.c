@@ -63,10 +63,14 @@ static int ata_poll_ready_t(int check_drq, uint32_t timeout_ms) {
     uint64_t deadline = pit_ticks() + ((uint64_t)timeout_ms * 100 + 999) / 1000;
     if (timeout_ms == 0) deadline = pit_ticks() + 1;
     int slow_path_yields = 0;
+    // Secondary bound in raw iterations so the poll still terminates when
+    // the PIT is dead (IRQs masked, or the watchdog rebooting *because*
+    // ticks stopped): ~20M port reads is several seconds on any box.
+    uint64_t iter = 0;
     for (;;) {
         uint8_t s = inb(ATA_PRI_STATUS);
-        if (s == 0xFF) return -1;           // device went away
-        if (s & ATA_SR_ERR) return -1;
+        if (s == 0xFF) { ata_abort(); return -1; }      // device went away
+        if (s & ATA_SR_ERR) { ata_abort(); return -1; }
         if (!(s & ATA_SR_BSY)) {
             if (check_drq) {
                 if (s & ATA_SR_DRQ) return 0;
@@ -74,7 +78,7 @@ static int ata_poll_ready_t(int check_drq, uint32_t timeout_ms) {
                 if (s & ATA_SR_DRDY) return 0;
             }
         }
-        if (pit_ticks() >= deadline) {
+        if (pit_ticks() >= deadline || ++iter > 20000000ULL) {
             ata_abort();
             return -1;
         }
@@ -94,17 +98,33 @@ static int ata_poll_ready(int check_drq) {
     return ata_poll_ready_t(check_drq, 5000);
 }
 
+// Single-owner guard: two tasks interleaving outb()s on 0x1F0..0x1F7
+// would corrupt both transfers. Busy-wait with yields rather than a
+// real lock — the scheduler is cooperative enough for this.
+static volatile int g_ata_busy = 0;
+
+static void ata_lock(void) {
+    for (;;) {
+        uint64_t fl = irq_save_cli();
+        if (!g_ata_busy) { g_ata_busy = 1; irq_restore(fl); return; }
+        irq_restore(fl);
+        task_sleep_ms(1);
+    }
+}
+static void ata_unlock(void) { g_ata_busy = 0; }
+
+static int range_ok(uint32_t lba, uint32_t count) {
+    if (lba >= (1u << 28) || (uint64_t)lba + count > (1u << 28)) return 0;
+    // Also bound by the device's own capacity (IDENTIFY word 60/61).
+    if (g_sectors && (uint64_t)lba + count > g_sectors) return 0;
+    return 1;
+}
+
 int ata_present(void)        { return g_present; }
 uint32_t ata_total_sectors(void) { return g_sectors; }
 const char *ata_model(void)  { return g_model; }
 
-int ata_read_sectors(uint32_t lba, uint32_t count, void *buf) {
-    if (!g_present || !buf || count == 0 || count > 255) return -1;
-    // LBA28 covers 0..2^28-1. Reject anything past that — the drive
-    // would silently use only the bottom 28 bits and read the wrong
-    // sector. Real LBA48 support would require different opcodes.
-    if (lba >= (1u << 28) || (uint64_t)lba + count > (1u << 28)) return -1;
-
+static int ata_read_locked(uint32_t lba, uint32_t count, void *buf) {
     outb(ATA_PRI_DRIVE, 0xE0 | ((lba >> 24) & 0x0F));
     ata_io_wait();
     outb(ATA_PRI_SECCOUNT, (uint8_t)count);
@@ -121,10 +141,19 @@ int ata_read_sectors(uint32_t lba, uint32_t count, void *buf) {
     return (int)count;
 }
 
-int ata_write_sectors(uint32_t lba, uint32_t count, const void *buf) {
+int ata_read_sectors(uint32_t lba, uint32_t count, void *buf) {
     if (!g_present || !buf || count == 0 || count > 255) return -1;
-    if (lba >= (1u << 28) || (uint64_t)lba + count > (1u << 28)) return -1;
+    // LBA28 covers 0..2^28-1. Reject anything past that — the drive
+    // would silently use only the bottom 28 bits and read the wrong
+    // sector. Real LBA48 support would require different opcodes.
+    if (!range_ok(lba, count)) return -1;
+    ata_lock();
+    int r = ata_read_locked(lba, count, buf);
+    ata_unlock();
+    return r;
+}
 
+static int ata_write_locked(uint32_t lba, uint32_t count, const void *buf) {
     outb(ATA_PRI_DRIVE, 0xE0 | ((lba >> 24) & 0x0F));
     ata_io_wait();
     outb(ATA_PRI_SECCOUNT, (uint8_t)count);
@@ -145,6 +174,15 @@ int ata_write_sectors(uint32_t lba, uint32_t count, const void *buf) {
     outb(ATA_PRI_CMD, ATA_CMD_CACHE_FLUSH);
     if (ata_poll_ready(0) < 0) return -1;
     return (int)count;
+}
+
+int ata_write_sectors(uint32_t lba, uint32_t count, const void *buf) {
+    if (!g_present || !buf || count == 0 || count > 255) return -1;
+    if (!range_ok(lba, count)) return -1;
+    ata_lock();
+    int r = ata_write_locked(lba, count, buf);
+    ata_unlock();
+    return r;
 }
 
 void ata_init(void) {

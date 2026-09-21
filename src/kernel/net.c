@@ -92,9 +92,11 @@ static uint8_t g_rx_area[VQ_AREA_SIZE] __attribute__((aligned(4096)));
 static uint8_t g_tx_area[VQ_AREA_SIZE] __attribute__((aligned(4096)));
 
 typedef struct {
-    virtq_desc_t  *desc;
-    virtq_avail_t *avail;
-    virtq_used_t  *used;
+    // The device writes `used` (and reads desc/avail) via DMA — volatile
+    // so the reap loops reload idx each iteration instead of hoisting it.
+    volatile virtq_desc_t  *desc;
+    volatile virtq_avail_t *avail;
+    volatile virtq_used_t  *used;
     uint16_t       last_used;
     uint16_t       free_head;       // simple LIFO of free descriptor indexes
     uint16_t       free_count;
@@ -167,9 +169,9 @@ static uint16_t find_io_bar(uint8_t bus, uint8_t slot, uint8_t fn) {
 
 // ----- Virtqueue setup -----
 static void vq_setup_area(uint8_t *area, vq_t *vq) {
-    vq->desc  = (virtq_desc_t  *)(area + 0);
-    vq->avail = (virtq_avail_t *)(area + 4096);
-    vq->used  = (virtq_used_t  *)(area + 8192);
+    vq->desc  = (volatile virtq_desc_t  *)(area + 0);
+    vq->avail = (volatile virtq_avail_t *)(area + 4096);
+    vq->used  = (volatile virtq_used_t  *)(area + 8192);
     for (int i = 0; i < VQ_AREA_SIZE; i++) area[i] = 0;
     // Build a free list: every descriptor's `next` points at i+1.
     for (int i = 0; i < VQ_SIZE - 1; i++) vq->desc[i].next = (uint16_t)(i + 1);
@@ -314,11 +316,17 @@ int net_init(void) {
     return 0;
 }
 
+static void tx_reap(void);
+
 // ----- TX -----
 int net_send_frame(const void *data, uint32_t len) {
     if (!g_present) return -1;
     if (len == 0 || len > VQ_BUF_BYTES - sizeof(vnet_hdr_t)) return -1;
 
+    // Reclaim finished transmits first so the round-robin buffer we are
+    // about to reuse isn't one the device is still reading.
+    tx_reap();
+    if (g_tx.free_count == 0) return -1;
     int slot = g_tx_next;
     g_tx_next = (uint16_t)((g_tx_next + 1) % VQ_BUFS);
 
@@ -345,7 +353,7 @@ int net_send_frame(const void *data, uint32_t len) {
 static void rx_drain(void) {
     while (g_rx.last_used != g_rx.used->idx) {
         uint16_t pos = g_rx.last_used % VQ_SIZE;
-        virtq_used_elem_t *e = &g_rx.used->ring[pos];
+        volatile virtq_used_elem_t *e = &g_rx.used->ring[pos];
         uint32_t id  = e->id;
         uint32_t got = e->len;
         g_rx.last_used++;

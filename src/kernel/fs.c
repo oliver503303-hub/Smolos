@@ -59,6 +59,10 @@ static void load_mirror_from_disk(void) {
         fs_file_t *f = &g_files[loaded++];
         copy_name(f->name, st.name);
         f->used = 1;
+        // Files bigger than the mirror can hold are shown truncated and
+        // become read-only: writing the 4 KiB mirror back would silently
+        // destroy the tail on disk.
+        f->readonly = st.size > FS_MAX_SIZE;
         f->size = st.size > FS_MAX_SIZE ? FS_MAX_SIZE : st.size;
         sfs_read(st.name, f->data, FS_MAX_SIZE);
     }
@@ -112,7 +116,7 @@ void fs_init(void) {
             seed_ram("notes.txt",
                 "Notes:\n"
                 "  - 1 GiB RAM minimum spec.\n"
-                "  - Aubergine + orange chrome = Ubuntu-inspired theme.\n");
+                "  - Blue + green chrome = classic-XP-inspired theme.\n");
 #endif
             present = 0;
             for (int i = 0; i < FS_MAX_FILES; i++) if (g_files[i].used) present++;
@@ -161,14 +165,25 @@ fs_file_t *fs_create(const char *name) {
 }
 
 int fs_write(const char *name, const void *data, uint32_t size) {
+    fs_file_t *existing = find_slot(name);
+    if (existing && existing->readonly) {
+        kprintf("[fs] refusing to write '%s': larger than the 4 KiB mirror\n", name);
+        return -1;
+    }
+    if (size > FS_MAX_SIZE) size = FS_MAX_SIZE;
+    // Commit to disk FIRST so a full disk / I/O error leaves the mirror
+    // consistent with what is actually persisted (the old order reported
+    // success and then lost the file on reboot).
+    if (g_using_disk && sfs_write(name, data, size) < 0) {
+        kprintf("[fs] disk write of '%s' failed (disk full or I/O error)\n", name);
+        return -1;
+    }
     fs_file_t *f = fs_create(name);
     if (!f) return -1;
-    if (size > FS_MAX_SIZE) size = FS_MAX_SIZE;
     const uint8_t *src = (const uint8_t *)data;
     for (uint32_t i = 0; i < size; i++) f->data[i] = src[i];
     f->size = size;
-
-    if (g_using_disk) sfs_write(name, data, size);
+    f->readonly = 0;
     return (int)size;
 }
 
@@ -184,9 +199,13 @@ int fs_read(const char *name, void *out, uint32_t cap) {
 int fs_unlink(const char *name) {
     fs_file_t *f = find_slot(name);
     if (!f) return -1;
+    if (g_using_disk && sfs_unlink(name) < 0) {
+        kprintf("[fs] disk unlink of '%s' failed\n", name);
+        return -1;
+    }
     f->used = 0;
     f->size = 0;
-    if (g_using_disk) sfs_unlink(name);
+    f->readonly = 0;
     return 0;
 }
 
