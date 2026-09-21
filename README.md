@@ -1,4 +1,4 @@
-# SmolOS — Desktop Edition v3.2 (classic-XP-style)
+# SmolOS — Desktop Edition v3.3 (classic-XP-style)
 
 A small but real custom 64-bit x86 operating system that boots from
 BIOS into a graphical desktop with a working window manager, mouse,
@@ -21,14 +21,25 @@ of TCP, SMB and browser work. v3.2 replaces the never-freeing bump
 heap with a real allocator (size-class free lists, guard zones,
 poisoning, leak counters, `heap` shell command; closing Paint now
 returns its 576 KiB) — the first of the "proper OS" milestones before
-user-space processes and a libc. **Proxmox/QEMU-only** — see
-`versions/v3.2/proxmox.md`.
+user-space processes and a libc. v3.3 turns the ISO into a real
+installer: boot it with an empty IDE disk and Setup partitions the
+disk, writes the verified boot code and kernel, formats SmolFS and
+reboots into a first-start account screen (see
+`versions/v3.3/changes.md`). **Proxmox/QEMU-only** — see
+`versions/v3.3/proxmox.md`.
 
 This started as a teal splash screen and a fake Win98 desktop. It is
 now a full(ish) toy OS:
 
-- **Bootloader** — two stages, BIOS INT 13h LBA reads, VESA linear
-  framebuffer mode set, identity-mapped 4 GiB long-mode entry.
+- **Bootloader** — two stages, BIOS INT 13h LBA reads from a 512-byte
+  IDE disk or a 2048-byte El Torito CD (boot info table, sector-size
+  aware, 2048-aligned layout), VESA linear framebuffer mode set,
+  identity-mapped 4 GiB long-mode entry.
+- **Installer** — `setup.c`: blue text-mode Setup run from the CD;
+  partition table, MBR/stage2/kernel written from the CRC-verified
+  in-memory copies with read-back, SmolFS format + seed docs, repair
+  mode, first-boot account (computer name, user, password checked at
+  login).
 - **Memory** — 4 KiB-frame bitmap PMM over **1 GiB** of RAM; kernel
   heap (`kheap.c`) with 16 size-class free lists in 64 KiB arenas,
   large blocks straight from the PMM, 32-byte headers with address-keyed
@@ -95,6 +106,8 @@ src/
     string.c              memset/memcpy/strlen/strcmp/strtok_r
     mem.c                 PMM (frame bitmap, contiguous runs)
     kheap.c / kheap.h     kernel heap (size classes, guards, leak stats)
+    setup.c               installer (CD boot) + first-boot account / login check
+    asset_setupdocs.c     seed documents for Setup (generated from iso_root/)
     panic.c               blue-screen kernel panic
     gfx.c font.h          framebuffer pixels / rects / text + 8x8 font
     kbd.c                 PS/2 keyboard (polled or IRQ-driven)
@@ -188,7 +201,7 @@ Pick a flavour. The output filename carries the flavour so you can
 tell which binary you've got at a glance.
 
 ```bash
-make            # XP-style desktop. Output: build/smolos-3.2-xp.{iso,img} + smolos.{iso,img}
+make            # XP-style desktop. Output: build/smolos-3.3-xp.{iso,img} + smolos.{iso,img}
 make desktop    # same; force-cleans first so flavour switches are safe
 make pihole     # Pi-hole headless.  Output: build/smolos-pihole.{iso,img}
                 # (auto-cleans the build dir before linking)
@@ -201,8 +214,8 @@ Produces (desktop shown; substitute `pihole` for the Pi-hole flavour):
 | `build/boot.bin`              | 512-byte MBR                            |
 | `build/stage2.bin`            | 32 KiB stage-2 loader                   |
 | `build/kernel.bin`            | Flat 64-bit kernel binary               |
-| `build/smolos-3.2-xp.img`     | Raw bootable disk image (16 MiB, MBR-partitioned, hosts SmolFS) |
-| `build/smolos-3.2-xp.iso`     | El Torito BIOS-bootable CD image        |
+| `build/smolos-3.3-xp.img`     | Raw bootable disk image (16 MiB, MBR-partitioned, hosts SmolFS) |
+| `build/smolos-3.3-xp.iso`     | Installer CD (El Torito, ~0.8 MiB)      |
 | `build/smolos.img` / `.iso`   | Canonical-name copies of the two above  |
 
 The desktop build does NOT link Pi-hole code, and the Pi-hole build

@@ -1,0 +1,7 @@
+[setup] booted from CD (drive 0xe0) — running Setup
+[setup] MBR written
+[setup] stage2 written (32768 bytes)
+[setup] kernel written (360108 bytes, crc 4aa16833)
+[setup] SmolFS formatted
+[setup] files seeded
+[setup] complete; rebooting

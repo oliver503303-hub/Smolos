@@ -6,21 +6,26 @@ ships two artefacts side by side; pick the one that fits how you want
 to try the system.
 
 
-smolos.iso  -- Bootable demo CD.
+smolos.iso  -- Installer CD (v3.3).
    - Boot it from a CD/DVD device or as a virtual ISO in QEMU /
-     VirtualBox.
-   - The CD is read-only by definition, so SmolOS comes up on its
-     in-memory ramfs. ALL FILE STATE IS LOST AT POWER OFF.
-   - Use this when you want a hands-off look at the system without
-     committing a writable disk image to disk.
+     VirtualBox with an empty IDE hard disk attached.
+   - SmolOS Setup runs: it partitions the disk, writes the boot code
+     and kernel, formats the SmolFS file system, copies these
+     documents and reboots. The first start of the installed system
+     asks for a computer name, your name and a password.
+   - Press ESC at the first Setup screen to run SmolOS from the CD
+     without installing (in-memory ramfs; nothing is kept).
+   - If the disk already has SmolOS, Setup offers Repair (rewrite the
+     boot code and kernel, keep your files) or a fresh install.
 
-smolos.img  -- Writable raw disk image.
+smolos.img  -- Writable raw disk image (pre-installed system).
    - Boot it as an IDE disk in QEMU / VirtualBox.
    - The SmolFS partition has been pre-formatted on the host (see
      tools/mkfs.smolfs) and seeded with a starter file set
      (README.TXT, VERSION.TXT, welcome.txt, motd, license,
      notes.txt). FILES YOU CREATE OR EDIT SURVIVE REBOOTS as long
-     as you keep the same .img file.
+     as you keep the same .img file. It is exactly what Setup
+     produces on a fresh disk, minus the account you would choose.
 
 The boot banner and Explorer status bar both label which storage path
 the running kernel actually picked: "SmolFS on IDE disk" vs "ramfs

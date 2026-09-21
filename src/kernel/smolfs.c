@@ -190,6 +190,14 @@ static int sfs_format(void) {
     return 0;
 }
 
+// v3.3: Setup formats a disk unconditionally (the installer's "format
+// the partition" step). Leaves the FS unmounted; mount afterwards.
+int sfs_mkfs(void) {
+    if (!ata_present()) return -1;
+    g_mounted = 0;
+    return sfs_format();
+}
+
 // v1.2: lightweight fsck. Walks every inode and checks
 //   - block_count <= SFS_BLOCKS_PER_FILE
 //   - every block index < SFS_DATA_BLOCKS

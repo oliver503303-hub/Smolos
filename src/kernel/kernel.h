@@ -7,7 +7,7 @@
 #include <stddef.h>
 #include <stdbool.h>
 
-// Boot info struct populated by stage2 at physical address 0x9000.
+// Boot info struct populated by stage2 at physical address 0x0C00 (passed in RDI).
 // Layout MUST match src/boot/stage2.asm.
 //
 // In graphics mode (the common case) fb_addr points at the VBE LFB,
@@ -28,6 +28,9 @@ typedef struct __attribute__((packed)) {
     uint32_t flags;       // BOOT_FLAG_*
     uint32_t mmap_addr;   // physical addr of mmap_entry_t[] from INT 15h E820
     uint32_t mmap_count;  // number of entries (0 = no map; PMM falls back)
+    uint32_t boot_drive;  // BIOS drive number stage1 was loaded from (0x80 disk, 0xE0.. CD)
+    uint32_t boot_sector_size; // 512 (disk) or 2048 (El Torito CD)
+    uint32_t boot_lba_base;    // LBA of the boot image on the device (0 on a disk)
 } boot_info_t;
 
 // One entry of the BIOS E820 memory map, as captured by stage2. Layout
@@ -464,5 +467,15 @@ int      sfs_unlink(const char *name);
 int      sfs_stat_at(int idx, sfs_stat_t *out);
 int      sfs_stat(const char *name, sfs_stat_t *out);   // by name
 int      sfs_sync_clean(void);
+int      sfs_mkfs(void);
+
+// ----- setup.c — installer (CD boot) and first-boot account -----
+int         setup_should_run(const boot_info_t *bi);
+void        setup_run(const boot_info_t *bi);
+int         setup_first_boot(void);             // loads setup.cfg; 1 = run setup_oobe
+void        setup_oobe(char *user_out, int user_max);
+const char *setup_computer_name(void);
+const char *setup_account_name(void);           // 0 when no account was set up
+int         setup_check_password(const char *user, const char *pw);
 
 #endif

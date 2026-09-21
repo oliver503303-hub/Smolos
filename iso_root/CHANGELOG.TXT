@@ -1,6 +1,28 @@
                        SmolOS — changelog
                        ==================
 
+v3.3 — a real installer
+------------------------
+  * smolos.iso is now an installer CD. Booting it runs SmolOS Setup
+    (blue text-mode setup): it partitions the first IDE disk, writes
+    the master boot record, stage2 and the kernel (CRC-checked copy
+    from memory, every sector read back and compared), formats the
+    SmolFS file system, copies the starter documents and reboots.
+    Repair mode rewrites the boot code and kernel and keeps your
+    files. ESC runs SmolOS from the CD without installing.
+  * First start after Setup asks for a computer name, your name and a
+    password (setup.cfg on the disk); the Welcome screen then checks
+    the password. System Information shows the computer name.
+  * El Torito CD boot fixed: stage1 reserves the boot info table and
+    both stages compute sectors from the device's sector size, so the
+    same bytes boot from a 2048-byte-sector CD and a 512-byte-sector
+    disk. Disk layout is now 2048-byte aligned: stage2 at byte 2048,
+    kernel at byte 34816 (was 512 / 33280). The SmolFS partition is
+    unchanged (LBA 2048).
+  * The bootloaders keep all run-time state in scratch memory, so the
+    copies Setup installs are byte-identical to the build.
+  * Same desktop and apps as v3.2.
+
 v3.2 — real kernel heap
 ------------------------
   * kfree works. The bump allocator (whose kfree was a no-op, so every
