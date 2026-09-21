@@ -70,8 +70,8 @@ void about_launch(void) {
     about_state_t *s = (about_state_t *)kzalloc(sizeof(*s));
     if (!s) return;
     int W = (int)gfx_w(), H = (int)gfx_h();
-    wm_create("About SmolOS", (W - 420) / 2, (H - 240) / 2,
-              420, 240, COL_LIGHT_GRAY, about_event, s);
+    if (!wm_create("About SmolOS", (W - 420) / 2, (H - 240) / 2,
+              420, 240, COL_LIGHT_GRAY, about_event, s)) kfree(s);   // 17th window: no slot
 }
 
 // ----------- Run... -----------
@@ -149,8 +149,8 @@ void help_launch(void) {
     hl_state_t *s = (hl_state_t *)kzalloc(sizeof(*s));
     if (!s) return;
     int W = (int)gfx_w(), H = (int)gfx_h();
-    wm_create("SmolOS Help", (W - 460) / 2, (H - 300) / 2,
-              460, 300, COL_LIGHT_GRAY, hl_event, s);
+    if (!wm_create("SmolOS Help", (W - 460) / 2, (H - 300) / 2,
+              460, 300, COL_LIGHT_GRAY, hl_event, s)) kfree(s);   // 17th window: no slot
 }
 
 // ----------- Control Panel -----------
@@ -173,9 +173,9 @@ static int cp_event(window_t *w, wm_msg_t *m) {
         {"Mouse",          COL_GRAY,    0},
         {"Network",        COL_GREEN,   network_launch},
         {"System",         COL_RED,     about_launch},
-        {"Add/Remove Programs", COL_LIGHT_GRAY, 0},
+        {"Add/Remove",     COL_LIGHT_GRAY, 0},
         {"Date/Time",      COL_ELECTRIC, clock_launch},
-        {"Recycle Bin",    COL_GRAY,    recyclebin_launch},
+        {"Recycle",        COL_GRAY,    recyclebin_launch},
         {"Find",           COL_YELLOW,  find_launch},
     };
     int per_row = 5;
@@ -201,6 +201,7 @@ static int cp_event(window_t *w, wm_msg_t *m) {
                     m->y >= yy && m->y < yy + 64) {
                     if (applets[i].launch) applets[i].launch();
                     else wm_msgbox(applets[i].name, "This applet is not implemented yet.");
+                    return 0;           // one applet per click
                 }
             }
             return 0;
@@ -212,8 +213,8 @@ void controlpanel_launch(void) {
     cp_state_t *s = (cp_state_t *)kzalloc(sizeof(*s));
     if (!s) return;
     int W = (int)gfx_w(), H = (int)gfx_h();
-    wm_create("Control Panel", (W - 460) / 2, (H - 240) / 2,
-              460, 240, COL_LIGHT_GRAY, cp_event, s);
+    if (!wm_create("Control Panel", (W - 460) / 2, (H - 240) / 2,
+              460, 240, COL_LIGHT_GRAY, cp_event, s)) kfree(s);   // 17th window: no slot
 }
 
 // ----------- Display Properties -----------
@@ -337,6 +338,6 @@ void display_launch(void) {
     s->tab = 0;
     s->bg_choice = 1;
     int W = (int)gfx_w(), H = (int)gfx_h();
-    wm_create("Display Properties", (W - 480) / 2, (H - 320) / 2,
-              480, 320, COL_LIGHT_GRAY, disp_event, s);
+    if (!wm_create("Display Properties", (W - 480) / 2, (H - 320) / 2,
+              480, 320, COL_LIGHT_GRAY, disp_event, s)) kfree(s);   // 17th window: no slot
 }

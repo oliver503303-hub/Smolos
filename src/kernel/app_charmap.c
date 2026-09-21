@@ -74,6 +74,6 @@ void charmap_launch(void) {
     if (!s) return;
     s->sel = 'A';
     int W = (int)gfx_w(), H = (int)gfx_h();
-    wm_create("Character Map", (W - 600) / 2, (H - 240) / 2,
-              600, 240, COL_LIGHT_GRAY, cm_event, s);
+    if (!wm_create("Character Map", (W - 600) / 2, (H - 240) / 2,
+              600, 240, COL_LIGHT_GRAY, cm_event, s)) kfree(s);   // 17th window: no slot
 }

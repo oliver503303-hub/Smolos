@@ -84,6 +84,6 @@ void imageviewer_launch(void) {
     s->idx = 0;
     make_pattern(s, 0);
     int W = (int)gfx_w(), H = (int)gfx_h();
-    wm_create("Image Viewer", (W - 320) / 2, (H - 360) / 2,
-              320, 360, COL_LIGHT_GRAY, iv_event, s);
+    if (!wm_create("Image Viewer", (W - 320) / 2, (H - 360) / 2,
+              320, 360, COL_LIGHT_GRAY, iv_event, s)) kfree(s);   // 17th window: no slot
 }

@@ -22,6 +22,7 @@ typedef struct {
     uint32_t ping_target;
     uint64_t ping_deadline_ticks;
     uint32_t pending_resolve_target;   // 0 if not resolving
+    uint64_t resolve_deadline_ticks;   // give up after this (PIT ticks)
     char     pending_host[64];
     int      btn_pressed;
 } net_state_t;
@@ -171,6 +172,7 @@ static void do_ping_input(net_state_t *s) {
     }
     s->pending_host[i] = 0;
     s->pending_resolve_target = 1;
+    s->resolve_deadline_ticks = pit_ticks() + 500;     // 5 s
     char line[80];
     ksnprintf(line, sizeof(line), "Resolving %s ...", s->input);
     log_push(s, line);
@@ -195,6 +197,11 @@ static int net_event(window_t *w, wm_msg_t *m) {
                     ksnprintf(line, sizeof(line), "  -> %s", ips);
                     log_push(s, line);
                     start_ping(s, ip);
+                } else if (pit_ticks() > s->resolve_deadline_ticks) {
+                    // Without this the 10 Hz timer re-sent a DNS query
+                    // every tick forever for an unresolvable name.
+                    s->pending_resolve_target = 0;
+                    log_push(s, "  resolve failed (timeout)");
                 }
             }
             // Check ping outcome.
@@ -254,7 +261,7 @@ void network_launch(void) {
     if (!s) return;
     int W = (int)gfx_w(), H = (int)gfx_h();
     int w = 480, h = 420;
-    wm_create("Network", (W - w) / 2, (H - h) / 2,
-              w, h, COL_LIGHT_GRAY, net_event, s);
+    if (!wm_create("Network", (W - w) / 2, (H - h) / 2,
+              w, h, COL_LIGHT_GRAY, net_event, s)) kfree(s);   // 17th window: no slot
     log_push(s, "Network ready. Type a host or IP and press Enter.");
 }

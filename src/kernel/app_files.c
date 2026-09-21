@@ -105,7 +105,7 @@ static int fb_event(window_t *w, wm_msg_t *m) {
 
                 if (fs_uses_disk()) {
                     sfs_stat_t st;
-                    if (sfs_stat_at(i, &st) == 0) {
+                    if (sfs_stat(files[i]->name, &st) == 0) {
                         char mt[40];
                         format_mtime(st.mtime, mt, sizeof(mt));
                         gfx_text(cx + 320, row_y + 2, mt, fg, bg, 1);
@@ -174,6 +174,6 @@ void files_launch(void) {
     if (!s) return;
     int W = (int)gfx_w(), H = (int)gfx_h();
     int w = 560, h = 360;
-    wm_create("Files", (W - w) / 2, (H - h) / 2, w, h,
-              COL_LIGHT_GRAY, fb_event, s);
+    if (!wm_create("Files", (W - w) / 2, (H - h) / 2, w, h,
+              COL_LIGHT_GRAY, fb_event, s)) kfree(s);   // 17th window: no slot
 }

@@ -189,6 +189,6 @@ void sysinfo_launch(void) {
     si_state_t *s = (si_state_t *)kzalloc(sizeof(*s));
     if (!s) return;
     int W = (int)gfx_w(), H = (int)gfx_h();
-    wm_create("System Information", (W - 600) / 2, (H - 340) / 2,
-              600, 340, COL_LIGHT_GRAY, si_event, s);
+    if (!wm_create("System Information", (W - 600) / 2, (H - 340) / 2,
+              600, 340, COL_LIGHT_GRAY, si_event, s)) kfree(s);   // 17th window: no slot
 }

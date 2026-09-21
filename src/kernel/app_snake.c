@@ -25,7 +25,10 @@ typedef struct {
 static uint32_t sn_rand(sn_state_t *s) { s->rng = s->rng * 1103515245 + 12345; return s->rng >> 16; }
 
 static void sn_place_food(sn_state_t *s) {
-    while (1) {
+    // A full board has nowhere to put food: that's a win, not an
+    // infinite loop inside the WM task.
+    if (s->len >= SN_W * SN_H) { s->gameover = 1; return; }
+    for (int tries = 0; tries < 10000; tries++) {
         int x = sn_rand(s) % SN_W;
         int y = sn_rand(s) % SN_H;
         int hit = 0;
@@ -33,6 +36,15 @@ static void sn_place_food(sn_state_t *s) {
             if (s->body[i].x == x && s->body[i].y == y) { hit = 1; break; }
         if (!hit) { s->food_x = x; s->food_y = y; return; }
     }
+    // Random search exhausted (board nearly full): linear scan.
+    for (int y = 0; y < SN_H; y++)
+        for (int x = 0; x < SN_W; x++) {
+            int hit = 0;
+            for (int i = 0; i < s->len; i++)
+                if (s->body[i].x == x && s->body[i].y == y) { hit = 1; break; }
+            if (!hit) { s->food_x = x; s->food_y = y; return; }
+        }
+    s->gameover = 1;
 }
 
 static void sn_new(sn_state_t *s) {
@@ -41,6 +53,7 @@ static void sn_new(sn_state_t *s) {
     s->dx = 1; s->dy = 0;
     s->score = 0;
     s->gameover = 0;
+    s->paused = 0;
     sn_place_food(s);
 }
 
@@ -132,6 +145,6 @@ void snake_launch(void) {
     int W = (int)gfx_w(), H = (int)gfx_h();
     int w = SN_W * CELL + 28;
     int h = SN_H * CELL + 56 + WM_TITLE_H;
-    wm_create("Snake", (W - w) / 2, (H - h) / 2 - 30,
-              w, h, COL_LIGHT_GRAY, sn_event, s);
+    if (!wm_create("Snake", (W - w) / 2, (H - h) / 2 - 30,
+              w, h, COL_LIGHT_GRAY, sn_event, s)) kfree(s);   // 17th window: no slot
 }

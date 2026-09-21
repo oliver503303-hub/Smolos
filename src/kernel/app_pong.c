@@ -136,6 +136,6 @@ void pong_launch(void) {
     int W = (int)gfx_w(), H = (int)gfx_h();
     int w = FIELD_W + 24;
     int h = FIELD_H + 32 + WM_TITLE_H;
-    wm_create("Pong", (W - w) / 2, (H - h) / 2 - 30,
-              w, h, COL_LIGHT_GRAY, pn_event, s);
+    if (!wm_create("Pong", (W - w) / 2, (H - h) / 2 - 30,
+              w, h, COL_LIGHT_GRAY, pn_event, s)) kfree(s);   // 17th window: no slot
 }

@@ -134,7 +134,7 @@ void tour_launch(void) {
     tour_state_t *s = (tour_state_t *)kzalloc(sizeof(*s));
     if (!s) return;
     int W = (int)gfx_w(), H = (int)gfx_h();
-    wm_create("Welcome to SmolOS",
+    if (!wm_create("Welcome to SmolOS",
               (W - 520) / 2, (H - 360) / 2,
-              520, 360, COL_LIGHT_GRAY, tour_event, s);
+              520, 360, COL_LIGHT_GRAY, tour_event, s)) kfree(s);   // 17th window: no slot
 }
