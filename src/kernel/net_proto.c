@@ -547,15 +547,25 @@ static int dhcp_parse(const uint8_t *opts, uint32_t olen,
 }
 
 static void handle_dhcp_reply(const uint8_t *upayload, uint32_t plen) {
-    if (plen < sizeof(dhcp_msg_t)) return;
+    // Only the fixed BOOTP header + magic (240 bytes) is mandatory; the
+    // options field is variable-length on the wire. Requiring the full
+    // sizeof(dhcp_msg_t) (552, i.e. our own padded 312-byte options)
+    // silently dropped every real reply — QEMU's slirp OFFER carries
+    // 308 option bytes and most real DHCP servers send even less, so
+    // the client could never leave the discover state.
+    const uint32_t fixed = __builtin_offsetof(dhcp_msg_t, options);
+    if (plen < fixed + 1) return;
     const dhcp_msg_t *m = (const dhcp_msg_t *)upayload;
     if (m->op != DHCP_OP_REPLY) return;
     if (ntohl(m->xid) != g_dhcp_xid) return;
     if (ntohl(m->magic) != DHCP_MAGIC) return;
 
+    uint32_t olen = plen - fixed;
+    if (olen > sizeof(m->options)) olen = sizeof(m->options);
+
     uint8_t  type = 0;
     uint32_t subnet = 0, router = 0, dns = 0, server = 0;
-    if (!dhcp_parse(m->options, sizeof(m->options),
+    if (!dhcp_parse(m->options, olen,
                     &type, &subnet, &router, &dns, &server)) return;
 
     uint32_t yiaddr = ntohl(m->yiaddr);

@@ -17,7 +17,13 @@ global task_switch
 global task_trampoline
 
 task_switch:
-    ; Save callee-save GP regs in the order task.c expects.
+    ; Save RFLAGS + callee-save GP regs in the order task.c expects.
+    ; RFLAGS must be part of the saved context: the PIT ISR calls
+    ; sched_tick -> task_switch with IF=0 (interrupt gate), and without
+    ; a per-task IF the disabled state leaks into the resumed task. A
+    ; task that then executes hlt (idle) sleeps forever and the whole
+    ; machine freezes.
+    pushfq
     push    rbp
     push    rbx
     push    r12
@@ -46,6 +52,7 @@ task_switch:
     pop     r12
     pop     rbx
     pop     rbp
+    popfq                       ; restore the new task's RFLAGS (IF)
     ret                         ; pops the saved RIP
 
 ; First dispatch into a freshly-spawned task. The task.c builder pushed
