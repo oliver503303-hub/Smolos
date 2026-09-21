@@ -19,7 +19,8 @@ typedef enum {
     TASK_ZOMBIE,
 } task_state_t;
 
-// Saved callee-save registers + RIP. Layout MUST match task_switch.asm.
+// Saved callee-save registers + RFLAGS + RIP. Layout MUST match
+// task_switch.asm (pushfq before the GP pushes, popfq before ret).
 typedef struct __attribute__((packed)) {
     uint64_t r15;
     uint64_t r14;
@@ -27,6 +28,7 @@ typedef struct __attribute__((packed)) {
     uint64_t r12;
     uint64_t rbx;
     uint64_t rbp;
+    uint64_t rflags;
     uint64_t rip;
 } task_regs_t;
 
@@ -152,6 +154,7 @@ task_t *task_spawn_kernel(const char *name, void (*entry)(void *), void *arg) {
     uint64_t *sp = (uint64_t *)(t->stack_base + TASK_STACK_SZ);
     *--sp = 0;                              // sentinel return address
     *--sp = (uint64_t)task_trampoline;      // rip
+    *--sp = 0x202;                          // rflags (IF=1)
     *--sp = 0;                              // rbp
     *--sp = 0;                              // rbx
     *--sp = (uint64_t)entry;                // r12 (used by trampoline)
@@ -192,6 +195,7 @@ task_t *task_spawn_user(const char *name, uint64_t entry,
     *--sp = entry;                          // RIP
     // task_switch ret target:
     *--sp = (uint64_t)user_iretq_trampoline;
+    *--sp = 0x202;                          // rflags (IF=1)
     *--sp = 0; *--sp = 0;                   // rbp, rbx
     *--sp = 0; *--sp = 0;                   // r12, r13
     *--sp = 0; *--sp = 0;                   // r14, r15

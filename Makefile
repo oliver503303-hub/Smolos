@@ -146,7 +146,7 @@ $(BUILD)/kernel.bin: $(BUILD)/kernel.elf scripts/patch_kheader.py
 #                         the SmolFS region so the disk looks
 #                         partitioned instead of raw.
 #   sectors 1..64       : stage2.bin (32 KiB, padded by NASM)
-#   sectors 65..1088    : kernel.bin (up to 512 KiB)
+#   sectors 65..1214    : kernel.bin (up to 575 KiB — stage2's load window)
 #   sector  2048        : SmolFS superblock (== partition 1 start)
 #   sectors 2049..2176  : SmolFS inode table (128 inodes * 512 B)
 #   sectors 2177..18560 : SmolFS data blocks (8 MiB usable)
@@ -303,7 +303,7 @@ pihole:
 # through the sinkhole. virtio-net + slirp DHCP is identical to the
 # desktop edition.
 run-pihole: pihole
-	$(QEMU) -drive format=raw,file=$(BUILD)/smolos-pihole.img,if=ide \
+	$(QEMU) -drive format=raw,file=$(BUILD)/smolos-$(SMOLOS_VERSION)-pihole.img,if=ide \
 	        -m 1024 -serial stdio \
 	        -nic user,model=virtio-net-pci,hostfwd=udp::5353-:53
 

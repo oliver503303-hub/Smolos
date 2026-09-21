@@ -30,7 +30,15 @@
 [ORG 0x8000]
 
 %define KERNEL_LBA      65         ; sectors after stage1(1) + stage2(64)
-%define KERNEL_SECTORS  1024       ; up to 512 KiB of kernel
+; Load window: 8 chunks of 128 sectors + 1 tail chunk of 126 sectors =
+; 1150 sectors = 575 KiB, filling 0x10000..0x9FBFF. The tail chunk stops
+; just below the EBDA (0x9FC00 on QEMU/SeaBIOS, see the e820 map) so
+; INT 13h never scribbles over BIOS-owned memory. verify_header16
+; rejects any kernel whose image_size exceeds this window — without
+; that check the CRC pass would run over never-loaded garbage and the
+; boot died in the invisible pm32 checksum halt.
+%define KERNEL_SECTORS  1150       ; total sectors the loader can pull in
+%define KERNEL_MAX_BYTES (KERNEL_SECTORS * 512)
 %define KERNEL_BUFFER   0x10000    ; low-memory load buffer (real-mode reachable)
 %define BOOTINFO_ADDR   0x9000     ; struct for kernel
 
@@ -115,45 +123,27 @@ stage2_start:
     mov     si, msg_kload
     call    print16
 
-    ; Load in 8 chunks of 128 sectors (64 KiB) each = 512 KiB total.
-    ; This stays under the per-call limit some BIOSes enforce on INT 13h ext.
+    ; Load in 8 chunks of 128 sectors (64 KiB) each, then one tail chunk
+    ; of 126 sectors — 1150 sectors = 575 KiB total, ending at 0x9FBFF,
+    ; just under the EBDA. 128-sector chunks stay under the per-call
+    ; limit some BIOSes enforce on INT 13h ext.
     mov     word [kernel_dap+2], 128         ; sectors per call
     mov     word [kernel_dap+4], 0           ; offset
     mov     word [kernel_dap+6], 0x1000      ; segment -> 0x10000
     mov     dword [kernel_dap+8],  KERNEL_LBA
     mov     dword [kernel_dap+12], 0
 
-    mov     cx, 8                            ; chunks remaining
+    mov     cx, 8                            ; full 64 KiB chunks
 .kload_loop:
     push    cx                               ; preserve outer chunk counter
-
-    ; Per-chunk retry loop. We track which retry we're on in
-    ; [retry_no] so the diag dump can show "retry = N/3" when the
-    ; chunk eventually gives up.
-    mov     byte [retry_no], 0
-.retry:
-    inc     byte [retry_no]
-    mov     si, kernel_dap
-    mov     ah, 0x42
-    mov     dl, [boot_drive]
-    int     0x13
-    jnc     .chunk_ok
-    mov     [last_err], ah
-    ; Reset disk before retry
-    xor     ah, ah
-    mov     dl, [boot_drive]
-    int     0x13
-    cmp     byte [retry_no], DISK_RETRIES
-    jb      .retry
-    pop     cx                               ; restore stack before bailing
-    jmp     load_err
-
-.chunk_ok:
+    call    read_chunk16                     ; no return on permanent failure
     pop     cx
-    ; advance LBA by 128 and segment by 128*512/16 = 4096
-    add     dword [kernel_dap+8], 128
-    add     word  [kernel_dap+6], 0x1000
     loop    .kload_loop
+
+    ; Tail chunk: 126 sectors into 0x90000..0x9FBFF. read_chunk16 left
+    ; the DAP's LBA/segment pointing exactly at the tail.
+    mov     word [kernel_dap+2], 126
+    call    read_chunk16
 
     mov     si, msg_kok
     call    print16
@@ -238,6 +228,41 @@ hang16:
     jmp     hang16
 
 ; ----------------------------------------------------------------------
+;   read_chunk16 — read the chunk described by kernel_dap, with retries.
+;
+; Uses [kernel_dap+2] (sector count) as set by the caller. On success,
+; advances the DAP's LBA by the count and the segment by count*32
+; paragraphs so consecutive calls walk the disk linearly. On permanent
+; failure (DISK_RETRIES exhausted) jumps to load_err and never returns.
+; [retry_no] is left at the retry that succeeded for the diag dump.
+; ----------------------------------------------------------------------
+read_chunk16:
+    mov     byte [retry_no], 0
+.rc_retry:
+    inc     byte [retry_no]
+    mov     si, kernel_dap
+    mov     ah, 0x42
+    mov     dl, [boot_drive]
+    int     0x13
+    jnc     .rc_ok
+    mov     [last_err], ah
+    ; Reset disk before retry
+    xor     ah, ah
+    mov     dl, [boot_drive]
+    int     0x13
+    cmp     byte [retry_no], DISK_RETRIES
+    jb      .rc_retry
+    jmp     load_err
+
+.rc_ok:
+    ; advance LBA by sectors-read and segment by sectors*512/16 paragraphs
+    movzx   eax, word [kernel_dap+2]
+    add     [kernel_dap+8], eax
+    shl     ax, 5
+    add     [kernel_dap+6], ax
+    ret
+
+; ----------------------------------------------------------------------
 ;   Boot header verification (real mode, only checks magic + version).
 ;   CRC32 verification happens in 32-bit pmode in pm32_verify_and_copy.
 ;
@@ -271,6 +296,13 @@ verify_header16:
     cmp     word [es:KH_VERSION + 2], 0
     jne     .bad_version
 
+    ; Image must fit the load window, or the CRC pass in pm32 would run
+    ; over bytes the loader never read — an invisible halt once the
+    ; screen is in a VBE graphics mode. Catch it here where BIOS
+    ; teletype still works and the message is actually readable.
+    cmp     dword [es:KH_IMAGE_SIZE], KERNEL_MAX_BYTES
+    ja      .too_big
+
     pop     es
     popa
     mov     si, msg_hdr_ok
@@ -288,6 +320,13 @@ verify_header16:
     pop     es
     popa
     mov     si, msg_hdr_ver
+    call    print16
+    jmp     hang16
+
+.too_big:
+    pop     es
+    popa
+    mov     si, msg_hdr_size
     call    print16
     jmp     hang16
 
@@ -753,7 +792,13 @@ pm32_verify_and_copy:
 
     mov     ecx, [KERNEL_BUFFER + KH_IMAGE_SIZE]
     mov     esi, KERNEL_BUFFER
+    ; crc32_compute clobbers ebx (see its header), which holds the
+    ; expected checksum we compare against below — preserve it across
+    ; the call or the compare tests the CRC against the image's last
+    ; byte and every boot dies in .crc_bad.
+    push    ebx
     call    crc32_compute        ; eax = CRC
+    pop     ebx
 
     ; Restore the checksum field for cleanliness (the kernel never reads
     ; it, but a freshly-copied image at the destination should match the
@@ -875,6 +920,7 @@ msg_kok         db "kernel loaded", 13, 10, 0
 msg_hdr_ok      db "kernel header ok", 13, 10, 0
 msg_hdr_magic   db "stage2 panic: kernel header magic mismatch (not SMOLKERN)", 13, 10, 0
 msg_hdr_ver     db "stage2 panic: kernel header version unsupported", 13, 10, 0
+msg_hdr_size    db "stage2 panic: kernel image exceeds the 575 KiB load window", 13, 10, 0
 msg_lm          db "entering long mode", 13, 10, 0
 msg_vesa_err    db "VESA mode set failed!", 13, 10, 0
 msg_nocpuid     db "no CPUID!", 13, 10, 0
