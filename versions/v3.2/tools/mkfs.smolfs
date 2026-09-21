@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""mkfs.smolfs — host-side formatter for the SmolOS SmolFS layout.
+
+Writes a clean SmolFS structure into an existing raw disk image:
+  - Superblock at LBA 2048
+  - 128 inodes at LBA 2049..2176 (one sector per inode)
+  - 16384 data blocks at LBA 2177..18560 (8 MiB)
+
+Optionally seeds inodes 0..N-1 with files passed on the command line as
+NAME=PATH or NAME:STRING pairs. Files larger than 50 KiB
+(SFS_BLOCKS_PER_FILE * 512) are rejected — they wouldn't fit in a single
+SmolFS inode anyway.
+
+The on-disk format MUST stay in lockstep with src/kernel/smolfs.c. If
+the C side bumps SFS_INODE_COUNT or SFS_DATA_BLOCKS, bump the same
+constant here.
+
+Usage:
+  mkfs.smolfs IMAGE [NAME=PATH ...] [NAME:STRING ...]
+
+Example (used by the v1.3 Makefile to pre-populate smolos.img):
+  python3 tools/mkfs.smolfs build/smolos.img \\
+      README.TXT=docs/README.TXT \\
+      welcome.txt:"Welcome to SmolOS!\\n"
+"""
+
+import struct
+import sys
+
+SECTOR              = 512
+SFS_MAGIC           = 0x5346534F4C4F4D53     # "SMOLOFSF" little-endian
+SFS_SUPER_LBA       = 2048
+SFS_INODE_LBA       = 2049
+SFS_INODE_COUNT     = 128
+SFS_DATA_LBA        = SFS_INODE_LBA + SFS_INODE_COUNT      # 2177
+SFS_DATA_BLOCKS     = 16384
+SFS_BLOCKS_PER_FILE = 100
+FS_MAX_NAME         = 32
+
+SUPER_FMT = "<QIIIIIIII"   # magic, version, inode_count, data_blocks,
+                            # first_data_lba, mounted_count, dirty,
+                            # fsck_repairs, pad_first_word
+SUPER_PACKED = struct.calcsize(SUPER_FMT)
+
+
+def encode_super():
+    base = struct.pack(SUPER_FMT,
+                       SFS_MAGIC,
+                       1,                 # version
+                       SFS_INODE_COUNT,
+                       SFS_DATA_BLOCKS,
+                       SFS_DATA_LBA,
+                       0,                 # mounted_count (fresh)
+                       0,                 # dirty
+                       0,                 # fsck_repairs
+                       0)                 # first pad word
+    return base.ljust(SECTOR, b"\x00")
+
+
+def encode_inode(name: str, data: bytes, blocks: list[int]) -> bytes:
+    if len(name) >= FS_MAX_NAME:
+        raise ValueError(f"name '{name}' >= FS_MAX_NAME ({FS_MAX_NAME})")
+    if len(blocks) > SFS_BLOCKS_PER_FILE:
+        raise ValueError(f"file '{name}' needs {len(blocks)} blocks "
+                         f"> SFS_BLOCKS_PER_FILE ({SFS_BLOCKS_PER_FILE})")
+    head = struct.pack("<B3xIII", 1, len(data), 0, len(blocks))
+    name_bytes = name.encode("ascii", "strict")
+    name_bytes = name_bytes + b"\x00" * (FS_MAX_NAME - len(name_bytes))
+    blocks_bytes = b"".join(struct.pack("<I", b) for b in blocks)
+    blocks_bytes += b"\x00" * (4 * (SFS_BLOCKS_PER_FILE - len(blocks)))
+    inode = head + name_bytes + blocks_bytes
+    if len(inode) > SECTOR:
+        raise AssertionError(f"inode encoded to {len(inode)} bytes, expected <= {SECTOR}")
+    return inode.ljust(SECTOR, b"\x00")
+
+
+def parse_seed_arg(arg: str) -> tuple[str, bytes]:
+    """NAME=PATH reads from disk, NAME:STRING uses the literal text."""
+    if "=" in arg:
+        name, src_path = arg.split("=", 1)
+        with open(src_path, "rb") as f:
+            return name, f.read()
+    if ":" in arg:
+        name, literal = arg.split(":", 1)
+        return name, literal.encode("utf-8").replace(b"\\n", b"\n")
+    raise SystemExit(f"mkfs.smolfs: bad seed spec '{arg}' — use NAME=PATH or NAME:STRING")
+
+
+def main(argv):
+    if len(argv) < 2:
+        print(__doc__, file=sys.stderr)
+        return 2
+
+    img_path = argv[1]
+    seeds = [parse_seed_arg(a) for a in argv[2:]]
+
+    if len(seeds) > SFS_INODE_COUNT:
+        raise SystemExit(f"too many seed files ({len(seeds)} > {SFS_INODE_COUNT})")
+
+    # Lay out: assign blocks consecutively starting at 0.
+    next_block = 0
+    layouts = []   # (name, data, [block_idx])
+    for name, data in seeds:
+        if len(data) > SFS_BLOCKS_PER_FILE * SECTOR:
+            raise SystemExit(f"seed '{name}' too large: {len(data)} > "
+                             f"{SFS_BLOCKS_PER_FILE * SECTOR}")
+        nblocks = (len(data) + SECTOR - 1) // SECTOR
+        blocks = list(range(next_block, next_block + nblocks))
+        if blocks and blocks[-1] >= SFS_DATA_BLOCKS:
+            raise SystemExit("seed files exhaust SmolFS data area")
+        next_block += nblocks
+        layouts.append((name, data, blocks))
+
+    with open(img_path, "r+b") as f:
+        # Wipe the SmolFS region first so a stale image doesn't leave
+        # ghost inodes lying around. Only the SmolFS extent is touched
+        # — bootloader, stage2, kernel are all below LBA 2048.
+        zeros = b"\x00" * SECTOR
+        for lba in range(SFS_SUPER_LBA,
+                         SFS_DATA_LBA + SFS_DATA_BLOCKS):
+            f.seek(lba * SECTOR)
+            f.write(zeros)
+
+        # Superblock.
+        f.seek(SFS_SUPER_LBA * SECTOR)
+        f.write(encode_super())
+
+        # Inodes.
+        for slot, (name, data, blocks) in enumerate(layouts):
+            f.seek((SFS_INODE_LBA + slot) * SECTOR)
+            f.write(encode_inode(name, data, blocks))
+
+        # Data blocks.
+        for name, data, blocks in layouts:
+            for i, blk in enumerate(blocks):
+                chunk = data[i * SECTOR:(i + 1) * SECTOR]
+                f.seek((SFS_DATA_LBA + blk) * SECTOR)
+                f.write(chunk.ljust(SECTOR, b"\x00"))
+
+    print(f"mkfs.smolfs: wrote {len(layouts)} files into {img_path} "
+          f"(super @ LBA {SFS_SUPER_LBA}, data @ LBA {SFS_DATA_LBA}, "
+          f"used {next_block}/{SFS_DATA_BLOCKS} blocks)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

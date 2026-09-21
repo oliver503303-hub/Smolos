@@ -44,6 +44,11 @@ static void t_print(term_state_t *s, const char *txt) {
     if (n) { buf[n] = 0; t_push(s, buf); }
 }
 
+// kheap_dump() wants a context-free line sink; the Terminal runs on the
+// WM task only, so a file static pointing at the current window is safe.
+static term_state_t *g_heap_sink;
+static void t_heap_line(const char *line) { if (g_heap_sink) t_print(g_heap_sink, line); }
+
 static void t_run(term_state_t *s, char *line) {
     while (*line == ' ') line++;
     if (!*line) return;
@@ -64,7 +69,8 @@ static void t_run(term_state_t *s, char *line) {
         t_print(s,
                 "commands: help clear ls dir cat type cp copy write rm del\n"
                 "          touch mkdir cd pwd stat hexdump ps uptime ver\n"
-                "          echo free date open run\n");
+                "          echo free heap date open run\n"
+                "heap [classes|leaks|check]  kernel heap stats\n");
     } else if (!strcmp(argv[0], "clear")) {
         s->top = s->used = 0;
     } else if (!strcmp(argv[0], "ls") || !strcmp(argv[0], "dir")) {
@@ -176,6 +182,18 @@ static void t_run(term_state_t *s, char *line) {
                   (unsigned long)pmm_free_count_frames(),
                   (unsigned long)pmm_total_frames());
         t_print(s, b);
+    } else if (!strcmp(argv[0], "heap")) {
+        const char *sub = argc > 1 ? argv[1] : "";
+        g_heap_sink = s;
+        if (!strcmp(sub, "check")) {
+            char b[80];
+            ksnprintf(b, sizeof(b), "heap check: %d fault(s) found (details on serial)",
+                      kheap_check(1));
+            t_print(s, b);
+        } else if (!strcmp(sub, "leaks"))   kheap_dump(t_heap_line, KHEAP_DUMP_SITES);
+        else if (!strcmp(sub, "classes"))   kheap_dump(t_heap_line, KHEAP_DUMP_CLASSES);
+        else                                kheap_dump(t_heap_line, KHEAP_DUMP_SUMMARY);
+        g_heap_sink = 0;
     } else if (!strcmp(argv[0], "date")) {
         uint64_t sec = pit_ticks() / 100;
         char b[64];

@@ -93,15 +93,19 @@ typedef struct {
     wm_input_done_t done;
     void           *user;
     int             owner_check;    // user is an app state: verify it's still alive
+    wm_handler_t    owner_handler;  // ...and still the same kind of app (kfree recycles addresses)
 } prompt_state_t;
 
 // Fire the completion callback unless the owning app window has been
 // closed since the prompt opened (its state would be freed/dangling).
 static void prompt_finish(prompt_state_t *s) {
     if (!s->done) return;
-    if (s->owner_check && !wm_find_by_user(s->user)) {
-        kprintf("[dialog] prompt owner closed; dropping result\n");
-        return;
+    if (s->owner_check) {
+        window_t *o = wm_find_by_user(s->user);
+        if (!o || o->on_event != s->owner_handler) {
+            kprintf("[dialog] prompt owner closed; dropping result\n");
+            return;
+        }
     }
     s->done(s->text, s->user);
 }
@@ -186,7 +190,9 @@ void wm_prompt(const char *title, const char *prompt,
     // Every in-tree caller passes its own window state as `user`; only
     // guard when that is actually the case so a NULL/static user still
     // works.
-    s->owner_check = (user != 0) && (wm_find_by_user(user) != 0);
+    window_t *owner = user ? wm_find_by_user(user) : 0;
+    s->owner_check   = owner != 0;
+    s->owner_handler = owner ? owner->on_event : 0;
 
     int W = (int)gfx_w(), H = (int)gfx_h();
     int w = 380, h = 160;

@@ -79,10 +79,20 @@ void kwatchdog_task(void *arg) {
                 // Periodic "kernel is alive" line on serial. Useful
                 // when the framebuffer is wedged or the VM is
                 // headless and you need to know if the box is up.
-                kprintf("[kwd] kernel alive: uptime=%lus heap=%luK/%luK\n",
+                // The light kheap_check walks headers/guards and the
+                // first 64 B of poison on every free block (a few ms
+                // with IRQs off); the deep walk is `heap check` in the
+                // shell. Faults are logged by kheap itself.
+                int hf = kheap_check(0);
+                kheap_stats_t hs;
+                kheap_get_stats(&hs);
+                kprintf("[kwd] kernel alive: uptime=%lus heap=%luK/%luK live=%lu faults=%lu%s\n",
                         (unsigned long)alive_secs,
-                        (unsigned long)(kheap_used_bytes() >> 10),
-                        (unsigned long)(kheap_total_bytes() >> 10));
+                        (unsigned long)hs.used_bytes >> 10,
+                        (unsigned long)hs.total_bytes >> 10,
+                        (unsigned long)hs.live_blocks,
+                        (unsigned long)hs.faults,
+                        hf ? " (NEW FAULTS IN THIS CHECK)" : "");
             }
         }
     }

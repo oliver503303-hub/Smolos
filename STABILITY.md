@@ -579,3 +579,86 @@ Built by Oliver. This guide is observations from reading the source,
 not a list of complaints — every one of the issues above is normal
 for an OS at this stage of development, and the architecture is
 genuinely sound where it matters.
+
+## v3.2 hardening — the kernel heap
+
+Until v3.1 `kmalloc` was a bump pointer over 8 MiB (plus 1 MiB growth
+segments) and `kfree` was `(void)p;`. Every app open/close leaked its
+state struct, Paint leaked its 576 KiB canvas per open, and nothing
+could ever tell you *who* was leaking. Worse, a use-after-free or a
+buffer overflow was invisible: freed memory was never reused, so the
+bug never showed until it did. v3.2 replaces it with `src/kernel/kheap.c`
+(`mem.c` keeps the PMM and gains `pmm_alloc_contig` / `pmm_free_contig`).
+
+### Layout
+
+- **Small blocks** (payload + 8-byte trailer ≤ 4 KiB): 16 size classes
+  (16 … 4096 B) with a singly linked free list each, carved out of
+  64 KiB arenas taken from the PMM (16 KiB / one-block arenas on a
+  fragmented map). Arenas are never returned; their blocks are recycled.
+- **Large blocks**: their own run of frames (`pmm_alloc_contig`),
+  released straight back to the PMM on `kfree`. A closed Paint window
+  returns its canvas; the watchdog's `heap=used/total` line drops back
+  to baseline.
+- **Every block** carries a 32-byte header `{magic, class, state,
+  size, front guard, caller, link}` immediately before the payload and
+  an 8-byte trailer guard immediately after the *requested* size. Both
+  guards are derived from the block address, so writing the "right"
+  constant somewhere else still fails. `caller` is
+  `__builtin_return_address(0)` of `kmalloc`/`kzalloc` — resolve it
+  with `nm -n build/kernel.elf`.
+- Payloads are 16-byte aligned and **zero-filled** on allocation. The
+  bump heap handed out zeroed frames and callers were written against
+  that; making `kmalloc` return recycled, poisoned memory would have
+  been a silent behaviour change across 40 apps. `kzalloc` is kept as
+  an alias.
+
+### What it refuses to trust
+
+`kfree` validates alignment, address range, magic, front guard and
+trailer before touching anything. Every failure is counted in
+`kheap_stats_t`, logged once on serial with the caller address (16
+lines per category, then quiet), and *survived*:
+
+| Misuse | Detected by | Outcome |
+| ------ | ----------- | ------- |
+| double free | header already `FREE` | ignored; logs who freed it first |
+| foreign / interior / misaligned pointer | guard or alignment mismatch | ignored |
+| overflow past the requested size | trailer on `kfree`; also by the walker on live blocks | small block quarantined (never reused), large block still returned; the allocator address is logged |
+| write after free | 0xDD poison verified by `kheap_check()` (first 64 B on the light walk the watchdog runs every 30 s, whole block on `heap check`) | logged, re-poisoned |
+| free-list corruption | popped block fails magic/class/guard | the whole class list is abandoned and a fresh arena carved |
+| out of memory | `pmm_alloc_contig` fails | `0` returned, counted, logged; requests > 256 MiB rejected |
+
+`kheap_check()` runs under `cli`; the light walk costs a few
+milliseconds on a few MiB of arenas, which is why the deep walk is a
+shell command and not a timer.
+
+### Consequences elsewhere
+
+- **Freed addresses are recycled**, so anything that kept a pointer to
+  an app's state after `WM_EVT_CLOSE` is now a real use-after-free
+  instead of a harmless read of stale memory. Every app was re-checked:
+  all of them `kfree(s); return 0;` and nothing touches the state
+  after that. The one asynchronous path — `wm_prompt` completion
+  callbacks — used `wm_find_by_user(state)` as its liveness test, which
+  a recycled address could satisfy with a *different* app's window.
+  The prompt now also records the owner's `on_event` handler and
+  requires both to match.
+- **The Music Box player task** never held a pointer to the window
+  state (only a static score pointer + flag), so it needed no change.
+- Task stacks are a separate static pool (`task.c`) and are not
+  affected.
+
+### Tooling
+
+- `tools/test_kheap.c` compiles `kheap.c` on the host with a
+  malloc-backed fake PMM under ASan/UBSan: 300 000 random
+  alloc/free/realloc ops with pattern verification and periodic deep
+  walks, 200 Paint-sized open/close cycles that must not grow the heap,
+  then every detector is triggered on purpose and the heap must keep
+  serving afterwards. Run it after any change to `kheap.c`.
+- Shell: `heap` (summary), `heap classes`, `heap leaks` (top live
+  allocation sites), `heap check` (deep walk, faults on serial).
+- Serial: `[kwd] kernel alive: uptime=…s heap=…K/…K live=N faults=F`
+  every 30 s; `[kheap] FAULT …` / `[kheap] CHECK …` lines name the
+  problem and the caller.
