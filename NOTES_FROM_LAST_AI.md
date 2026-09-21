@@ -162,3 +162,28 @@ the points that bite when you touch code next:
   `heap=usedK/totalK live=N faults=F`. `faults` must stay 0 across the
   smoke script and the Paint churn script; a non-zero value is a bug in
   whatever ran, not in the heap.
+
+## v3.3 addendum — the ISO is an installer
+
+Done at the user's request between roadmap items 1 and 2. Read
+`STABILITY.md` ("v3.3 — the installer and the CD boot path") and
+`versions/v3.3/changes.md`. Things to keep straight:
+
+- **Image layout changed**: stage2 at byte 2048 (LBA 4), kernel at
+  byte 34816 (LBA 68). The Makefile, `boot.asm` (`STAGE2_BYTE`),
+  `stage2.asm` (`KERNEL_BYTE`) and `setup.c` (`LAY_*`) all carry these
+  numbers; change them together.
+- **Never put a mutable variable back into boot.asm/stage2.asm.** Use
+  the `absolute` scratch blocks (0x0700 / 0x0800). The installer relies
+  on the in-memory copies being pristine and `tools/qemu_install.txt`
+  plus a `cmp` against `build/*.bin` will catch you.
+- **The CD load window is 574 KiB**, not 575: 31 tail sectors of 2 KiB.
+  The Pi-hole kernel is at 555 KiB. If it grows past 574 KiB the CD
+  boot fails with "kernel image exceeds the load window" while the
+  disk boot still works.
+- **`setup.cfg`** is a plain `key=value` file on SmolFS. `setup.c`
+  owns it (`setup_first_boot`, `setup_account_name`,
+  `setup_check_password`, `setup_computer_name`).
+- Test the whole thing with the three scripts in `tools/` (see
+  `versions/v3.3/BUILD.md`). Part 1 boots the ISO with `--cdrom` and
+  `--boot d`; parts 2 and 3 boot the disk it produced.

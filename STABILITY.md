@@ -662,3 +662,62 @@ shell command and not a timer.
 - Serial: `[kwd] kernel alive: uptime=…s heap=…K/…K live=N faults=F`
   every 30 s; `[kheap] FAULT …` / `[kheap] CHECK …` lines name the
   problem and the caller.
+
+## v3.3 — the installer and the CD boot path
+
+### Why the CD never booted
+
+`make run-cd` had been marked "currently broken" since v1.x. Two
+independent causes, both in the first 600 KiB of the image:
+
+1. On an El Torito *no-emulation* boot, INT 13h addresses the whole CD
+   in 2048-byte sectors. Stage1 asked for "LBA 1" expecting the second
+   512-byte sector of the image and got the second 2 KiB of the ISO's
+   system area. The ISO tooling exists to fix exactly this:
+   `-boot-info-table` writes the boot image's CD LBA into the boot
+   sector at offset 12. The Makefile had disabled it because stage1 kept
+   code there. Stage1 now starts with `jmp short start` and reserves
+   offsets 8..63.
+2. Even with the base known, 512-byte offsets inside the image (stage2 at
+   byte 512) are not addressable on a 2048-byte-sector device. The layout
+   is now 2048-byte aligned: stage2 at byte 2048, kernel at byte 34816.
+   Both stages divide byte offsets by the sector size INT 13h AH=48h
+   reports, so one set of bytes boots from either device.
+
+### Installing from memory, honestly
+
+Setup writes the copies of stage1 (0x7C00), stage2 (0x8000) and the
+kernel (0x10000, stage2's load buffer) that this boot left behind. That
+only works if nothing has modified them, so:
+
+- the kernel copy carries its boot header and Setup recomputes the
+  CRC32 over it before writing (a corrupted buffer refuses to install
+  rather than producing an unbootable disk);
+- both bootloaders keep every run-time variable, the DAP, the VBE and
+  drive-parameter buffers in scratch memory (0x0700 and 0x0800..0x0FFF)
+  instead of in their own image. Before this the installed MBR differed
+  from `boot.bin` at four bytes (drive number, sector size, base LBA)
+  and stage2 at dozens — harmless today, an accident waiting to happen;
+- every sector written is read back and compared, and the whole path is
+  tested by `tools/qemu_install.txt` with a host-side `cmp` against the
+  build outputs afterwards.
+
+The PMM starts at 4 MiB and the kernel's BSS ends around 2.5 MiB, so
+nothing the kernel does before Setup runs can touch those buffers; the
+CRC check is there for the day that stops being true.
+
+### Setup runs before the file system is mounted
+
+`sfs_mount()` formats any attached disk whose superblock magic is
+missing (v1.x behaviour, kept: a blank disk on a normal boot becomes a
+SmolFS disk). On the installer path Setup runs after `ata_init()` and
+*before* `fs_init()`, so a blank target is partitioned, formatted and
+seeded by Setup, not silently formatted by the mount.
+
+### Login after the file system
+
+The login moved from before `pit_init()` to after `fs_init()` so it can
+read `setup.cfg`. `kbd_getc()` works in both polled and IRQ mode, and
+nothing in `do_login` needed the old "IRQs off" invariant. The password
+check is a salted FNV-1a hash comparison — it keeps the password out of
+the file in clear, nothing more; treat it as a convenience, not a vault.

@@ -278,8 +278,22 @@ def run_script(vm, lines):
 
 
 if __name__ == '__main__':
-    img, outdir, script = sys.argv[1:4]
-    vm = VM(img, outdir)
+    # qemu_drive.py IMG OUTDIR SCRIPT [--cdrom ISO] [--boot d] [--extra "args"]
+    # IMG is always attached as the IDE disk; --cdrom adds an installer CD
+    # and --boot d boots from it (the v3.3 Setup test path).
+    args = sys.argv[1:]
+    extra = []
+    while len(args) > 3:
+        if args[-2] == '--cdrom':
+            extra += ['-cdrom', args[-1]]; args = args[:-2]
+        elif args[-2] == '--boot':
+            extra += ['-boot', args[-1]]; args = args[:-2]
+        elif args[-2] == '--extra':
+            extra += args[-1].split(); args = args[:-2]
+        else:
+            raise SystemExit('unknown option ' + args[-2])
+    img, outdir, script = args[:3]
+    vm = VM(img, outdir, extra=extra)
     vm.start()
     try:
         with open(script) as f:

@@ -67,6 +67,9 @@ static void draw_splash(void) {
 // Login: "Welcome" screen — blue gradient, dark bands top and bottom
 // with an orange rule, user tile on the right, password prompt.
 // ----------------------------------------------------------------------
+static const char *g_login_hint = "Demo build: any password is accepted. Enter";
+static const char *g_login_err  = 0;
+
 static void draw_login_chrome(int W, int H, const char *user, const char *pwmask, int field) {
     int band_top = 90, band_bot = 70;
     gfx_gradient_v(0, band_top, W, H - band_top - band_bot, COL_XP_WELCOME_A, COL_XP_WELCOME_B);
@@ -114,8 +117,10 @@ static void draw_login_chrome(int W, int H, const char *user, const char *pwmask
     // Bottom band: turn off hint + note.
     gfx_image_draw(24, H - band_bot + 27, &icon_poweroff_16);
     gfx_text_t(48, H - band_bot + 31, "Turn off computer", COL_WHITE, 1);
-    gfx_text_t(W - 8 * 44 - 24, H - band_bot + 31,
-               "Demo build: any password is accepted. Enter", 0xC8D8F8, 1);
+    gfx_text_t(W - 8 * (int)strlen(g_login_hint) - 24, H - band_bot + 31,
+               g_login_hint, 0xC8D8F8, 1);
+    if (g_login_err)
+        gfx_text_t(mid + 40, H / 2 + 60, g_login_err, 0xFFD060, 1);
 }
 
 // Returns when login is "successful"; fills `user_out` with the typed username.
@@ -124,9 +129,18 @@ static void do_login(char *user_out, int user_max) {
 
     char user[64] = "user";
     int  ulen = 4;
-    char pw[64]   = {0};   (void)pw;
+    char pw[64]   = {0};
     int  plen = 0;
     char pwmask[64] = {0};
+    // v3.3: an installed system has an account from Setup.
+    const char *acct = setup_account_name();
+    if (acct) {
+        ulen = 0;
+        while (acct[ulen] && ulen < 30) { user[ulen] = acct[ulen]; ulen++; }
+        user[ulen] = 0;
+        g_login_hint = "Type the password you chose in Setup, then Enter";
+    }
+    g_login_err = 0;
 
     int field = 1; // 0 = username, 1 = password (Tab toggles)
 
@@ -136,8 +150,13 @@ static void do_login(char *user_out, int user_max) {
         char c = kbd_getc();
         if (c == KEY_ENTER) {
             if (field == 0) { field = 1; draw_login_chrome(W, H, user, pwmask, field); continue; }
-            // any password accepted -> done
-            break;
+            // Without a Setup account any password is accepted; with
+            // one, the name and password must match setup.cfg.
+            if (setup_check_password(user, pw)) break;
+            g_login_err = "The user name or password is incorrect. Try again.";
+            plen = 0; pw[0] = 0; pwmask[0] = 0;
+            draw_login_chrome(W, H, user, pwmask, field);
+            continue;
         }
         if (c == '\t') {
             field ^= 1;
@@ -264,18 +283,9 @@ void kmain(boot_info_t *bi) {
     for (int i = 0; i < n; i++) g_user[i] = u[i];
     g_user[n] = 0;
 #else
-    if (boot_text_only()) {
-        // No splash, no login. The text-mode build is a developer /
-        // recovery shell; auto-login as 'user' and skip straight in.
-        const char *u = "user";
-        int un = 0; while (u[un]) { g_user[un] = u[un]; un++; }
-        g_user[un] = 0;
-    } else {
-        // Login is still polled — IRQs are off here.
-        draw_splash();
-        do_login(g_user, sizeof(g_user));
-        kprintf("[boot] login ok, user='%s'\n", g_user);
-    }
+    // v3.3: the login moved below fs_init so it can read the account
+    // Setup created (setup.cfg). Only the splash stays here.
+    if (!boot_text_only()) draw_splash();
 #endif
 
     // Switch to IRQ-driven keyboard now that IDT is up, plus PIT @ 100 Hz.
@@ -291,8 +301,29 @@ void kmain(boot_info_t *bi) {
     pci_init();
     ata_init();
 
+    // v3.3: booted from the installer CD? Run Setup. It either reboots
+    // into the installed system or returns to keep booting from the CD.
+    if (setup_should_run(bi)) setup_run(bi);
+
     syscall_init();
     fs_init();
+
+#ifndef PIHOLE_BUILD
+    if (boot_text_only()) {
+        // No login. The text-mode build is a developer / recovery
+        // shell; auto-login as 'user' and skip straight in.
+        const char *u = "user";
+        int un = 0; while (u[un]) { g_user[un] = u[un]; un++; }
+        g_user[un] = 0;
+    } else if (setup_first_boot()) {
+        // First start after Setup: computer name, user name, password.
+        setup_oobe(g_user, sizeof(g_user));
+        kprintf("[boot] first-boot setup done, user='%s'\n", g_user);
+    } else {
+        do_login(g_user, sizeof(g_user));
+        kprintf("[boot] login ok, user='%s'\n", g_user);
+    }
+#endif
     mouse_init();
 
     // Network bring-up: detect virtio-net, init driver + protocols.

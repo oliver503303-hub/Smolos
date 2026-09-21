@@ -1,52 +1,72 @@
                   How to boot SmolOS in a virtual machine
                   =======================================
 
-Both artefacts (smolos.iso and smolos.img) are 64-bit BIOS-boot images.
+Both artefacts (smolos.iso, the installer CD, and smolos.img, a
+pre-installed disk) are 64-bit BIOS-boot images.
 There is no UEFI support yet. Tested on QEMU and VirtualBox; other
 hypervisors that emulate a SeaBIOS / IDE disk should work too.
 
 
-QEMU — boot the ISO (read-only CD; ramfs only)
-----------------------------------------------
-    qemu-system-x86_64 -cdrom smolos.iso -m 1024 -boot d -serial stdio
+QEMU — install from the CD onto a new disk (v3.3 Setup)
+--------------------------------------------------------
+    qemu-img create -f raw mydisk.img 32M
+    qemu-system-x86_64 -cdrom smolos.iso \
+                       -drive format=raw,file=mydisk.img,if=ide \
+                       -m 1024 -boot d -serial stdio
 
   --- explanation ---
-  -cdrom smolos.iso     attach the ISO as a CD
+  -cdrom smolos.iso     attach the installer CD
+  -drive ...,if=ide     the target hard disk (primary IDE master);
+                        anything from 10 MB up works
   -m 1024               1 GiB of guest RAM (matches PMM upper bound)
   -boot d               boot from CD
   -serial stdio         pipe the kernel serial log to your terminal
 
+  Setup: ENTER, A (licence), ENTER (install). It writes the master
+  boot record + partition table, stage2 and the kernel (each sector
+  read back and compared), formats SmolFS and copies the starter
+  files, then reboots after 15 s. Then boot the disk:
 
-QEMU — boot the writable IMG (SmolFS persists)
-----------------------------------------------
-    qemu-system-x86_64 -drive format=raw,file=smolos.img,if=ide \\
+    qemu-system-x86_64 -drive format=raw,file=mydisk.img,if=ide \
+                       -m 1024 -serial stdio
+
+  The first start asks for a computer name, your name and a
+  password (stored in setup.cfg on the disk); later starts show the
+  Welcome screen and check the password. If you leave the CD in and
+  boot from it again, Setup notices the installed system and starts
+  it from the hard disk after 10 s unless you press a key.
+
+
+QEMU — boot the pre-installed IMG (SmolFS persists)
+---------------------------------------------------
+    qemu-system-x86_64 -drive format=raw,file=smolos.img,if=ide \
                        -m 1024 -serial stdio
 
   Files you create/edit in the running OS are written back to
   smolos.img, so the next boot sees the same state.
 
 
-QEMU — boot the ISO but ALSO attach a writable IDE disk
--------------------------------------------------------
-    qemu-system-x86_64 -cdrom smolos.iso \\
-                       -drive format=raw,file=smolos.img,if=ide \\
-                       -m 1024 -boot d -serial stdio
+QEMU — run from the CD without installing
+-----------------------------------------
+    qemu-system-x86_64 -cdrom smolos.iso -m 1024 -boot d -serial stdio
 
-  Useful when you want the CD's read-only kernel image plus a real
-  disk for SmolFS persistence.
+  Press ESC at the first Setup screen. SmolOS comes up on its
+  in-memory ramfs (or on the attached disk's SmolFS if there is one).
 
 
 VirtualBox — create a new VM
 ----------------------------
   1. New VM, type "Other", version "Other/Unknown (64-bit)".
   2. Memory: 1024 MB.
-  3. Disk: SKIP for the ISO-only path; or attach smolos.img as a raw
-     IDE hard disk for the persistent path. (Use the VBoxManage CLI:
+  3. Disk: create a new empty VDI (32 MB is plenty) as IDE Primary
+     Master and let Setup install onto it; or attach smolos.img as a
+     raw IDE disk for the pre-installed path (VBoxManage CLI:
         VBoxManage convertfromraw smolos.img smolos.vdi --format VDI
-     then attach the .vdi as IDE Primary Master.)
+     then attach the .vdi as IDE Primary Master).
   4. Storage: attach smolos.iso as the IDE Secondary CD/DVD.
   5. System -> Boot order: CD/DVD, then Hard Disk.
-  6. Start. The boot banner appears within a few seconds.
+  6. Start. Setup appears within a few seconds; after it reboots,
+     remove the CD (or leave it: Setup boots the hard disk after 10 s).
 
 
 Recovery — VESA fails on this BIOS

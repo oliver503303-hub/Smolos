@@ -147,8 +147,11 @@ $(BUILD)/kernel.bin: $(BUILD)/kernel.elf scripts/patch_kheader.py
 #                         image; v1.1 declares one partition covering
 #                         the SmolFS region so the disk looks
 #                         partitioned instead of raw.
-#   sectors 1..64       : stage2.bin (32 KiB, padded by NASM)
-#   sectors 65..1214    : kernel.bin (up to 575 KiB — stage2's load window)
+#   sectors 1..3        : unused (v3.3: the layout is 2048-byte aligned so
+#                         the same bytes boot from an El Torito CD, whose
+#                         sectors are 2048 bytes)
+#   sectors 4..67       : stage2.bin (32 KiB, padded by NASM)
+#   sectors 68..1217    : kernel.bin (up to 574 KiB — stage2's load window)
 #   sector  2048        : SmolFS superblock (== partition 1 start)
 #   sectors 2049..2176  : SmolFS inode table (128 inodes * 512 B)
 #   sectors 2177..18560 : SmolFS data blocks (8 MiB usable)
@@ -181,8 +184,8 @@ $(IMG): $(BUILD)/boot.bin $(BUILD)/stage2.bin $(BUILD)/kernel.bin \
         iso_root/LICENSE.TXT iso_root/CHANGELOG.TXT tools/mkfs.smolfs
 	dd if=/dev/zero of=$@ bs=512 count=$(IMG_SECTORS) status=none
 	dd if=$(BUILD)/boot.bin   of=$@ bs=512 conv=notrunc status=none
-	dd if=$(BUILD)/stage2.bin of=$@ bs=512 seek=1  conv=notrunc status=none
-	dd if=$(BUILD)/kernel.bin of=$@ bs=512 seek=65 conv=notrunc status=none
+	dd if=$(BUILD)/stage2.bin of=$@ bs=512 seek=4  conv=notrunc status=none
+	dd if=$(BUILD)/kernel.bin of=$@ bs=512 seek=68 conv=notrunc status=none
 	python3 scripts/write_mbr_part.py $@ $(PART1_LBA) $(PART1_LEN)
 	# Pre-format the SmolFS region on the host and seed it with the
 	# starter file set. The first boot then mounts a populated FS
@@ -211,23 +214,36 @@ smolfs-format: $(IMG) $(BUILD)/VERSION.TXT
 	    motd:"SmolFS on IDE disk - your edits survive reboots.\n"
 	python3 tools/fsck.smolfs $(IMG)
 
-# El Torito ISO with no-emulation BIOS boot of our raw image.
-# We deliberately omit -boot-info-table: that option would patch 56 bytes
-# at offset 8 of boot.bin and clobber stage1's executable code (the table
-# would land right on top of `mov ss, ax` and the rest of early setup).
-# Stage1 has no need for the table.
-# boot-load-size 4 makes the BIOS pre-load 4 * 512 = 2048 bytes (just
-# stage1) at 0x7C00; stage2 and the kernel are then read by stage1/stage2
-# via INT 13h LBA in 512-byte units, which SeaBIOS presents correctly for
-# this drive.
-# El Torito ISO with no-emulation BIOS boot. The ISO root also gets the
-# v1.3 P9 doc set so a user mounting the .iso on the host can read
-# README/BOOT/etc. without booting first.
-$(ISO): $(IMG) iso_root/README.TXT iso_root/BOOT.TXT iso_root/LICENSE.TXT \
+# El Torito ISO with no-emulation BIOS boot (v3.3: a real installer CD).
+#
+# The boot image is build/setup.img: stage1 + stage2 + kernel only, laid
+# out exactly like the first 600-odd KiB of the disk image. xorriso's
+# -boot-info-table writes the image's CD LBA into stage1 at offset 12
+# (stage1 reserves offsets 8..63 for it), which is how stage1/stage2
+# find their sectors on a 2048-byte-sector device. boot-load-size 4
+# makes the BIOS pre-load 4 * 512 = 2048 bytes (stage1 plus padding)
+# at 0x7C00.
+#
+# The kernel notices it was booted from a CD (bootinfo boot_sector_size
+# == 2048) and runs Setup, which installs the same stage1/stage2/kernel
+# bytes — taken from the pristine low-memory copy stage2 loaded, CRC
+# verified — onto the first IDE disk and formats SmolFS there.
+#
+# The ISO root also carries the doc set so a user mounting the .iso on
+# the host can read README/BOOT/etc. without booting first.
+SETUP_IMG := $(BUILD)/setup.img
+
+$(SETUP_IMG): $(BUILD)/boot.bin $(BUILD)/stage2.bin $(BUILD)/kernel.bin
+	dd if=/dev/zero of=$@ bs=2048 count=$$(( (34816 + $$(stat -c %s $(BUILD)/kernel.bin) + 2047) / 2048 )) status=none
+	dd if=$(BUILD)/boot.bin   of=$@ bs=512 conv=notrunc status=none
+	dd if=$(BUILD)/stage2.bin of=$@ bs=512 seek=4  conv=notrunc status=none
+	dd if=$(BUILD)/kernel.bin of=$@ bs=512 seek=68 conv=notrunc status=none
+
+$(ISO): $(SETUP_IMG) iso_root/README.TXT iso_root/BOOT.TXT iso_root/LICENSE.TXT \
         iso_root/CHANGELOG.TXT $(BUILD)/VERSION.TXT
 	@rm -rf $(BUILD)/iso
 	@mkdir -p $(BUILD)/iso
-	cp $(IMG) $(BUILD)/iso/smolos.img
+	cp $(SETUP_IMG) $(BUILD)/iso/setup.img
 	cp iso_root/README.TXT      $(BUILD)/iso/
 	cp iso_root/BOOT.TXT        $(BUILD)/iso/
 	cp iso_root/LICENSE.TXT     $(BUILD)/iso/
@@ -235,9 +251,10 @@ $(ISO): $(IMG) iso_root/README.TXT iso_root/BOOT.TXT iso_root/LICENSE.TXT \
 	cp $(BUILD)/VERSION.TXT     $(BUILD)/iso/
 	$(XORRISO) -as mkisofs \
 	    -V "SMOLOS_$(SMOLOS_VERSION)" \
-	    -b smolos.img \
+	    -b setup.img \
 	    -no-emul-boot \
 	    -boot-load-size 4 \
+	    -boot-info-table \
 	    -o $@ \
 	    $(BUILD)/iso
 
@@ -255,18 +272,21 @@ $(BUILD)/smolos.img: $(IMG)
 # 10.0.2.15 and full outbound NAT to the host's network.
 NIC_FLAGS := -nic user,model=virtio-net-pci
 
-# `make run` boots the raw .img as a writeable IDE disk. This is the
-# supported path because BIOS exposes 512-byte sectors there, matching
-# our bootloaders' assumptions. CD/El Torito boot (make run-cd) currently
-# does not work — see boot/boot.asm comment for the sector-size issue.
+# `make run` boots the raw .img as a writeable IDE disk (a pre-installed
+# system). `make run-cd` boots the installer CD instead.
 run: $(IMG)
 	$(QEMU) -drive format=raw,file=$<,if=ide -m 1024 -serial stdio $(NIC_FLAGS)
 
-# Legacy: boot the ISO from CD. Currently broken on QEMU/SeaBIOS because
-# the no-emul El Torito path presents 2048-byte sectors and our stage1
-# can't reliably re-read stage2/kernel from the CD. Kept for future fixes.
+# Boot the installer CD with a blank 32 MiB IDE disk: this is the
+# "install SmolOS on a new machine" path. Setup partitions and formats
+# build/install-target.img; `make run-installed` then boots it.
 run-cd: $(ISO)
-	$(QEMU) -cdrom $< -m 1024 -boot d -serial stdio $(NIC_FLAGS)
+	test -f $(BUILD)/install-target.img || dd if=/dev/zero of=$(BUILD)/install-target.img bs=1M count=32 status=none
+	$(QEMU) -cdrom $< -drive format=raw,file=$(BUILD)/install-target.img,if=ide \
+	        -m 1024 -boot d -serial stdio $(NIC_FLAGS)
+
+run-installed:
+	$(QEMU) -drive format=raw,file=$(BUILD)/install-target.img,if=ide -m 1024 -serial stdio $(NIC_FLAGS)
 
 run-img: $(IMG)
 	$(QEMU) -drive format=raw,file=$<,if=ide -m 1024 -serial stdio $(NIC_FLAGS)

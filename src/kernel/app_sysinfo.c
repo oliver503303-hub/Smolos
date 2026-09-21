@@ -93,6 +93,11 @@ static int si_event(window_t *w, wm_msg_t *m) {
                               (unsigned long)(((tt - fr) * PAGE_SIZE) >> 20));
                     gfx_text(cx + 24, yy, buf, COL_BLACK, COL_LIGHT_GRAY, 1); yy += 14;
                     gfx_text(cx + 24, yy, "Allocator: bitmap PMM + size-class kheap (guards, poison)", COL_BLACK, COL_LIGHT_GRAY, 1); yy += 14;
+                    {
+                        char cn[80];
+                        ksnprintf(cn, sizeof(cn), "Computer name: %s", setup_computer_name());
+                        gfx_text(cx + 24, yy, cn, COL_BLACK, COL_LIGHT_GRAY, 1); yy += 14;
+                    }
                     gfx_text(cx + 24, yy, "Virtual memory: per-process PML4, ring 3 isolation", COL_BLACK, COL_LIGHT_GRAY, 1); yy += 14;
                     break;
                 }

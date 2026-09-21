@@ -5,7 +5,8 @@
 ;      can only reach <1 MiB).
 ;   2. Verify the SmolOS kernel boot header (magic + version) in real mode.
 ;   3. Set up a VESA linear framebuffer (1024x768x32 preferred).
-;   4. Save boot info (FB addr, pitch, w, h, bpp) at 0x9000.
+;   4. Save boot info (FB addr, pitch, w, h, bpp) at 0x0C00 (v3.3; was
+;      0x9000, inside this image's padding, which Setup now installs).
 ;   5. Enter 32-bit protected mode and verify the CRC32 over the kernel
 ;      image (with the checksum field zeroed during the compute).
 ;   6. Copy the kernel from 0x10000 up to its real load address (read
@@ -29,9 +30,15 @@
 [BITS 16]
 [ORG 0x8000]
 
-%define KERNEL_LBA      65         ; sectors after stage1(1) + stage2(64)
-; Load window: 8 chunks of 128 sectors + 1 tail chunk of 126 sectors =
-; 1150 sectors = 575 KiB, filling 0x10000..0x9FBFF. The tail chunk stops
+%define KERNEL_BYTE     34816      ; byte offset of the kernel in the image (2048 + 32 KiB)
+%define PARAM_BLOCK     0x0600     ; stage1 leaves {dd base_lba, dw sector_size, db drive} here
+%define SCRATCH_BASE    0x0800     ; stage2's runtime variables (absolute block at the end)
+%define SCRATCH_SIZE    0x0800     ; ..0x0FFF; page tables start at 0x1000
+%define CHUNK_BYTES     65536      ; one INT 13h read
+%define TAIL_BYTES      64512      ; last read: 0x90000..0x9FBFF, just under the EBDA
+; Load window: 8 chunks of 64 KiB + 1 tail chunk of 63 KiB (126 disk
+; sectors, or 31 CD sectors = 62 KiB) = up to 575 KiB (574 KiB from a
+; CD), filling 0x10000..0x9FBFF. The tail chunk stops
 ; just below the EBDA (0x9FC00 on QEMU/SeaBIOS, see the e820 map) so
 ; INT 13h never scribbles over BIOS-owned memory. verify_header16
 ; rejects any kernel whose image_size exceeds this window — without
@@ -40,7 +47,7 @@
 %define KERNEL_SECTORS  1150       ; total sectors the loader can pull in
 %define KERNEL_MAX_BYTES (KERNEL_SECTORS * 512)
 %define KERNEL_BUFFER   0x10000    ; low-memory load buffer (real-mode reachable)
-%define BOOTINFO_ADDR   0x9000     ; struct for kernel
+%define BOOTINFO_ADDR   0x0C00     ; struct for kernel (v3.3: moved out of the stage2 image area)
 
 ; v1.3 P1: BIOS E820 memory map. We dump the BIOS view of physical RAM
 ; into a fixed buffer right after the bootinfo struct so the kernel can
@@ -49,7 +56,7 @@
 ; Each entry is 24 bytes (ACPI 3.0+ extended size). MMAP_MAX entries fit
 ; in 768 bytes — well clear of stage2 (0x8000..0x10000) and the kernel
 ; load buffer at 0x10000.
-%define MMAP_ADDR       0x9100
+%define MMAP_ADDR       0x0D00     ; ..0x0FFF: 32 entries x 24 bytes
 %define MMAP_MAX        32
 %define MMAP_ENTRY_SZ   24
 ; Page tables live below stage2 (0x8000) and below stage1's stack
@@ -97,6 +104,22 @@ stage2_start:
     mov     sp, 0x7BF0
     sti
 
+    ; v3.3: every variable stage2 writes lives in scratch memory at
+    ; 0x0800..0x0FFF, not in this image, so the copy of stage2 at 0x8000
+    ; stays byte-identical to build/stage2.bin for Setup to install.
+    push    dx
+    mov     di, SCRATCH_BASE
+    mov     cx, SCRATCH_SIZE
+    xor     al, al
+    rep     stosb
+    pop     dx
+    mov     byte  [kernel_dap], 0x10
+    mov     word  [sector_size], 512
+    mov     word  [paras_per_sector], 32
+    mov     word  [chunk_sectors], 128
+    mov     word  [tail_sectors], 126
+    mov     dword [window_bytes], KERNEL_MAX_BYTES
+
     mov     si, msg_s2
     call    print16
 
@@ -106,6 +129,37 @@ stage2_start:
     jne     .have_drive
     mov     byte [boot_drive], 0x80
 .have_drive:
+
+    ; v3.3: stage1's parameter block — device sector size (512 on a
+    ; disk, 2048 on an El Torito CD) and the base LBA of the boot image
+    ; (0 on a disk, the image's CD LBA from the boot info table).
+    ; Everything the loader reads is expressed in device sectors.
+    mov     eax, [PARAM_BLOCK]
+    mov     [base_lba], eax
+    mov     ax, [PARAM_BLOCK + 4]
+    cmp     ax, 2048
+    je      .ss_ok
+    mov     ax, 512
+.ss_ok:
+    mov     [sector_size], ax
+    ; sectors per 64 KiB chunk, sectors in the tail, paragraphs per sector
+    mov     ax, CHUNK_BYTES >> 4
+    xor     dx, dx
+    mov     cx, [sector_size]
+    shr     cx, 4                   ; sector_size / 16 (paragraphs)
+    mov     [paras_per_sector], cx
+    div     cx                      ; (65536/16) / (ss/16) = 65536/ss
+    mov     [chunk_sectors], ax
+    mov     ax, TAIL_BYTES >> 4
+    xor     dx, dx
+    div     cx
+    mov     [tail_sectors], ax
+    ; bytes the loader will actually pull in = 8 chunks + tail
+    movzx   eax, word [tail_sectors]
+    movzx   ecx, word [sector_size]
+    mul     ecx
+    add     eax, 8 * CHUNK_BYTES
+    mov     [window_bytes], eax
 
     ; --- Probe INT 13h Extensions (informational, non-fatal) ---
     push    dx
@@ -127,10 +181,16 @@ stage2_start:
     ; of 126 sectors — 1150 sectors = 575 KiB total, ending at 0x9FBFF,
     ; just under the EBDA. 128-sector chunks stay under the per-call
     ; limit some BIOSes enforce on INT 13h ext.
-    mov     word [kernel_dap+2], 128         ; sectors per call
+    mov     ax, [chunk_sectors]
+    mov     [kernel_dap+2], ax               ; sectors per call
     mov     word [kernel_dap+4], 0           ; offset
     mov     word [kernel_dap+6], 0x1000      ; segment -> 0x10000
-    mov     dword [kernel_dap+8],  KERNEL_LBA
+    mov     ax, KERNEL_BYTE >> 4
+    xor     dx, dx
+    div     word [paras_per_sector]          ; KERNEL_BYTE / sector_size
+    movzx   eax, ax
+    add     eax, [base_lba]
+    mov     [kernel_dap+8], eax
     mov     dword [kernel_dap+12], 0
 
     mov     cx, 8                            ; full 64 KiB chunks
@@ -142,7 +202,8 @@ stage2_start:
 
     ; Tail chunk: 126 sectors into 0x90000..0x9FBFF. read_chunk16 left
     ; the DAP's LBA/segment pointing exactly at the tail.
-    mov     word [kernel_dap+2], 126
+    mov     ax, [tail_sectors]
+    mov     [kernel_dap+2], ax
     call    read_chunk16
 
     mov     si, msg_kok
@@ -255,10 +316,10 @@ read_chunk16:
     jmp     load_err
 
 .rc_ok:
-    ; advance LBA by sectors-read and segment by sectors*512/16 paragraphs
+    ; advance LBA by sectors-read and segment by sectors*(ss/16) paragraphs
     movzx   eax, word [kernel_dap+2]
     add     [kernel_dap+8], eax
-    shl     ax, 5
+    mul     word [paras_per_sector]
     add     [kernel_dap+6], ax
     ret
 
@@ -300,7 +361,8 @@ verify_header16:
     ; over bytes the loader never read — an invisible halt once the
     ; screen is in a VBE graphics mode. Catch it here where BIOS
     ; teletype still works and the message is actually readable.
-    cmp     dword [es:KH_IMAGE_SIZE], KERNEL_MAX_BYTES
+    mov     eax, [window_bytes]
+    cmp     [es:KH_IMAGE_SIZE], eax
     ja      .too_big
 
     pop     es
@@ -578,7 +640,7 @@ setup_vesa:
     cmp     ax, 0x004F
     jne     .next_mode
 
-    ; --- Save bootinfo struct at 0x9000 ---
+    ; --- Save bootinfo struct at BOOTINFO_ADDR (0x0C00) ---
     ; struct layout (matches kernel boot_info_t):
     ;   u64 fb_addr     @0
     ;   u32 pitch       @8
@@ -617,6 +679,7 @@ setup_vesa:
     mov     dword [di+28], MMAP_ADDR
     movzx   eax, word [mmap_count]
     mov     [di+32], eax
+    call    store_boot_device
 
     popa
     ret
@@ -658,7 +721,20 @@ setup_text_mode:
     mov     dword [di+28],  MMAP_ADDR
     movzx   eax, word [mmap_count]
     mov     [di+32], eax
+    call    store_boot_device
     popa
+    ret
+
+; v3.3: bootinfo +36 boot_drive, +40 boot_sector_size, +44 boot_lba_base.
+; The kernel's Setup program uses these to tell a CD boot from a disk
+; boot. DI = BOOTINFO_ADDR.
+store_boot_device:
+    movzx   eax, byte [boot_drive]
+    mov     [di+36], eax
+    movzx   eax, word [sector_size]
+    mov     [di+40], eax
+    mov     eax, [base_lba]
+    mov     [di+44], eax
     ret
 
 ; ----------------------------------------------------------------------
@@ -907,12 +983,7 @@ long_mode_entry:
 ; ----------------------------------------------------------------------
 ;   Data
 ; ----------------------------------------------------------------------
-boot_drive       db 0
-try_mode         dw 0
-last_err         db 0
-retry_no         db 0
 disk_retry_max   db DISK_RETRIES
-mmap_count       dw 0
 
 msg_s2          db "stage2 entered", 13, 10, 0
 msg_kload       db "loading kernel...", 13, 10, 0
@@ -920,7 +991,7 @@ msg_kok         db "kernel loaded", 13, 10, 0
 msg_hdr_ok      db "kernel header ok", 13, 10, 0
 msg_hdr_magic   db "stage2 panic: kernel header magic mismatch (not SMOLKERN)", 13, 10, 0
 msg_hdr_ver     db "stage2 panic: kernel header version unsupported", 13, 10, 0
-msg_hdr_size    db "stage2 panic: kernel image exceeds the 575 KiB load window", 13, 10, 0
+msg_hdr_size    db "stage2 panic: kernel image exceeds the 574 KiB load window", 13, 10, 0
 msg_lm          db "entering long mode", 13, 10, 0
 msg_vesa_err    db "VESA mode set failed!", 13, 10, 0
 msg_nocpuid     db "no CPUID!", 13, 10, 0
@@ -958,15 +1029,6 @@ mode_list:
     dw 0x111
     dw 0
 
-align 4
-kernel_dap:
-    db 0x10                ; +0  size
-    db 0                   ; +1  reserved
-    dw KERNEL_SECTORS      ; +2  sectors (overwritten at runtime)
-    dw 0x0000              ; +4  offset
-    dw 0x1000              ; +6  segment -> 0x10000 linear
-    dq KERNEL_LBA          ; +8  LBA
-
 ; ----------------------------------------------------------------------
 ;   GDT — both 32-bit (used briefly for page-table setup) and 64-bit
 ;   (used by the kernel) flat segments.
@@ -975,13 +1037,15 @@ align 8
 gdt_start:
     dq 0x0000000000000000  ; 0x00 null
 gdt_code64:
-    dq 0x00AF9A000000FFFF  ; 0x08 code64, L=1, P=1, S=1, exec/read
+    dq 0x00AF9B000000FFFF  ; 0x08 code64, L=1, P=1, S=1, exec/read, accessed
 gdt_data64:
-    dq 0x00AF92000000FFFF  ; 0x10 data64, P=1, S=1, read/write
+    dq 0x00AF93000000FFFF  ; 0x10 data64, P=1, S=1, read/write, accessed
 gdt_code32:
-    dq 0x00CF9A000000FFFF  ; 0x18 code32, G=1 D=1, flat 4 GiB
+    dq 0x00CF9B000000FFFF  ; 0x18 code32, G=1 D=1, flat 4 GiB, accessed
 gdt_data32:
-    dq 0x00CF92000000FFFF  ; 0x20 data32, G=1 D=1, flat 4 GiB
+    dq 0x00CF93000000FFFF  ; 0x20 data32, G=1 D=1, flat 4 GiB, accessed
+; The accessed bits are pre-set: the CPU sets them on segment load and
+; would otherwise write into this image, which Setup installs verbatim.
 gdt_end:
 
 CODE64_SEL equ gdt_code64 - gdt_start
@@ -994,11 +1058,33 @@ gdt_ptr:
     dq gdt_start
 
 ; ----------------------------------------------------------------------
-;   VBE mode info buffer (256 bytes)
+;   (the VBE mode info buffer moved to scratch memory, see below)
 ; ----------------------------------------------------------------------
-align 4
-vbe_mode_info:
-    times 256 db 0
 
 ; pad stage2 to a fixed size so we know where the kernel starts on disk
 times (64*512) - ($ - $$) db 0
+
+; ----------------------------------------------------------------------
+;   Runtime state — scratch memory at 0x0800..0x0FFF, zeroed at entry.
+;   Nothing here occupies bytes in the stage2 image.
+; ----------------------------------------------------------------------
+absolute SCRATCH_BASE
+boot_drive       resb 1
+last_err         resb 1
+retry_no         resb 1
+                 resb 1
+sector_size      resw 1
+paras_per_sector resw 1
+chunk_sectors    resw 1
+tail_sectors     resw 1
+try_mode         resw 1
+mmap_count       resw 1
+base_lba         resd 1
+window_bytes     resd 1
+; Disk Address Packet: +0 size(0x10) +1 reserved +2 sectors +4 offset
+; +6 segment +8 LBA. Count/segment/LBA are set before every read.
+alignb 4
+kernel_dap       resb 16
+; VBE mode info buffer (256 bytes)
+alignb 4
+vbe_mode_info    resb 256
