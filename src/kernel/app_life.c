@@ -14,6 +14,7 @@ typedef struct {
     int      paused;
     uint64_t step_tick;
     uint32_t rng;
+    int      grid_x, grid_y;   // screen origin of the grid
 } lf_state_t;
 
 static uint32_t lf_rand(lf_state_t *s) { s->rng = s->rng * 1103515245 + 12345; return s->rng >> 16; }
@@ -44,21 +45,17 @@ static void lf_step(lf_state_t *s) {
     s->gen++;
 }
 
-static int g_grid_x, g_grid_y;
-
 static void lf_draw(window_t *w, lf_state_t *s) {
     int cx, cy, cw, ch;
     wm_get_content_rect(w, &cx, &cy, &cw, &ch);
-    g_grid_x = cx + 8;
-    g_grid_y = cy + 8;
     gfx_fill(cx, cy, cw, ch, COL_LIGHT_GRAY);
-    wm_draw_panel_sunken(g_grid_x - 2, g_grid_y - 2, GW * CL + 4, GH * CL + 4);
-    gfx_fill(g_grid_x, g_grid_y, GW * CL, GH * CL, COL_BLACK);
+    wm_draw_panel_sunken(s->grid_x - 2, s->grid_y - 2, GW * CL + 4, GH * CL + 4);
+    gfx_fill(s->grid_x, s->grid_y, GW * CL, GH * CL, COL_BLACK);
     int alive = 0;
     for (int y = 0; y < GH; y++)
         for (int x = 0; x < GW; x++)
             if (s->grid[y][x]) {
-                gfx_fill(g_grid_x + x * CL + 1, g_grid_y + y * CL + 1, CL - 2, CL - 2, COL_GREEN);
+                gfx_fill(s->grid_x + x * CL + 1, s->grid_y + y * CL + 1, CL - 2, CL - 2, COL_GREEN);
                 alive++;
             }
     char buf[60];
@@ -70,6 +67,12 @@ static void lf_draw(window_t *w, lf_state_t *s) {
 
 static int lf_event(window_t *w, wm_msg_t *m) {
     lf_state_t *s = (lf_state_t *)w->user;
+    int cx, cy, cw, ch;
+    wm_get_content_rect(w, &cx, &cy, &cw, &ch);
+    (void)cw; (void)ch;
+    s->grid_x = cx + 8;
+    s->grid_y = cy + 8;
+
     switch (m->type) {
         case WM_EVT_PAINT: lf_draw(w, s); return 0;
         case WM_EVT_TIMER: {
@@ -82,9 +85,10 @@ static int lf_event(window_t *w, wm_msg_t *m) {
             return 0;
         }
         case WM_EVT_MOUSE_DOWN: {
-            int gx = (m->x - g_grid_x) / CL;
-            int gy = (m->y - g_grid_y) / CL;
-            if (gx >= 0 && gx < GW && gy >= 0 && gy < GH) {
+            int ox = m->x - s->grid_x, oy = m->y - s->grid_y;
+            if (ox < 0 || oy < 0) return 0;
+            int gx = ox / CL, gy = oy / CL;
+            if (gx < GW && gy < GH) {
                 s->grid[gy][gx] = !s->grid[gy][gx];
                 wm_invalidate(w);
             }
@@ -114,6 +118,6 @@ void life_launch(void) {
     int w = GW * CL + 24;
     int h = GH * CL + 50 + WM_TITLE_H;
     if (h > H - WM_TASKBAR_H - 40) h = H - WM_TASKBAR_H - 40;
-    wm_create("Game of Life", (W - w) / 2, (H - h) / 2 - 30,
-              w, h, COL_LIGHT_GRAY, lf_event, s);
+    if (!wm_create("Game of Life", (W - w) / 2, (H - h) / 2 - 30,
+                   w, h, COL_LIGHT_GRAY, lf_event, s)) { kfree(s); return; }
 }

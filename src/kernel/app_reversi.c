@@ -11,6 +11,7 @@ typedef struct {
     int     turn;            // 1 or 2
     int     cpu_thinking;
     int     game_over;
+    int     bx, by;          // board origin, recomputed per event
 } rv_state_t;
 
 static const int dxs[8] = {-1,-1,-1, 0, 0, 1, 1, 1};
@@ -72,27 +73,33 @@ static void rv_cpu_move(rv_state_t *s) {
     rv_count_flips(s, bx, by, 2, 1);
 }
 
-static int g_bx, g_by;
+// Board origin for the current window geometry. Paint and hit test both
+// go through this so two instances can't confuse each other.
+static void rv_layout(window_t *w, rv_state_t *s) {
+    int cx, cy, cw, ch;
+    wm_get_content_rect(w, &cx, &cy, &cw, &ch);
+    (void)ch;
+    s->bx = cx + (cw - BD * CELL) / 2;
+    s->by = cy + 12;
+}
 
 static void rv_draw(window_t *w, rv_state_t *s) {
     int cx, cy, cw, ch;
     wm_get_content_rect(w, &cx, &cy, &cw, &ch);
     gfx_fill(cx, cy, cw, ch, COL_LIGHT_GRAY);
-    g_bx = cx + (cw - BD * CELL) / 2;
-    g_by = cy + 12;
-    wm_draw_panel_sunken(g_bx - 4, g_by - 4, BD * CELL + 8, BD * CELL + 8);
-    gfx_fill(g_bx, g_by, BD * CELL, BD * CELL, 0x008000);
+    wm_draw_panel_sunken(s->bx - 4, s->by - 4, BD * CELL + 8, BD * CELL + 8);
+    gfx_fill(s->bx, s->by, BD * CELL, BD * CELL, 0x008000);
 
-    for (int y = 0; y <= BD; y++) gfx_hline(g_bx, g_by + y * CELL, BD * CELL, COL_BLACK);
-    for (int x = 0; x <= BD; x++) gfx_vline(g_bx + x * CELL, g_by, BD * CELL, COL_BLACK);
+    for (int y = 0; y <= BD; y++) gfx_hline(s->bx, s->by + y * CELL, BD * CELL, COL_BLACK);
+    for (int x = 0; x <= BD; x++) gfx_vline(s->bx + x * CELL, s->by, BD * CELL, COL_BLACK);
 
     int cnt_b = 0, cnt_w = 0;
     for (int y = 0; y < BD; y++)
         for (int x = 0; x < BD; x++) {
             int v = s->board[y][x];
             if (!v) continue;
-            int sx = g_bx + x * CELL + CELL / 2;
-            int sy = g_by + y * CELL + CELL / 2;
+            int sx = s->bx + x * CELL + CELL / 2;
+            int sy = s->by + y * CELL + CELL / 2;
             color_t c = (v == 1) ? COL_BLACK : COL_WHITE;
             for (int j = -CELL / 2 + 4; j <= CELL / 2 - 4; j++)
                 for (int i = -CELL / 2 + 4; i <= CELL / 2 - 4; i++)
@@ -108,13 +115,15 @@ static void rv_draw(window_t *w, rv_state_t *s) {
 
 static int rv_event(window_t *w, wm_msg_t *m) {
     rv_state_t *s = (rv_state_t *)w->user;
+    rv_layout(w, s);
     switch (m->type) {
         case WM_EVT_PAINT: rv_draw(w, s); return 0;
         case WM_EVT_MOUSE_DOWN: {
             if (s->turn != 1 || s->game_over) return 0;
-            int gx = (m->x - g_bx) / CELL;
-            int gy = (m->y - g_by) / CELL;
-            if (gx < 0 || gx >= BD || gy < 0 || gy >= BD) return 0;
+            int ox = m->x - s->bx, oy = m->y - s->by;
+            if (ox < 0 || oy < 0) return 0;      // margin left of / above board
+            int gx = ox / CELL, gy = oy / CELL;
+            if (gx >= BD || gy >= BD) return 0;
             if (rv_count_flips(s, gx, gy, 1, 0) <= 0) return 0;
             rv_count_flips(s, gx, gy, 1, 1);
             s->turn = 2;
@@ -144,6 +153,6 @@ void reversi_launch(void) {
     int W = (int)gfx_w(), H = (int)gfx_h();
     int w = BD * CELL + 28;
     int h = BD * CELL + 56 + WM_TITLE_H;
-    wm_create("Reversi", (W - w) / 2, (H - h) / 2 - 30,
-              w, h, COL_LIGHT_GRAY, rv_event, s);
+    if (!wm_create("Reversi", (W - w) / 2, (H - h) / 2 - 30,
+                   w, h, COL_LIGHT_GRAY, rv_event, s)) { kfree(s); return; }
 }

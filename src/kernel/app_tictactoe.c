@@ -9,6 +9,7 @@ typedef struct {
     int     winner;     // 0 ongoing, 1 X, 2 O, 3 draw
     int     score_x;
     int     score_o;
+    int     bx, by;     // board origin, recomputed per event
 } t3_state_t;
 
 static int t3_check(t3_state_t *s) {
@@ -62,24 +63,31 @@ static void t3_new(t3_state_t *s) {
     s->winner = 0;
 }
 
-static int g_bx, g_by;
 #define T3CELL 80
+
+// Board origin for the current window geometry. Paint and hit test both
+// go through this so two instances can't confuse each other.
+static void t3_layout(window_t *w, t3_state_t *s) {
+    int cx, cy, cw, ch;
+    wm_get_content_rect(w, &cx, &cy, &cw, &ch);
+    (void)ch;
+    s->bx = cx + (cw - 3 * T3CELL) / 2;
+    s->by = cy + 12;
+}
 
 static void t3_draw(window_t *w, t3_state_t *s) {
     int cx, cy, cw, ch;
     wm_get_content_rect(w, &cx, &cy, &cw, &ch);
     gfx_fill(cx, cy, cw, ch, COL_LIGHT_GRAY);
-    g_bx = cx + (cw - 3 * T3CELL) / 2;
-    g_by = cy + 12;
-    wm_draw_panel_sunken(g_bx - 2, g_by - 2, 3 * T3CELL + 4, 3 * T3CELL + 4);
-    gfx_fill(g_bx, g_by, 3 * T3CELL, 3 * T3CELL, COL_WHITE);
+    wm_draw_panel_sunken(s->bx - 2, s->by - 2, 3 * T3CELL + 4, 3 * T3CELL + 4);
+    gfx_fill(s->bx, s->by, 3 * T3CELL, 3 * T3CELL, COL_WHITE);
     for (int i = 1; i < 3; i++) {
-        gfx_vline(g_bx + i * T3CELL, g_by, 3 * T3CELL, COL_BLACK);
-        gfx_hline(g_bx, g_by + i * T3CELL, 3 * T3CELL, COL_BLACK);
+        gfx_vline(s->bx + i * T3CELL, s->by, 3 * T3CELL, COL_BLACK);
+        gfx_hline(s->bx, s->by + i * T3CELL, 3 * T3CELL, COL_BLACK);
     }
     for (int i = 0; i < 9; i++) {
-        int xx = g_bx + (i % 3) * T3CELL;
-        int yy = g_by + (i / 3) * T3CELL;
+        int xx = s->bx + (i % 3) * T3CELL;
+        int yy = s->by + (i / 3) * T3CELL;
         if (s->board[i] == 1) {
             gfx_text(xx + T3CELL / 2 - 14, yy + T3CELL / 2 - 14, "X", COL_BLUE, COL_WHITE, 4);
         } else if (s->board[i] == 2) {
@@ -99,14 +107,16 @@ static void t3_draw(window_t *w, t3_state_t *s) {
 
 static int t3_event(window_t *w, wm_msg_t *m) {
     t3_state_t *s = (t3_state_t *)w->user;
+    t3_layout(w, s);
     switch (m->type) {
         case WM_EVT_PAINT: t3_draw(w, s); return 0;
         case WM_EVT_MOUSE_DOWN: {
             if (s->winner) { t3_new(s); wm_invalidate(w); return 0; }
             if (s->turn != 1) return 0;
-            int gx = (m->x - g_bx) / T3CELL;
-            int gy = (m->y - g_by) / T3CELL;
-            if (gx < 0 || gx >= 3 || gy < 0 || gy >= 3) return 0;
+            int ox = m->x - s->bx, oy = m->y - s->by;
+            if (ox < 0 || oy < 0) return 0;      // margin left of / above board
+            int gx = ox / T3CELL, gy = oy / T3CELL;
+            if (gx >= 3 || gy >= 3) return 0;
             int i = gy * 3 + gx;
             if (s->board[i]) return 0;
             s->board[i] = 1;
@@ -145,6 +155,6 @@ void tictactoe_launch(void) {
     if (!s) return;
     t3_new(s);
     int W = (int)gfx_w(), H = (int)gfx_h();
-    wm_create("Tic-Tac-Toe", (W - 280) / 2, (H - 320) / 2,
-              280, 320, COL_LIGHT_GRAY, t3_event, s);
+    if (!wm_create("Tic-Tac-Toe", (W - 280) / 2, (H - 320) / 2,
+                   280, 320, COL_LIGHT_GRAY, t3_event, s)) { kfree(s); return; }
 }

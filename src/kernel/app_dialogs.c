@@ -24,11 +24,10 @@ static int about_event(window_t *w, wm_msg_t *m) {
     int bx = cx + cw - bw - 14, by = cy + ch - bh - 14;
     switch (m->type) {
         case WM_EVT_PAINT:
-            // Aubergine "Ubuntu logo" tile on the left.
-            gfx_fill(cx + 14, cy + 14, 80, 80, COL_AUBERGINE);
-            gfx_fill(cx + 32, cy + 26, 12, 12, COL_UBUNTU_ORANGE);
-            gfx_fill(cx + 56, cy + 50, 12, 12, COL_UBUNTU_ORANGE);
-            gfx_fill(cx + 32, cy + 74, 12, 12, COL_UBUNTU_ORANGE);
+            // Blue orb logo tile on the left.
+            gfx_fill_round(cx + 14, cy + 14, 80, 80, 8, 0x1E5CD8);
+            gfx_gradient_v_round(cx + 16, cy + 16, 76, 76, 8, 3, 0x6FB8FF, 0x1A4FC0);
+            gfx_text_t(cx + 42, cy + 42, "S", COL_WHITE, 3);
             gfx_text(cx + 110, cy + 18, SMOLOS_NAME, COL_BLACK, w->bg, 2);
             {
                 char ver_line[64];
@@ -40,7 +39,7 @@ static int about_event(window_t *w, wm_msg_t *m) {
             }
             gfx_text(cx + 110, cy + 56, "(C) 2026 Oliver", COL_BLACK, w->bg, 1);
             wm_draw_separator_h(cx + 14, cy + 110, cw - 28);
-            gfx_text(cx + 14, cy + 124, "Ubuntu-inspired theme; not affiliated with Canonical.",
+            gfx_text(cx + 14, cy + 124, "Classic-XP-inspired theme; not affiliated with Microsoft.",
                      COL_BLACK, w->bg, 1);
             gfx_text(cx + 14, cy + 138, "MIT license. Source on GitHub.", COL_BLACK, w->bg, 1);
             wm_draw_separator_h(cx + 14, cy + 168, cw - 28);
@@ -71,8 +70,8 @@ void about_launch(void) {
     about_state_t *s = (about_state_t *)kzalloc(sizeof(*s));
     if (!s) return;
     int W = (int)gfx_w(), H = (int)gfx_h();
-    wm_create("About SmolOS", (W - 420) / 2, (H - 240) / 2,
-              420, 240, COL_LIGHT_GRAY, about_event, s);
+    if (!wm_create("About SmolOS", (W - 420) / 2, (H - 240) / 2,
+              420, 240, COL_LIGHT_GRAY, about_event, s)) kfree(s);   // 17th window: no slot
 }
 
 // ----------- Run... -----------
@@ -150,8 +149,8 @@ void help_launch(void) {
     hl_state_t *s = (hl_state_t *)kzalloc(sizeof(*s));
     if (!s) return;
     int W = (int)gfx_w(), H = (int)gfx_h();
-    wm_create("SmolOS Help", (W - 460) / 2, (H - 300) / 2,
-              460, 300, COL_LIGHT_GRAY, hl_event, s);
+    if (!wm_create("SmolOS Help", (W - 460) / 2, (H - 300) / 2,
+              460, 300, COL_LIGHT_GRAY, hl_event, s)) kfree(s);   // 17th window: no slot
 }
 
 // ----------- Control Panel -----------
@@ -174,9 +173,9 @@ static int cp_event(window_t *w, wm_msg_t *m) {
         {"Mouse",          COL_GRAY,    0},
         {"Network",        COL_GREEN,   network_launch},
         {"System",         COL_RED,     about_launch},
-        {"Add/Remove Programs", COL_LIGHT_GRAY, 0},
+        {"Add/Remove",     COL_LIGHT_GRAY, 0},
         {"Date/Time",      COL_ELECTRIC, clock_launch},
-        {"Recycle Bin",    COL_GRAY,    recyclebin_launch},
+        {"Recycle",        COL_GRAY,    recyclebin_launch},
         {"Find",           COL_YELLOW,  find_launch},
     };
     int per_row = 5;
@@ -202,6 +201,7 @@ static int cp_event(window_t *w, wm_msg_t *m) {
                     m->y >= yy && m->y < yy + 64) {
                     if (applets[i].launch) applets[i].launch();
                     else wm_msgbox(applets[i].name, "This applet is not implemented yet.");
+                    return 0;           // one applet per click
                 }
             }
             return 0;
@@ -213,8 +213,8 @@ void controlpanel_launch(void) {
     cp_state_t *s = (cp_state_t *)kzalloc(sizeof(*s));
     if (!s) return;
     int W = (int)gfx_w(), H = (int)gfx_h();
-    wm_create("Control Panel", (W - 460) / 2, (H - 240) / 2,
-              460, 240, COL_LIGHT_GRAY, cp_event, s);
+    if (!wm_create("Control Panel", (W - 460) / 2, (H - 240) / 2,
+              460, 240, COL_LIGHT_GRAY, cp_event, s)) kfree(s);   // 17th window: no slot
 }
 
 // ----------- Display Properties -----------
@@ -223,7 +223,7 @@ typedef struct {
     int  bg_choice;      // 0..3
 } disp_state_t;
 
-static const char *bg_names[] = { "(None)", "Plus Teal", "Bricks", "Stars" };
+static const char *bg_names[] = { "(None)", "Rolling Hills (CC0)", "Bricks", "Stars" };
 
 static int disp_event(window_t *w, wm_msg_t *m) {
     disp_state_t *s = (disp_state_t *)w->user;
@@ -282,7 +282,7 @@ static int disp_event(window_t *w, wm_msg_t *m) {
                          COL_BLACK, COL_LIGHT_GRAY, 1);
             } else if (s->tab == 2) {
                 gfx_text(cx + 24, body_y + 14,
-                         "Scheme: Windows Standard",
+                         "Scheme: SmolOS Blue (Luna-inspired)",
                          COL_BLACK, COL_LIGHT_GRAY, 1);
             } else {
                 gfx_text(cx + 24, body_y + 14,
@@ -338,6 +338,6 @@ void display_launch(void) {
     s->tab = 0;
     s->bg_choice = 1;
     int W = (int)gfx_w(), H = (int)gfx_h();
-    wm_create("Display Properties", (W - 480) / 2, (H - 320) / 2,
-              480, 320, COL_LIGHT_GRAY, disp_event, s);
+    if (!wm_create("Display Properties", (W - 480) / 2, (H - 320) / 2,
+              480, 320, COL_LIGHT_GRAY, disp_event, s)) kfree(s);   // 17th window: no slot
 }

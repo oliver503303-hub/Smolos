@@ -400,6 +400,161 @@ via raw `outb`, *before* touching kprintf or gfx. A panic caused
 by a corrupted printf path or a wedged framebuffer still reaches
 the operator over serial.
 
+## v3.0 hardening — what changed and why
+
+v3.0 was the first release developed with the OS actually running
+under QEMU on every change (headless, driven over QMP — see
+`NOTES_FROM_LAST_AI.md`). Three independent code audits fed a fix
+sweep; the kernel-side items are below, the ~40 app-level items are
+listed in `versions/v3.0/changes.md`.
+
+### Scheduler: `sched_yield` is now atomic (`task.c`)
+
+`sched_yield()` used to run `pick_next()` + `switch_to()` with
+interrupts enabled. A PIT tick landing between `g_current = next`
+and `task_switch` made the nested `sched_tick` save the *outgoing*
+task's RSP into the *next* task's slot — two tasks then resumed on
+one stack. The pair now runs under `irq_save_cli()`; `task_switch`
+already saves/restores RFLAGS per task so the incoming task gets its
+own IF state back.
+
+### Deferred stack release (`task.c`)
+
+`task_exit()` returned its own stack to the pool while still running
+on it (and then re-enabled IRQs, so ISR frames were pushed onto a
+"free" stack a concurrent spawn could hand out). Exiting tasks are
+now `TASK_ZOMBIE`; `pick_next` releases the stack only when a
+*different* task is current. `task_kill_current` uses the same path
+instead of leaking the slot. Kernel task stacks also grew from 16 KiB
+to 32 KiB — the Terminal / DOS-prompt shells plus a SmolFS write
+stacked ~8 KiB of frames on top of the WM loop.
+
+### Syscalls run with interrupts enabled (`idt.c`)
+
+Vector 0x80 was a 64-bit *interrupt* gate, so every syscall ran with
+IF=0. `SYS_READ` → `kbd_getc()` → `hlt` with IF=0 halted the machine
+for good, and the PIT-timed ATA timeouts could never expire from a
+syscall. It is a trap gate (type 0xF) now.
+
+### RTC (`rtc.c`)
+
+Bounded UIP wait (a board with no RTC reads 0xFF forever, and the WM
+polls the clock every second); read-twice-until-equal so an update
+starting between the UIP check and the reads can't tear the time;
+correct 12-hour mode (12 AM / 12 PM were both off by 12 h); CMOS
+reads no longer set the NMI-disable bit; month/day/hour clamped so a
+dead CMOS can't index the calendar apps' tables out of bounds.
+
+### ATA (`ata.c`)
+
+A single-owner busy flag around each command (two tasks interleaving
+port writes corrupted both transfers); LBA range checked against the
+drive's IDENTIFY capacity, not just LBA28; `ata_abort()` on every
+error exit, not only the timeout; and a raw-iteration bound on the
+poll so it still terminates when the PIT is dead — which is exactly
+when the watchdog is trying to reboot through `sfs_sync_clean()`.
+
+### SmolFS + fs mirror (`smolfs.c`, `fs.c`)
+
+A read error while rebuilding the block bitmap used to leave it
+half-built and mount anyway, so the next write could allocate a
+block owned by a live file. The bitmap is now marked invalid (all
+blocks "used") and writes fail cleanly while reads keep working. The
+superblock geometry (version, inode count, block count, first data
+LBA) is validated against the compile-time layout before mounting.
+`fs_write`/`fs_unlink` commit to disk *first* and propagate the
+result, so a full disk is reported instead of silently losing the
+file at reboot; on-disk files larger than the 4 KiB mirror are
+flagged read-only instead of being truncated by the next write.
+
+### IRQ, mouse, cursor, net, printf (`irq.c`, `mouse.c`, `cursor.c`, `net.c`, `printf.c`)
+
+Spurious IRQ 7/15 are detected via the PIC in-service register and
+not EOI'd as real interrupts. `mouse_init` bails out (mouse off,
+keyboard intact) when the i8042 never returns its config byte
+instead of writing a fabricated one back. `g_mouse` is volatile and
+`cursor_tick` clears `dirty` before sampling so a packet can't be
+lost; the WM snapshots x/y/buttons under `cli`. The virtio rings are
+`volatile` (the compiler had hoisted `used->idx` out of the reap
+loop) and TX reaps before reusing a buffer. `ksnprintf` stages into
+the caller's buffer directly instead of a 256-byte temp.
+
+### Watchdog (`kwatchdog.c`)
+
+The PIT-stall detector could never fire (it sleeps on the very tick
+counter it watches). It now also monitors a heartbeat the WM loop
+bumps every iteration and logs, with the current task name, when
+the desktop has stopped iterating for 10 s — the realistic failure
+(an app handler spinning) is now visible on serial.
+
+### Window manager (`wm.c`, `dialog.c`, `desktop.c`, `contextmenu.c`)
+
+Right-click used to skip the redraw, so the context menu was never
+painted and the cursor froze while it was open; `dragging_idx` /
+`resizing_idx` survived the window they pointed at being closed
+(the next window created in that slot inherited the drag); the
+cursor was painted over on incremental repaints; `WM_EVT_MOUSE_MOVE`
+was declared but never sent; the tenth desktop icon sat under the
+taskbar; dialogs latched their OK button on right-click (which never
+gets a MOUSE_UP); and a prompt's completion callback could run into
+an app state whose window had been closed. All fixed; the prompt now
+verifies its owner window is still alive (`wm_find_by_user`).
+
+## v3.1 hardening — the network path
+
+Preparation for anything that talks to the Internet for real (an SMB
+client, a browser): the desktop build's ARP / IPv4 / ICMP / UDP / DHCP
+/ DNS path was fuzzed and hardened. `tools/fuzz_netproto.c` compiles
+`net_proto.c` on the host with stubbed driver entry points and throws
+millions of random and mutated frames at `net_proto_rx()` under
+AddressSanitizer + UBSan; it is the regression test for everything
+below (run it after touching the parsers).
+
+- **ARP-cache poisoning** — any frame from the LAN could rebind the
+  gateway's IP to an attacker's MAC (passive learning from IP traffic
+  and unsolicited ARP both overwrote existing entries). Now: passive
+  information only *fills* an empty slot; a binding is *replaced* only
+  by an ARP reply to a request we sent for that IP within the last 3 s;
+  multicast / zero / broadcast / our-own MACs are never learned; an ARP
+  claiming our IP is logged as a conflict and ignored; eviction is
+  round-robin and skips the gateway. Outgoing requests are rate-limited
+  (100 ms per target) and the bogus duplicate request to a
+  00:00:00:00:00:00 destination is gone.
+- **IPv4** — header checksum verified; fragments (offset ≠ 0 or MF)
+  dropped instead of parsed as whole datagrams.
+- **ICMP** — echo requests from non-unicast sources (0.0.0.0, broadcast,
+  multicast, our own address) are not answered (reflection /
+  amplification).
+- **DNS** — a reply is accepted only from the configured resolver, on
+  the exact ephemeral port we asked from, with the matching transaction
+  ID, QR set and RCODE 0; answers that aren't unicast addresses are
+  rejected; negative answers are cached for 5 s (the old code re-sent
+  the query on every 100 ms app tick); names are validated
+  (`[A-Za-z0-9.-]`, ≤ 63 chars — long names used to be truncated for
+  retries but sent whole, so they never matched the cache). Shared
+  DNS/ping state touched from the WM task is updated under `cli`.
+- **DHCP** — option 51 (lease time) is parsed and clamped instead of a
+  fixed hour; NAK restarts discovery (it used to re-REQUEST forever);
+  an unanswered renew drops the address when the lease actually
+  expires; retransmits back off 2 → 4 → 8 → 16 s; offered addresses
+  must be unicast; a renew that changes the address flushes the ARP
+  cache.
+- **Ping** — the first echo to a host with no ARP entry used to be
+  reported as "failed"; it is now retried every 200 ms until ARP
+  resolves and the RTT clock starts at the real send.
+- **virtio-net** — the driver no longer trusts what the device wrote to
+  the used ring: RX ids must be our descriptors, buffer addresses must
+  be our RX buffers, byte counts must fit; TX descriptors are freed only
+  if we actually handed them out (a repeated id double-linked the free
+  list); both drain loops are bounded per poll.
+- Signed-shift UB in the DHCP option decoder (found by UBSan) fixed.
+
+Still missing for a browser or SMB: there is no TCP in the desktop
+build at all (the Pi-hole flavour has a passive listener only), no
+socket layer, no IP reassembly, no IPv6. A TCP client with
+retransmission and a receive window is the next milestone; the parsers
+underneath it are now the part you can trust.
+
 ## What's already good and shouldn't change
 
 A few things in this codebase look like potential issues but are

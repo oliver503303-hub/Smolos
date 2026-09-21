@@ -52,6 +52,7 @@ static int tm_event(window_t *w, wm_msg_t *m) {
             } else if (m->x >= end_x && m->x < end_x + btn_w &&
                        m->y >= btn_y && m->y < btn_y + btn_h) {
                 window_t *win = wm_window_at(s->sel);
+                if (win == w) { wm_close(w); return 0; }   // ending ourselves: state is gone
                 if (win) wm_close(win);
                 wm_invalidate(w);
             } else if (m->x >= new_x && m->x < new_x + btn_w &&
@@ -74,6 +75,6 @@ void taskman_launch(void) {
     tm_state_t *s = (tm_state_t *)kzalloc(sizeof(*s));
     if (!s) return;
     int W = (int)gfx_w(), H = (int)gfx_h();
-    wm_create("Close Program", (W - 360) / 2, (H - 240) / 2,
-              360, 240, COL_LIGHT_GRAY, tm_event, s);
+    if (!wm_create("Close Program", (W - 360) / 2, (H - 240) / 2,
+              360, 240, COL_LIGHT_GRAY, tm_event, s)) kfree(s);   // 17th window: no slot
 }

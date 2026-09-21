@@ -17,8 +17,16 @@ typedef struct {
     uint8_t neigh;
 } ms_cell_t;
 
+// Worst case: every cell pushes its 8 neighbours once, plus the seed.
+#define MS_FLOOD_CAP (MS_ROWS * MS_COLS * 8 + 1)
+
+typedef struct { int8_t x, y; } ms_pt_t;
+
 typedef struct {
     ms_cell_t cells[MS_ROWS][MS_COLS];
+    ms_pt_t   stack[MS_FLOOD_CAP];   // explicit flood stack (no recursion)
+    int       sp;
+    int       grid_x, grid_y;        // screen origin of the grid
     int       mines_left;
     int       opened;
     int       state;        // 0 playing, 1 won, 2 lost
@@ -79,17 +87,30 @@ static void ms_new(ms_state_t *s) {
     s->rng         = (uint32_t)pit_ticks() ^ 0xDEADBEEF;
 }
 
+// Iterative 8-way flood fill; the worklist lives in the (heap) state so
+// a big empty region can't recurse the 32 KiB task stack away.
 static void ms_flood(ms_state_t *s, int x, int y) {
-    if (x < 0 || y < 0 || x >= MS_COLS || y >= MS_ROWS) return;
-    ms_cell_t *c = &s->cells[y][x];
-    if (c->open || c->flag || c->mine) return;
-    c->open = 1; s->opened++;
-    if (c->neigh) return;
-    for (int dy = -1; dy <= 1; dy++)
-        for (int dx = -1; dx <= 1; dx++) {
-            if (!dx && !dy) continue;
-            ms_flood(s, x + dx, y + dy);
-        }
+    s->sp = 0;
+    s->stack[s->sp].x = (int8_t)x;
+    s->stack[s->sp].y = (int8_t)y;
+    s->sp++;
+    while (s->sp > 0) {
+        s->sp--;
+        int px = s->stack[s->sp].x, py = s->stack[s->sp].y;
+        if (px < 0 || py < 0 || px >= MS_COLS || py >= MS_ROWS) continue;
+        ms_cell_t *c = &s->cells[py][px];
+        if (c->open || c->flag || c->mine) continue;
+        c->open = 1; s->opened++;
+        if (c->neigh) continue;
+        for (int dy = -1; dy <= 1; dy++)
+            for (int dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                if (s->sp >= MS_FLOOD_CAP) continue;
+                s->stack[s->sp].x = (int8_t)(px + dx);
+                s->stack[s->sp].y = (int8_t)(py + dy);
+                s->sp++;
+            }
+    }
 }
 
 static void ms_open(ms_state_t *s, int x, int y) {
@@ -127,8 +148,6 @@ static void ms_flag(ms_state_t *s, int x, int y) {
     else         { c->flag = 1; s->mines_left--; }
 }
 
-static int g_grid_x, g_grid_y;
-
 static color_t neigh_color(int n) {
     static const color_t cols[9] = {
         COL_LIGHT_GRAY,
@@ -140,8 +159,8 @@ static color_t neigh_color(int n) {
 }
 
 static void ms_draw_cell(ms_state_t *s, int x, int y) {
-    int sx = g_grid_x + x * CELL;
-    int sy = g_grid_y + y * CELL;
+    int sx = s->grid_x + x * CELL;
+    int sy = s->grid_y + y * CELL;
     ms_cell_t *c = &s->cells[y][x];
     if (c->open) {
         gfx_fill(sx, sy, CELL, CELL, COL_LIGHT_GRAY);
@@ -172,8 +191,6 @@ static void ms_draw(window_t *w, ms_state_t *s) {
     int cx, cy, cw, ch;
     wm_get_content_rect(w, &cx, &cy, &cw, &ch);
     (void)ch;
-    g_grid_x = cx + 8;
-    g_grid_y = cy + HEADER;
 
     // header
     wm_draw_panel_sunken(cx + 8, cy + 8, cw - 16, HEADER - 16);
@@ -195,7 +212,7 @@ static void ms_draw(window_t *w, ms_state_t *s) {
     else                    gfx_text(fx + 8, fy + 9, ":-)", COL_BLACK, COL_YELLOW, 1);
 
     // grid
-    wm_draw_panel_sunken(g_grid_x - 4, g_grid_y - 4,
+    wm_draw_panel_sunken(s->grid_x - 4, s->grid_y - 4,
                          MS_COLS * CELL + 8, MS_ROWS * CELL + 8);
     for (int y = 0; y < MS_ROWS; y++)
         for (int x = 0; x < MS_COLS; x++) ms_draw_cell(s, x, y);
@@ -206,6 +223,8 @@ static int ms_event(window_t *w, wm_msg_t *m) {
     int cx, cy, cw, ch;
     wm_get_content_rect(w, &cx, &cy, &cw, &ch);
     (void)ch;
+    s->grid_x = cx + 8;
+    s->grid_y = cy + HEADER;
 
     switch (m->type) {
         case WM_EVT_PAINT: ms_draw(w, s); return 0;
@@ -219,9 +238,10 @@ static int ms_event(window_t *w, wm_msg_t *m) {
                 wm_invalidate(w);
                 return 0;
             }
-            int gx = (m->x - g_grid_x) / CELL;
-            int gy = (m->y - g_grid_y) / CELL;
-            if (gx < 0 || gy < 0 || gx >= MS_COLS || gy >= MS_ROWS) return 0;
+            int ox = m->x - s->grid_x, oy = m->y - s->grid_y;
+            if (ox < 0 || oy < 0) return 0;
+            int gx = ox / CELL, gy = oy / CELL;
+            if (gx >= MS_COLS || gy >= MS_ROWS) return 0;
             if (m->button == 2) ms_flag(s, gx, gy);
             else                ms_open(s, gx, gy);
             wm_invalidate(w);
@@ -245,6 +265,6 @@ void minesweeper_launch(void) {
     int W = (int)gfx_w(), H = (int)gfx_h();
     int w = MS_COLS * CELL + 32;
     int h = MS_ROWS * CELL + HEADER + 24 + WM_TITLE_H + 6;
-    wm_create("Minesweeper", (W - w) / 2, (H - h) / 2 - 30,
-              w, h, COL_LIGHT_GRAY, ms_event, s);
+    if (!wm_create("Minesweeper", (W - w) / 2, (H - h) / 2 - 30,
+                   w, h, COL_LIGHT_GRAY, ms_event, s)) { kfree(s); return; }
 }

@@ -234,6 +234,9 @@ static int cal_event(window_t *w, wm_msg_t *m) {
             return 0;
         }
         case WM_EVT_MOUSE_DOWN:
+            // Only the left button latches a key; a right-click gets no
+            // matching MOUSE_UP and would otherwise fire on the next one.
+            if (m->button != 1) return 0;
             for (int i = 0; i < KEYS; i++) {
                 int x, y, ww, hh;
                 btn_rect(i, cx, cy, &x, &y, &ww, &hh);
@@ -266,6 +269,9 @@ static int cal_event(window_t *w, wm_msg_t *m) {
             wm_invalidate(w);
             return 0;
         }
+        case WM_EVT_BLUR:
+            if (s->pressed_key >= 0) { s->pressed_key = -1; wm_invalidate(w); }
+            return 0;
         case WM_EVT_CLOSE:
             kfree(s); return 0;
         default: return 0;
@@ -278,5 +284,6 @@ void calculator_launch(void) {
     s->display[0] = '0'; s->display[1] = 0;
     s->op = 0; s->fresh = 1;
     s->pressed_key = -1;
-    wm_create("Calculator", 200, 100, 260, 290, COL_LIGHT_GRAY, cal_event, s);
+    if (!wm_create("Calculator", 200, 100, 260, 290,
+                   COL_LIGHT_GRAY, cal_event, s)) { kfree(s); return; }
 }

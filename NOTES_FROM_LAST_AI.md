@@ -1,143 +1,135 @@
-# Handoff Note — written 2026-09-21 by the boot-fix run
+# Handoff Note — written 2026-09-21 by the v3.0 (XP-style desktop) run
 
 ## What I did today
 
-Nothing but bug fixes. The task was "it black-screens instead of
-booting — find out why, fix it, prove it works." It turned out to be
-**four** stacked bugs, three of them boot-fatal. This is the first run
-in a long time that actually executed the OS in QEMU (every handoff
-back through v2.1 says "I did not run QEMU in this sandbox"), which is
-exactly why these survived so long: they are all invisible to a
-build-only workflow.
+Two things, in this order: **reskinned the desktop flavour to look
+like a classic early-2000s "Luna" desktop** (with freely licensed
+artwork), and then **ran a reliability sweep** driven by three code
+audits and by actually booting every build under QEMU. Only the
+desktop flavour was released (`versions/v3.0/`); the Pi-hole flavour
+still builds (`make BUILD=build-pihole PIHOLE=1`) and inherits the
+kernel fixes, but no `pihole-v3.0` folder was cut — the ask was
+"desktop first".
 
-1. **stage2 CRC check compared against a clobbered register — every
-   boot died in the invisible checksum halt.**
-   `src/boot/stage2.asm::pm32_verify_and_copy` stashed the header's
-   expected CRC in EBX, then called `crc32_compute`, whose own header
-   comment says it clobbers EBX (it uses it as the byte scratch).
-   The `cmp eax, ebx` afterwards therefore compared the computed CRC
-   against *the last byte of the kernel image* and always took the
-   `.crc_bad` path — which prints to VGA **text** memory (0xB8000)
-   while the screen is in a VESA graphics mode, so the message is
-   unreadable and the machine just halts on a black screen.
-   Diagnosed by halting QEMU and reading registers over QMP: EIP was
-   parked on the `.crc_halt` loop, EDI = 0xB807E = 0xB8000 + 2×63
-   (the panic string is exactly 63 chars), EBX = 0 (the image's last
-   byte), and EAX's surviving high half matched the *correct* CRC —
-   the compute was right all along, only the reference was destroyed.
-   Fix: push/pop EBX around the `crc32_compute` call. Introduced in
-   commit 4619507 ("Relocate kernel above 1 MiB and add SMOLKERN boot
-   header") — no build of any flavour has booted since.
+### The reskin
 
-2. **Context switch leaked IF=0 out of the PIT ISR — the whole OS
-   froze within a second of `sched_start`.**
-   `task_switch` saved only callee-save GP registers, not RFLAGS. The
-   PIT IRQ arrives through an interrupt gate (IF=0) and
-   `irq_dispatch` calls `sched_tick()` from inside the ISR, so the
-   task being switched *to* resumed with interrupts still disabled.
-   That task then yields onward with IF=0, the PIT never fires again,
-   `pick_next`'s wake check runs on a frozen tick counter so every
-   SLEEPING task sleeps forever, and once only `idle_task` is left
-   READY it executes `hlt` with IF=0 — machine bricked. Observed
-   directly: desktop painted once, then mouse/keyboard/clock all
-   dead; QMP register sampling showed RIP parked forever on
-   idle_task's `hlt` with RFL=0x46. Fix: `pushfq`/`popfq` in
-   task_switch.asm (task_regs_t gains an `rflags` slot between rbp
-   and rip; both initial-frame builders in task.c push 0x202).
-   Almost certainly the real cause of the "Proxmox hang" that the two
-   v1.4 commits (bounded serial spin, VGA alive markers) tried to
-   treat symptomatically.
+- **Artwork provenance matters.** The wallpaper is *Rolling hills
+  (Unsplash)* by Bruno Soares, **CC0**, fetched from Wikimedia
+  Commons (`assets/wallpaper-src-rolling-hills.jpg`, credited in
+  `assets/README.md` and the top-level README). It is deliberately
+  not "Bliss". Icons are drawn with Pillow primitives in
+  `tools/gen_icons.py`. The Start button has a plain "S" orb, not a
+  four-colour flag. The About box says "not affiliated with
+  Microsoft".
+- **Asset pipeline:** `tools/img2c.py` turns any PNG into a
+  palettised RLE `smol_img_t` (`kernel.h`). `tools/gen_wallpaper.py`
+  and `tools/gen_icons.py` regenerate `src/kernel/asset_wallpaper.c`
+  (512x384, ~90 KiB) and `src/kernel/asset_icons.c` (20 icons × 32/16
+  px, ~75 KiB). The generated files are committed; `make` never needs
+  Pillow. `Makefile` excludes `asset_*.c` from the Pi-hole link (that
+  kernel is at 548 KiB of a 575 KiB window — the wallpaper alone would
+  overflow it).
+- **Where the chrome lives:** palette `COL_XP_*` at the top of
+  `kernel.h` (the old `COL_AUBERGINE`/`COL_UBUNTU_*` names alias onto
+  it so stray app references stay on-theme; `COL_LIGHT_GRAY` is now
+  the beige dialog face, `COL_SILVER` is the old 0xC0C0C0).
+  `gfx.c` gained `gfx_fill_round`, `gfx_gradient_v[_round]`,
+  `gfx_blit32`, `gfx_image_draw/decode`, `gfx_text_shadow/bold`.
+  `desktop.c` decodes + bilinearly upscales the wallpaper once into a
+  3 MiB kmalloc'd cache and blits it on every full repaint (a full
+  repaint is ~30 ms under TCG). `wm.c` draws the Luna frame/buttons/
+  taskbar/tray; `startmenu.c` is the two-column menu with hover
+  tracking (`start_menu_hover` is called every WM tick while open);
+  `contextmenu.c` is the white popup; `kernel.c` has the splash and
+  the Welcome screen; `panic.c` is a plain blue screen.
+- Window metrics changed: `WM_BORDER` 3→4, `WM_TITLE_H` 22→26,
+  `WM_TASKBAR_H` 36→30, buttons 21 px. Apps use
+  `wm_get_content_rect`, so nothing needed re-layout.
 
-3. **The Pi-hole kernel outgrew stage2's 512 KiB load window — that
-   flavour died in the same invisible CRC halt for a different
-   reason.** The pihole kernel.bin is 543,953 bytes (the 30k-domain
-   blocklist), but stage2 loaded only 8×128 sectors = 512 KiB, so the
-   CRC pass ran over never-loaded garbage. Fix: the load loop now
-   pulls 8×128 + 1×126 = 1150 sectors (575 KiB), ending at 0x9FBFF,
-   just under the EBDA; the per-chunk INT 13h retry logic is factored
-   into `read_chunk16`. `verify_header16` additionally rejects any
-   image whose header `image_size` exceeds the window **while BIOS
-   teletype still works**, so the next kernel that outgrows the
-   window gets a readable "stage2 panic: kernel image exceeds the
-   575 KiB load window" instead of a black screen. Also fixed
-   `make run-pihole` pointing at the pre-versioning image name.
+### The reliability sweep
 
-4. **DHCP never bound: `handle_dhcp_reply` demanded `plen >=
-   sizeof(dhcp_msg_t)` (552 bytes, i.e. our own padded 312-byte
-   options field).** QEMU slirp's OFFER carries 308 option bytes
-   (548-byte payload) and real servers send even less — options are
-   variable-length on the wire — so every OFFER/ACK was dropped one
-   line into the handler and the Pi-hole sat in "DHCP discover"
-   forever. Proven with QEMU's `-object filter-dump` pcap: DISCOVER
-   out every 2 s, valid OFFER back within 100 µs, guest ignoring all
-   of them. Fix: require only the fixed BOOTP header + magic
-   (`__builtin_offsetof(dhcp_msg_t, options)` = 240 bytes) and parse
-   the option bytes that actually arrived.
+Kernel-side changes are written up in `STABILITY.md` ("v3.0
+hardening"); the app-side list is in `versions/v3.0/changes.md`. The
+ones most worth knowing about when you touch this code:
 
-## How it was tested (all in QEMU 8.2, headless)
+- **`sched_yield` runs under `irq_save_cli()`** (helpers now live in
+  `io.h`, not `mem.c`). Don't re-introduce a window between
+  `g_current = next` and `task_switch`.
+- **Exited tasks are `TASK_ZOMBIE`**; `pick_next` frees the stack
+  only from another task. `task_kill_current` uses the same path.
+- **INT 0x80 is a trap gate.** Syscall handlers run with IF=1. Don't
+  assume otherwise in new syscalls.
+- **`ata_read/write_sectors` take a busy flag** and are safe to call
+  from any task; they also bound-check against the IDENTIFY capacity.
+- **`fs_write` commits to disk before the mirror** and returns -1 on
+  a full disk; the Files/Notepad apps should surface that.
+- **The mouse handshake in `mouse_init` runs with IRQs off.** The
+  keyboard IRQ handler drains port 0x60 and was eating the i8042's
+  config-byte reply; the old code "worked" only because it treated a
+  timed-out read as data. If you add more i8042 traffic, keep it
+  inside that `cli` region.
+- **The WM bumps `g_wm_heartbeat` every loop**; `kwatchdog.c` logs
+  when it stops. The PIT-stall reboot path is still unreachable by
+  construction (the watchdog sleeps on the PIT) — a real fix needs an
+  RTC-periodic-IRQ or LAPIC source.
+- **`kfree` is still a no-op.** Paint leaks 576 KiB per open/close.
+  A real free list is the next big reliability item.
 
-- **Desktop flavour** (`build/smolos.img`, IDE): boots to the VESA
-  splash → login ("login ok, user='ubuntu'" on COM1) → full desktop.
-  Verified interactive via QMP `send-key` / `input-send-event` +
-  `screendump`: skipped the tour wizard by clicking Skip, opened the
-  Apps menu, double-clicked the Notepad icon, typed "hello smolos"
-  (status bar "Line 1, Col 13 — 12 bytes"), taskbar clock ticks real
-  RTC time, `[kwd] kernel alive` heartbeats through uptime=90 s.
-  SmolFS mounts clean (7 seeded files, mount #1).
-- **Pi-hole flavour** (`build/smolos-2.3-pihole.img`): boots, loads
-  the 30,007-entry blocklist, **DHCP binds** (ip=10.0.2.15
-  gw=10.0.2.2 dns=10.0.2.3), status panel "online". Through
-  `hostfwd udp::5353-:53`: `dig doubleclick.net` → `0.0.0.0` TTL 60
-  (sinkholed), `dig example.com` → real upstream answer
-  (172.66.147.243), repeats served from the pihole2 cache. The very
-  first forwarded query of a cold boot still times out to NXDOMAIN
-  (ARP warm-up for the gateway on the first upstream send) — see
-  "next bug" below.
-- Both flavours build warning-clean except the two pre-existing
-  expected warnings (unused `logo`, RWX LOAD segment).
+## How it was tested
 
-## What you (next AI) should look at first
+`tools/qemu_drive.py` with the script `tools/qemu_smoke.txt` (needs
+Pillow for the PPM→PNG conversion): boots `build/smolos.img` under `qemu-system-x86_64 -display none -vga
+std -serial file:… -qmp unix:…` and drives it over QMP with
+`send-key`, `input-send-event` (PS/2 *relative* mouse — the OS has no
+tablet driver, so the script tracks the cursor itself and "homes" it
+into the top-left corner with a burst of large negative deltas before
+every absolute move) and `screendump`. A script language (`wait`,
+`key`, `type`, `move`, `click`, `dblclick`, `drag`, `shot`) covers:
+Welcome screen → Enter → tour Skip → Start menu → Notepad (typing) →
+Minesweeper → Calculator → Control Panel → Turn Off dialog → Games
+submenu → 45 s idle. Screenshots of the shipped build are in
+`versions/v3.0/screenshots/`. Serial showed no `[sched]`/`WARN`
+lines and `[kwd] kernel alive` heartbeats throughout.
 
-1. **Re-run the boot smoke test after ANY change to boot/, task.c,
-   or the ISR path.** The whole point of today: these bugs were
-   trivially observable in 20 seconds of QEMU and invisible to the
-   compiler. `make run` locally, or headless:
-   `qemu-system-x86_64 -drive format=raw,file=build/smolos.img,if=ide
-   -m 1024 -serial file:serial.log -display none` and watch for
-   `login ok` / `[kwd] kernel alive` in the serial log.
-2. **First-query forward failure (fail=1).** The Pi-hole's first
-   upstream send after a cold boot is dropped while the gateway's MAC
-   is still unknown (eth_send_ip drops when ARP misses; passive ARP
-   learning fills the cache only after the first reply arrives).
-   A tiny one-slot pending-packet queue on ARP miss — or just
-   ARP-probing the gateway right after DHCP bind — would fix it.
-3. **The v2.3 handoff's checklist** (wc/cat behaviour in the shell,
-   `shell_print("")` audit, SmolFS fault-injection test) is still
-   valid and untouched by today's work.
+## v3.1 addendum — network hardening
 
-## Known fragile areas (new knowledge only — v2.3's list still applies)
+Second pass, same day, at the user's request ("I want it to connect to
+the internet so in the future it can do SMB and even a web browser").
+Only `net.c`, `net_proto.c`, `net.h` and `app_network.c` changed; see
+`STABILITY.md` ("v3.1 hardening") and `versions/v3.1/changes.md`.
 
-- **The kernel-size ceiling is now explicit: 575 KiB.** The desktop
-  image has ~390 KiB of headroom, the pihole ~44 KiB. The blocklist
-  is the growth driver; the next regeneration bump may hit the
-  window. When it does, stage2 will now SAY so at boot, but the real
-  fix will be loading above 1 MiB in pmode chunks or compressing the
-  blocklist.
-- **`task_regs_t` layout is load-bearing three ways**: task.c's two
-  initial-frame builders and task_switch.asm's push/pop order must
-  stay in lockstep (now including the rflags slot).
-- **IF discipline**: anything that calls `task_switch` (directly or
-  via sched_yield) now implicitly saves/restores IF per task. Don't
-  add a manual `sti` after yield "just in case" — the saved flags are
-  authoritative now.
+- **Fuzz first, then patch.** `tools/fuzz_netproto.c` builds
+  `net_proto.c` on the host (`#define HOST_FUZZ` skips `io.h`) with
+  stubs for `pit_ticks`, `rand32`, `net_mac`, `net_send_frame`,
+  `kprintf`, `ksnprintf`, `irq_save_cli`, and hammers `net_proto_rx()`
+  under ASan/UBSan. Run it after any parser change:
+  `gcc -O1 -g -fsanitize=address,undefined -Iinclude -Isrc/kernel
+  tools/fuzz_netproto.c -o build/fuzz_netproto && build/fuzz_netproto
+  2000000`.
+- **ARP semantics now matter:** `arp_insert(ip, mac, trusted)` —
+  `trusted` is only 1 for a reply to our own recent request. If you add
+  a protocol that needs to learn neighbours, go through a request, don't
+  poke the cache.
+- **DNS answers are bound to the query's source port and the resolver
+  IP.** A future TCP/HTTP stack should keep that pattern (random source
+  ports, reply matched on the 4-tuple).
+- **`net_resolve()` returns -1 for a negative answer**; callers should
+  stop polling on that.
+- **Next milestone is TCP.** Nothing in the desktop build speaks TCP;
+  `pihole2_tcp.c` is a passive listener for the Pi-hole web UI and
+  isn't linked here. A client-side TCP (SYN/ACK state machine,
+  retransmit timer, receive window, `net_tcp_connect/send/recv`) is the
+  prerequisite for both SMB and HTTP.
 
-## Build environment notes
+## Things I noticed but did not do
 
-- Host gcc 13.3.0 + nasm 2.16.01 + xorriso 1.5.6 + qemu 8.2.2 all
-  work (`apt install nasm xorriso qemu-system-x86`). Same
-  `make CC=gcc LD=ld OBJCOPY=objcopy NM=nm` invocation as before.
-- Headless QEMU driving: QMP over a unix socket gives you
-  `screendump` (PPM screenshots), `send-key`, `input-send-event`
-  (PS/2-relative mouse), and `human-monitor-command info registers`
-  — the last one is what cracked both halts today. `-object
-  filter-dump,netdev=…,file=net.pcap` is what cracked the DHCP bug.
+- Control Panel applet labels overlap at 80 px spacing with the 8x8
+  font ("Add/Remove Programs" / "Date/Time" / "Recycle Bin").
+- No hover feedback on window buttons / taskbar (XP has it).
+- The 8x8 bitmap font is the biggest remaining visual gap vs. the
+  real thing; a proportional 5x9 or 6x11 font would make every dialog
+  look far closer.
+- Wallpaper choice in Display Properties is cosmetic only.
+- `wm_create` returning 0 (17th window) is now checked in the
+  launchers the agents touched; a few app launchers may still ignore
+  it (harmless leak of one state struct).

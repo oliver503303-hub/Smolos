@@ -17,12 +17,16 @@ distinct OSes; the build flag picks which one comes out.
 2. **`v1.MINOR` and onward** — the *Ubuntu* edition. Ubuntu reskin,
    aubergine + orange chrome, default username `ubuntu`. The current
    default build path (`make`).
-3. **`pihole-vMAJOR.MINOR`** — the *Pi-hole* edition. Headless DNS
+3. **`v3.MINOR` and onward** — the *classic-XP-style* edition. Luna-
+   inspired blue/green chrome, CC0 photo wallpaper, procedural icons,
+   default username `user`. The current default build path (`make`).
+4. **`pihole-vMAJOR.MINOR`** — the *Pi-hole* edition. Headless DNS
    sinkhole — no login, no WM, no apps, just the status panel and the
    UDP/53 responder. Built with `make PIHOLE=1`.
 
-A v0.x folder must contain **only** the Win98 system. A v1.x folder
-must contain **only** the Ubuntu system. A pihole-vX.Y folder must
+A v0.x folder must contain **only** the Win98 system. A v1.x / v2.x
+folder must contain **only** the Ubuntu system. A v3.x folder must
+contain **only** the XP-style system. A pihole-vX.Y folder must
 contain **only** the Pi-hole system. Don't ship a folder that mixes
 flavours, and don't ship a binary that boots into a different flavour
 than its folder name implies.
@@ -94,6 +98,8 @@ proxmox.md): :)
 - `versions/v2.1/` :)
 - `versions/v2.2/` :)
 - `versions/v2.3/` :)
+- `versions/v3.0/` :)
+- `versions/v3.1/` :)
 - `versions/pihole-v1.0/` :)
 - `versions/pihole-v1.1/` :)
 - `versions/pihole-v1.2/` :)
@@ -129,6 +135,17 @@ username `ubuntu`. No Win98 chrome, no Pi-hole code path.
 | v2.2    | 2026-05-05 | yes | yes | (`2.2v`) Two-priority release: P1 fixes a SmolFS atomicity ordering bug in `sfs_write` and `sfs_unlink` (old code freed bitmap blocks before allocating new ones / before clearing the on-disk inode, so a mid-flight allocation or write failure left the bitmap and the inode out of sync — could silently corrupt other files); P2 adds the paired POSIX `head [-n N] <f>` and `tail [-n N] <f>` shell built-ins. Plus `iso_root/BOOT.TXT` recovery section bumped from v2.0 → v2.2. On-disk SmolFS layout, MBR partition entry, and bootloaders are byte-for-byte identical to v2.1. :) |
 | v2.3    | 2026-05-07 | yes | yes | (`2.3v`) Two-priority release: P1 fixes `shell.c::cmd_cat` chunk-boundary line tearing (multi-line files were rendering with single source lines split into multiple console rows when the streaming 256-byte chunk boundary fell mid-line; cat now defers to the v2.2 `print_lines_range` helper); P2 adds the POSIX `wc [-l\|-w\|-c] <f>` shell built-in (line / word / byte count, single linear pass). On-disk SmolFS layout, MBR partition entry, bootloaders, and every kernel module other than `shell.c` are byte-for-byte identical to v2.2. :) |
 
+## Releases — XP-style line (`v3.MINOR` and onward)
+
+Classic-XP-style desktop only. Blue/green Luna-inspired chrome, CC0
+hills wallpaper, procedurally drawn icons, default username `user`.
+No Ubuntu/Win98 chrome, no Pi-hole code path. Built with plain `make`.
+
+| Version | Date       | ISO | IMG | Headline                                             |
+| ------- | ---------- | --- | --- | ---------------------------------------------------- |
+| v3.0    | 2026-09-21 | yes | yes | (`3.0v`) **Major: the desktop is reskinned in the style of an early-2000s "Luna" desktop** — CC0 photo wallpaper (Bruno Soares, via Wikimedia Commons; not the copyrighted "Bliss"), blue rounded title bars + red close button, blue taskbar with green `start` button and tray clock, two-column Start menu with user picture and cascading submenus, "Welcome" login screen, beige dialogs, blue-screen panic; every icon drawn by `tools/gen_icons.py`. Plus the largest reliability sweep so far, driven by three code audits and a headless QMP QEMU harness: atomic `sched_yield`, deferred stack release, 32 KiB task stacks, syscall trap gate (SYS_READ used to halt the box), tear-free/bounded RTC with correct 12-h mode, ATA locking + capacity check + abort + PIT-independent timeout, SmolFS bitmap/superblock safety, `fs_write` disk-full reporting, spurious IRQ 7/15, safe i8042 init, volatile mouse/virtio state, unbounded `ksnprintf`, WM-heartbeat watchdog, context menu actually drawn, stale drag/resize, cursor on partial repaints, `WM_EVT_MOUSE_MOVE`, and ~40 app fixes (Maze stack overflow, Explorer wrong-file delete, Volume #DE panic, Notepad menu data loss, WordPad overdraw, …). Disk layout, partition table and bootloaders identical to v2.3. :) |
+| v3.1    | 2026-09-21 | yes | yes | (`3.1v`) Network-path hardening ahead of TCP/SMB/browser work: ARP-cache poisoning resistance (fill-only passive learning, rebind only on replies to our own requests, gateway never evicted, conflict detection), IPv4 header checksum + fragment drop, no ICMP echo to non-unicast sources, DNS replies validated by resolver/port/ID/QR/RCODE with negative caching and name validation, DHCP lease-time parsing + NAK + backoff + expiry, ping retried until ARP resolves, virtio-net used-ring validation + TX double-free guard, DHCP option UB fixed. New `tools/fuzz_netproto.c` host fuzzer (ASan/UBSan, 2.5 M frames clean). Desktop, apps and disk layout identical to v3.0. :) |
+
 ## Releases — Pi-hole line (`pihole-vMAJOR.MINOR`)
 
 Headless DNS sinkhole only. No login, no WM, no apps. Built with
@@ -152,7 +169,9 @@ treat all three tables as append-only history.
    - Win98 line (`v0.MINOR`) — ship a Win98-only desktop ISO. Build
      from a v0.x source snapshot, or rebuild the unified kernel with
      the Win98 build path.
-   - Ubuntu line (`v1.MINOR` and onward) — ship an Ubuntu-only
+   - Ubuntu line (`v1.MINOR`, `v2.MINOR`) — legacy; rebuild from a
+     v1.x/v2.x snapshot.
+   - XP-style line (`v3.MINOR` and onward) — ship an XP-style-only
      desktop ISO. Default `make`.
    - Pi-hole line (`pihole-vX.Y`) — ship a Pi-hole-only headless ISO.
      `make PIHOLE=1`.

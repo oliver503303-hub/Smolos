@@ -75,7 +75,9 @@ static void d_run(dos_state_t *s, char *line) {
         d_print(s, vb);
         d_print(s, "(C) 2026 Oliver");
     } else if (!strncmp(line, "type ", 5)) {
-        char buf[FS_MAX_SIZE + 1];
+        // Static, not on the stack: every app handler runs on the WM
+        // task's stack and a 4 KiB frame here was a quarter of it.
+        static char buf[FS_MAX_SIZE + 1];
         int n = fs_read(line + 5, buf, FS_MAX_SIZE);
         if (n < 0) d_print(s, "File not found");
         else { buf[n] = 0; d_print(s, buf); }
@@ -138,6 +140,6 @@ void dosprompt_launch(void) {
     d_push(s, "(C) 2026 Oliver");
     d_push(s, "");
     int W = (int)gfx_w(), H = (int)gfx_h();
-    wm_create("Command Prompt", (W - 540) / 2 + 20, (H - 320) / 2 + 30,
-              540, 320, COL_BLACK, d_event, s);
+    if (!wm_create("Command Prompt", (W - 540) / 2 + 20, (H - 320) / 2 + 30,
+              540, 320, COL_BLACK, d_event, s)) kfree(s);   // 17th window: no slot
 }

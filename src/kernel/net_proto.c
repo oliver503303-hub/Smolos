@@ -19,6 +19,9 @@
 
 #include "kernel.h"
 #include "net.h"
+#ifndef HOST_FUZZ
+#include "io.h"          // irq_save_cli / irq_restore
+#endif
 
 // ---------- byte-order helpers ----------
 static inline uint16_t bswap16(uint16_t v) { return (uint16_t)((v << 8) | (v >> 8)); }
@@ -110,10 +113,20 @@ static uint64_t g_dhcp_lease_tick;          // tick at bind time
 static uint32_t g_dhcp_lease_secs;          // most-recent lease length, default 3600
 static int      g_link_was_up;              // last seen link_up() value
 
-// ARP cache: 8 entries, simple LRU on insert.
+// ARP cache: 8 entries, round-robin eviction that never evicts the
+// gateway. Entries learned passively (from IP traffic or unsolicited
+// ARP) can only FILL a slot; they never overwrite an existing binding.
+// Overwrites are accepted only from ARP replies to a request we sent
+// within the last ARP_PENDING_TICKS — that closes the classic
+// "spoof the gateway's IP, receive everyone's traffic" hole.
 typedef struct { uint32_t ip; uint8_t mac[6]; uint8_t valid; } arp_ent_t;
 #define ARP_N 8
+#define ARP_PENDING_TICKS 300
 static arp_ent_t g_arp[ARP_N];
+static int      g_arp_evict_next;
+static uint32_t g_arp_pending_ip;         // IP we last asked for
+static uint64_t g_arp_pending_tick;
+static uint64_t g_arp_last_req_tick;      // rate-limit outgoing requests
 
 // Ping state (one outstanding query at a time).
 static uint16_t g_ping_id, g_ping_seq;
@@ -122,12 +135,17 @@ static uint64_t g_ping_send_tick;
 static uint32_t g_ping_last_ms;
 static int      g_ping_outstanding;
 static int      g_ping_replied;
+static int      g_ping_sent;       // 0 while the echo is still waiting on ARP
+static uint64_t g_ping_retry_tick;
 
 // DNS state (one outstanding query).
 static char     g_dns_q_name[64];
 static uint16_t g_dns_q_id;
+static uint16_t g_dns_q_port;      // our ephemeral source port for this query
 static uint32_t g_dns_result_ip;
 static int      g_dns_state;       // 0 idle, 1 sent, 2 done
+static uint64_t g_dns_done_tick;   // when state became 2 (negative-cache hold)
+#define DNS_NEG_HOLD_TICKS 500     // 5 s before re-asking for a failed name
 
 extern uint32_t rand32(void);
 
@@ -148,9 +166,24 @@ static const uint8_t *arp_lookup(uint32_t ip) {
     return 0;
 }
 
-static void arp_insert(uint32_t ip, const uint8_t *mac) {
+static int mac_is_usable(const uint8_t *mac) {
+    int allz = 1, allf = 1;
+    for (int j = 0; j < 6; j++) { if (mac[j]) allz = 0; if (mac[j] != 0xFF) allf = 0; }
+    if (allz || allf) return 0;
+    if (mac[0] & 1) return 0;                 // multicast bit: never a host
+    const uint8_t *me = net_mac();
+    int mine = 1;
+    for (int j = 0; j < 6; j++) if (mac[j] != me[j]) mine = 0;
+    return !mine;
+}
+
+// `trusted` = reply to our own request; only then may an existing
+// binding be replaced.
+static void arp_insert(uint32_t ip, const uint8_t *mac, int trusted) {
+    if (!ip || ip == 0xFFFFFFFF || ip == g_ip || !mac_is_usable(mac)) return;
     for (int i = 0; i < ARP_N; i++)
         if (g_arp[i].valid && g_arp[i].ip == ip) {
+            if (!trusted) return;             // passive info can't rebind
             for (int j = 0; j < 6; j++) g_arp[i].mac[j] = mac[j];
             return;
         }
@@ -161,9 +194,15 @@ static void arp_insert(uint32_t ip, const uint8_t *mac) {
             for (int j = 0; j < 6; j++) g_arp[i].mac[j] = mac[j];
             return;
         }
-    // Evict slot 0.
-    g_arp[0].ip = ip;
-    for (int j = 0; j < 6; j++) g_arp[0].mac[j] = mac[j];
+    // Full: evict round-robin, skipping the gateway's slot.
+    for (int tries = 0; tries < ARP_N; tries++) {
+        int i = g_arp_evict_next;
+        g_arp_evict_next = (g_arp_evict_next + 1) % ARP_N;
+        if (g_gateway && g_arp[i].ip == g_gateway) continue;
+        g_arp[i].ip = ip;
+        for (int j = 0; j < 6; j++) g_arp[i].mac[j] = mac[j];
+        return;
+    }
 }
 
 // ---------- low-level send ----------
@@ -193,8 +232,14 @@ static void send_arp(uint16_t op, const uint8_t *target_mac, uint32_t target_ip)
 }
 
 static void send_arp_request(uint32_t target_ip) {
-    static const uint8_t zero[6] = {0,0,0,0,0,0};
-    send_arp(ARP_OP_REQUEST, zero, target_ip);
+    // At most one request per 10 ticks (100 ms) per target: every
+    // dropped datagram used to fire its own request (and the old code
+    // also sent a second copy to a 00:00:00:00:00:00 destination).
+    uint64_t now = pit_ticks();
+    if (target_ip == g_arp_pending_ip && now - g_arp_last_req_tick < 10) return;
+    g_arp_pending_ip   = target_ip;
+    g_arp_pending_tick = now;
+    g_arp_last_req_tick = now;
     // Ethernet dest must be broadcast for requests.
     uint8_t buf[42];
     eth_build(buf, BCAST_MAC, ETH_TYPE_ARP);
@@ -282,6 +327,11 @@ static void handle_icmp(const ip_hdr_t *ip, const uint8_t *payload, uint32_t ple
     const icmp_echo_t *icmp = (const icmp_echo_t *)payload;
     uint32_t src_ip = ntohl(ip->src);
 
+    // Never answer echo requests whose source is not a plausible unicast
+    // host (0.0.0.0, broadcast, multicast 224/4, our own address): those
+    // are the classic amplification / reflection patterns.
+    if (icmp->type == 8 && (src_ip == 0 || src_ip == 0xFFFFFFFF ||
+                            (src_ip >> 28) >= 0xE || src_ip == g_ip)) return;
     if (icmp->type == 8) {
         // Reply to ping.
         uint8_t buf[14 + 20 + 1500];
@@ -379,6 +429,13 @@ static void handle_ip(const uint8_t *frame, uint32_t flen) {
     uint16_t total = ntohs(ip->total_len);
     if (total < hlen) return;
     if (sizeof(eth_hdr_t) + total > flen) return;
+    // Header checksum: a corrupted header can point the parser at the
+    // wrong protocol/length, so verify it before trusting any field.
+    if (cksum16(ip, hlen, 0) != 0) return;
+    // No reassembly: drop anything that is a fragment (offset != 0 or
+    // More Fragments set). Parsing a fragment as a whole datagram
+    // would hand a truncated UDP/ICMP body to the handlers.
+    if (ntohs(ip->flags_frag) & 0x3FFF) return;
 
     uint32_t dst = ntohl(ip->dst);
     if (g_ip && dst != g_ip && dst != 0xFFFFFFFF) {
@@ -395,7 +452,7 @@ static void handle_ip(const uint8_t *frame, uint32_t flen) {
     uint32_t src = ntohl(ip->src);
     if (g_ip && g_netmask && src &&
         (src & g_netmask) == (g_ip & g_netmask)) {
-        arp_insert(src, eth->src);
+        arp_insert(src, eth->src, 0);      // fill-only, never rebind
     }
 
     const uint8_t *payload = frame + sizeof(eth_hdr_t) + hlen;
@@ -415,14 +472,31 @@ static void handle_arp(const uint8_t *frame, uint32_t flen) {
     if (flen < sizeof(eth_hdr_t) + sizeof(arp_pkt_t)) return;
     const arp_pkt_t *a = (const arp_pkt_t *)(frame + sizeof(eth_hdr_t));
     if (ntohs(a->htype) != 1 || ntohs(a->ptype) != ETH_TYPE_IP) return;
+    if (a->hlen != 6 || a->plen != 4) return;
 
     uint32_t spa = ntohl(a->spa);
-    arp_insert(spa, a->sha);
+    uint16_t op  = ntohs(a->op);
+    // Address conflict: someone else claims our IP. Log it, don't learn.
+    if (g_ip && spa == g_ip) {
+        static uint64_t last_warn;
+        if (pit_ticks() - last_warn > 1000) {
+            last_warn = pit_ticks();
+            kprintf("[net] WARN: ARP conflict — another host claims our IP\n");
+        }
+        return;
+    }
+    // A reply is trusted (may overwrite) only if it answers a request we
+    // sent recently for exactly that IP. Everything else — gratuitous
+    // replies, requests from strangers — may only fill an empty slot.
+    int trusted = (op == ARP_OP_REPLY && spa == g_arp_pending_ip &&
+                   pit_ticks() - g_arp_pending_tick <= ARP_PENDING_TICKS);
+    arp_insert(spa, a->sha, trusted);
+    if (trusted) g_arp_pending_ip = 0;
 
-    uint16_t op = ntohs(a->op);
     if (op == ARP_OP_REQUEST) {
         uint32_t tpa = ntohl(a->tpa);
-        if (g_ip && tpa == g_ip) send_arp(ARP_OP_REPLY, a->sha, spa);
+        if (g_ip && tpa == g_ip && mac_is_usable(a->sha))
+            send_arp(ARP_OP_REPLY, a->sha, spa);
     }
 }
 
@@ -520,10 +594,15 @@ static void dhcp_send(uint8_t type, uint32_t requested_ip, uint32_t server_ip) {
     net_send_frame(frame, sizeof(frame));
 }
 
+static inline uint32_t be32(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
 static int dhcp_parse(const uint8_t *opts, uint32_t olen,
                       uint8_t *out_type, uint32_t *out_subnet,
                       uint32_t *out_router, uint32_t *out_dns,
-                      uint32_t *out_server) {
+                      uint32_t *out_server, uint32_t *out_lease) {
     *out_type = 0;
     uint32_t i = 0;
     while (i < olen) {
@@ -534,11 +613,12 @@ static int dhcp_parse(const uint8_t *opts, uint32_t olen,
         uint8_t len = opts[i++];
         if (i + len > olen) break;
         switch (code) {
-            case 1: if (len == 4) *out_subnet = (opts[i]<<24)|(opts[i+1]<<16)|(opts[i+2]<<8)|opts[i+3]; break;
-            case 3: if (len >= 4) *out_router = (opts[i]<<24)|(opts[i+1]<<16)|(opts[i+2]<<8)|opts[i+3]; break;
-            case 6: if (len >= 4) *out_dns    = (opts[i]<<24)|(opts[i+1]<<16)|(opts[i+2]<<8)|opts[i+3]; break;
-            case 53: if (len == 1) *out_type  = opts[i]; break;
-            case 54: if (len == 4) *out_server = (opts[i]<<24)|(opts[i+1]<<16)|(opts[i+2]<<8)|opts[i+3]; break;
+            case 1:  if (len == 4) *out_subnet = be32(opts + i); break;
+            case 3:  if (len >= 4) *out_router = be32(opts + i); break;
+            case 6:  if (len >= 4) *out_dns    = be32(opts + i); break;
+            case 51: if (len == 4) *out_lease  = be32(opts + i); break;
+            case 53: if (len == 1) *out_type   = opts[i]; break;
+            case 54: if (len == 4) *out_server = be32(opts + i); break;
             default: break;
         }
         i += len;
@@ -564,30 +644,49 @@ static void handle_dhcp_reply(const uint8_t *upayload, uint32_t plen) {
     if (olen > sizeof(m->options)) olen = sizeof(m->options);
 
     uint8_t  type = 0;
-    uint32_t subnet = 0, router = 0, dns = 0, server = 0;
+    uint32_t subnet = 0, router = 0, dns = 0, server = 0, lease = 0;
     if (!dhcp_parse(m->options, olen,
-                    &type, &subnet, &router, &dns, &server)) return;
+                    &type, &subnet, &router, &dns, &server, &lease)) return;
 
     uint32_t yiaddr = ntohl(m->yiaddr);
+    // The offered/acked address must be a plausible unicast host address.
+    int addr_ok = yiaddr != 0 && yiaddr != 0xFFFFFFFF && (yiaddr >> 28) < 0xE;
 
     if (type == 2 /* OFFER */ && g_dhcp_state == 1) {
+        if (!addr_ok) return;
         g_dhcp_offered_ip = yiaddr;
         g_dhcp_server_ip  = server;
         dhcp_send(3 /* REQUEST */, yiaddr, server);
         g_dhcp_state = 2;
         g_dhcp_last_send_tick = pit_ticks();
+    } else if (type == 6 /* NAK */ && (g_dhcp_state == 2 || g_dhcp_state == 4)) {
+        // Server refused our (re)request: start over from DISCOVER
+        // instead of re-sending the same REQUEST every 2 s forever.
+        kprintf("[net] DHCP NAK — restarting discovery\n");
+        if (g_dhcp_state == 4) g_ip = g_netmask = g_gateway = g_dns = 0;
+        g_dhcp_state = 0;
+        g_dhcp_xid = rand32();
+        g_dhcp_attempts = 0;
+        g_dhcp_last_send_tick = 0;
     } else if (type == 5 /* ACK */ && (g_dhcp_state == 2 || g_dhcp_state == 4)) {
+        if (!addr_ok) return;
+        if (g_dhcp_state == 4 && yiaddr != g_ip) {
+            // A renew that hands us a different address: our ARP cache
+            // and any in-flight conversation are stale. Rebind cleanly.
+            for (int i = 0; i < ARP_N; i++) g_arp[i].valid = 0;
+        }
         g_ip      = yiaddr;
         g_netmask = subnet;
         g_gateway = router;
         g_dns     = dns;
         g_dhcp_state = 3;
+        g_dhcp_attempts = 0;
         g_dhcp_lease_tick = pit_ticks();
-        // Lease length isn't exposed by our minimal option parser; pin
-        // a reasonable default so we re-request before the typical
-        // 1-hour QEMU/Linux lease drops us. Real lease-time parsing
-        // is a follow-up.
-        if (g_dhcp_lease_secs == 0) g_dhcp_lease_secs = 3600;
+        // Lease time from option 51, clamped to something sane; default
+        // to an hour when the server didn't say.
+        if (lease < 60) lease = 60;
+        if (lease > 7 * 24 * 3600) lease = 7 * 24 * 3600;
+        g_dhcp_lease_secs = lease ? lease : 3600;
         char ips[24], gws[24], dns_s[24];
         net_ip_str(g_ip, ips, sizeof(ips));
         net_ip_str(g_gateway, gws, sizeof(gws));
@@ -641,15 +740,26 @@ static void dns_send_query(const char *host) {
     pkt[p++] = 0; pkt[p++] = 1;     // QTYPE = A
     pkt[p++] = 0; pkt[p++] = 1;     // QCLASS = IN
 
-    send_udp(g_dns, 49152 + (rand32() & 0x3FFF), 53, pkt, (uint16_t)p);
+    // Random source port + random ID: a reply must match both (and come
+    // from the configured resolver) to be accepted.
+    g_dns_q_port = (uint16_t)(49152 + (rand32() & 0x3FFF));
+    send_udp(g_dns, g_dns_q_port, 53, pkt, (uint16_t)p);
+}
+
+static void dns_finish(void) {
+    g_dns_state = 2;
+    g_dns_done_tick = pit_ticks();
 }
 
 static void dns_handle_reply(const uint8_t *p, uint32_t len) {
     if (len < 12) return;
     uint16_t id = ((uint16_t)p[0] << 8) | p[1];
     if (id != g_dns_q_id) return;
+    if (!(p[2] & 0x80)) return;                 // QR=0: a query, not a reply
+    uint8_t rcode = p[3] & 0x0F;
+    uint16_t qdcount = ((uint16_t)p[4] << 8) | p[5];
     uint16_t ancount = ((uint16_t)p[6] << 8) | p[7];
-    if (ancount == 0) { g_dns_state = 2; return; }
+    if (rcode != 0 || ancount == 0 || qdcount == 0) { dns_finish(); return; }
     // Skip QNAME.
     uint32_t off = 12;
     while (off < len && p[off] != 0) {
@@ -678,15 +788,19 @@ skipped:
         off += 10;
         if (off + rdlen > len) return;
         if (type == 1 && rdlen == 4) {
-            g_dns_result_ip = ((uint32_t)p[off] << 24) | ((uint32_t)p[off+1] << 16)
-                            | ((uint32_t)p[off+2] << 8) | p[off+3];
-            g_dns_state = 2;
-            return;
+            uint32_t ipa = ((uint32_t)p[off] << 24) | ((uint32_t)p[off+1] << 16)
+                         | ((uint32_t)p[off+2] << 8) | p[off+3];
+            // Refuse answers that can't be a remote unicast host.
+            if (ipa != 0 && ipa != 0xFFFFFFFF && (ipa >> 28) < 0xE) {
+                g_dns_result_ip = ipa;
+                dns_finish();
+                return;
+            }
         }
         off += rdlen;
         ancount--;
     }
-    g_dns_state = 2;
+    dns_finish();
 }
 
 // ---------- UDP dispatch ----------
@@ -709,8 +823,10 @@ static void handle_udp(const ip_hdr_t *ip, const uint8_t *upayload, uint32_t ple
 
     if (dport == 68) {
         handle_dhcp_reply(body, blen);
-    } else if (dport >= 49152 && g_dns_state == 1) {
-        // Best-effort: any reply to an ephemeral port is treated as DNS.
+    } else if (g_dns_state == 1 && dport == g_dns_q_port && sport == 53 &&
+               ntohl(ip->src) == g_dns) {
+        // Only the configured resolver, answering on the exact port we
+        // asked from, with the right transaction ID (checked inside).
         dns_handle_reply(body, blen);
     }
 }
@@ -735,45 +851,65 @@ const char *net_status_str(void) {
 
 int net_ping(uint32_t dest_ip) {
     if (!net_present() || !net_link_up() || !g_ip) return 0;
+    if (dest_ip == 0 || dest_ip == 0xFFFFFFFF || (dest_ip >> 28) >= 0xE) return 0;
+    uint64_t fl = irq_save_cli();          // net task may be mid-reply
     g_ping_id      = (uint16_t)(rand32() & 0xFFFF);
     g_ping_seq    += 1;
     g_ping_target  = dest_ip;
     g_ping_send_tick = pit_ticks();
+    g_ping_retry_tick = g_ping_send_tick;
     g_ping_last_ms = 0;
     g_ping_outstanding = 1;
     g_ping_replied = 0;
-    // Previously the ternary always returned 1, which made every send
-    // path look successful even when ARP was still unresolved (and
-    // send_ping had returned -1). Surface the real result.
-    return send_ping(dest_ip, g_ping_id, g_ping_seq) > 0 ? 1 : 0;
+    g_ping_sent = 0;
+    irq_restore(fl);
+    // The first echo to a host whose MAC we don't know yet is dropped by
+    // eth_send_ip (it fires the ARP request instead). That is not a
+    // failure: net_proto_tick re-sends the echo once ARP has answered,
+    // and the RTT clock starts at the real send.
+    if (send_ping(dest_ip, g_ping_id, g_ping_seq) > 0) {
+        g_ping_sent = 1;
+        g_ping_send_tick = pit_ticks();
+    }
+    return 1;
 }
 
 uint32_t net_ping_last_ms(void) { return g_ping_last_ms; }
 int      net_ping_replied(void) { return g_ping_replied; }
 
+static int host_name_ok(const char *host) {
+    int n = 0;
+    for (; host[n]; n++) {
+        char c = host[n];
+        int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                 (c >= '0' && c <= '9') || c == '-' || c == '.';
+        if (!ok) return 0;
+    }
+    return n > 0 && n < (int)sizeof(g_dns_q_name);
+}
+
 int net_resolve(const char *host, uint32_t *out) {
     // Already an IP literal?
     if (net_parse_ip(host, out)) return 1;
-    // Cached previous answer for the same query?
-    if (g_dns_state == 2 && g_dns_result_ip) {
-        int same = 1;
-        for (int i = 0; ; i++) {
-            char a = host[i], b = g_dns_q_name[i];
-            if (a != b) { same = 0; break; }
-            if (!a) break;
-        }
-        if (same) { *out = g_dns_result_ip; return 1; }
+    // Names longer than our query buffer used to be truncated for the
+    // retries and the cache compare but sent whole the first time, so
+    // they could never match and re-queried on every call.
+    if (!host_name_ok(host)) return 0;
+    int same = (strcmp(host, g_dns_q_name) == 0);
+    if (g_dns_state == 2 && same) {
+        if (g_dns_result_ip) { *out = g_dns_result_ip; return 1; }
+        // Negative answer (NXDOMAIN / no A record): report it and hold
+        // it for a while instead of re-asking on every 100 ms tick.
+        if (pit_ticks() - g_dns_done_tick < DNS_NEG_HOLD_TICKS) return -1;
     }
     // Start a new query if idle (or a new name).
-    if (g_dns_state != 1) {
-        int i = 0;
-        while (host[i] && i < (int)sizeof(g_dns_q_name) - 1) {
-            g_dns_q_name[i] = host[i]; i++;
-        }
-        g_dns_q_name[i] = 0;
+    if (g_dns_state != 1 || !same) {
+        uint64_t fl = irq_save_cli();      // net task reads these in its tick
+        strcpy(g_dns_q_name, host);
         g_dns_result_ip = 0;
         g_dns_state = 1;
-        dns_send_query(host);
+        irq_restore(fl);
+        dns_send_query(g_dns_q_name);
     }
     return 0;
 }
@@ -786,7 +922,10 @@ void net_proto_init(void) {
     g_dhcp_last_send_tick = 0;
     g_dhcp_attempts = 0;
     for (int i = 0; i < ARP_N; i++) g_arp[i].valid = 0;
+    g_arp_evict_next = 0;
+    g_arp_pending_ip = 0;
     g_dns_state = 0;
+    g_dns_q_name[0] = 0;
     g_dhcp_lease_secs = 0;
     g_dhcp_lease_tick = 0;
     g_link_was_up = net_present() ? net_link_up() : 0;
@@ -826,7 +965,23 @@ void net_proto_tick(void) {
     // States: 0 init, 1 discover sent, 2 request sent (offer phase),
     //         3 bound, 4 renewing.
     if (g_dhcp_state != 3) {
-        if (now - g_dhcp_last_send_tick > 200 || g_dhcp_state == 0) {
+        // Exponential backoff: 2, 4, 8, 16 s (cap) between retransmits
+        // so an absent server isn't spammed forever at 2 s.
+        uint64_t gap = 200;
+        int e = g_dhcp_attempts < 3 ? g_dhcp_attempts : 3;
+        gap <<= e;
+        // A renew that never gets answered: once the whole lease has
+        // run out we no longer own the address. Drop it and rediscover.
+        if (g_dhcp_state == 4 && g_dhcp_lease_secs &&
+            now - g_dhcp_lease_tick > (uint64_t)g_dhcp_lease_secs * 100) {
+            kprintf("[net] DHCP lease expired without renewal — dropping IP\n");
+            g_ip = g_netmask = g_gateway = g_dns = 0;
+            g_dhcp_state = 0;
+            g_dhcp_xid = rand32();
+            g_dhcp_attempts = 0;
+            g_dhcp_last_send_tick = 0;
+        }
+        if (now - g_dhcp_last_send_tick > gap || g_dhcp_state == 0) {
             if (g_dhcp_state == 0 || g_dhcp_state == 1) {
                 dhcp_send(1 /* DISCOVER */, 0, 0);
                 g_dhcp_state = 1;
@@ -851,7 +1006,15 @@ void net_proto_tick(void) {
         }
     }
 
-    // Ping timeout: 3 s.
+    // Ping: re-send while ARP was unresolved (every 200 ms), time out
+    // 3 s after the echo actually left.
+    if (g_ping_outstanding && !g_ping_sent && now - g_ping_retry_tick >= 20) {
+        g_ping_retry_tick = now;
+        if (send_ping(g_ping_target, g_ping_id, g_ping_seq) > 0) {
+            g_ping_sent = 1;
+            g_ping_send_tick = now;
+        }
+    }
     if (g_ping_outstanding && now - g_ping_send_tick > 300) {
         g_ping_outstanding = 0;
         g_ping_last_ms = 0;

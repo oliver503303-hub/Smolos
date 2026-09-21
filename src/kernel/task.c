@@ -8,7 +8,10 @@
 #include "io.h"
 
 #define TASK_MAX        16
-#define TASK_STACK_SZ   (16 * 1024)
+// 32 KiB: the WM task runs every app event handler; the Terminal /
+// DOS-prompt shells and SmolFS writes stack ~8 KiB of frames on top of
+// the WM loop, and a 16 KiB stack left too little headroom.
+#define TASK_STACK_SZ   (32 * 1024)
 #define TASK_NAME_LEN   24
 
 typedef enum {
@@ -247,6 +250,16 @@ static int pick_next(void) {
         if (t->state == TASK_SLEEPING && now >= t->wake_tick) {
             t->state = TASK_READY;
         }
+        // Deferred reclaim: a task that exited is a ZOMBIE until some
+        // *other* task's scheduling pass sees it. Only then is its stack
+        // returned to the pool — the exiting task is still running on
+        // that stack when it marks itself, so freeing eagerly let a
+        // concurrent spawn reuse a live stack.
+        if (t->state == TASK_ZOMBIE && i != g_current) {
+            stack_pool_put(t->stack_base);
+            t->stack_base = 0;
+            t->state = TASK_FREE;
+        }
         if (t->state == TASK_READY || (t->state == TASK_RUNNING && i != g_current)) {
             return i;
         }
@@ -294,9 +307,14 @@ static void switch_to(int next) {
 
 void sched_yield(void) {
     if (!g_started) return;
+    // The pick + switch must be atomic against the PIT tick: a tick
+    // between `g_current = next` and task_switch would save this task's
+    // RSP into the *next* task's slot. task_switch saves/restores RFLAGS
+    // per task, so the incoming task gets its own IF state back.
+    uint64_t flags = irq_save_cli();
     int next = pick_next();
-    if (next < 0) return;
-    switch_to(next);
+    if (next >= 0) switch_to(next);
+    irq_restore(flags);
 }
 
 void sched_tick(void) {
@@ -336,9 +354,9 @@ void task_exit(void) {
     task_t *t = task_current();
     if (t) {
         kprintf("[sched] task '%s' exited\n", t->name);
-        stack_pool_put(t->stack_base);
-        t->stack_base = 0;
-        t->state = TASK_FREE;
+        // Stack is released later by pick_next (see ZOMBIE handling):
+        // we are still executing on it right now.
+        t->state = TASK_ZOMBIE;
         // Drop the cached cr3 so the next switch_to is forced to write
         // CR3 even if it picks a task whose pml4 happens to equal the
         // exited task's. Without this, switch_to's TLB-skip can leave us
@@ -366,12 +384,9 @@ void task_kill_current(const char *reason) {
         kprintf("[sched] killing task '%s' (id=%d): %s\n",
                 t->name, t->id, reason ? reason : "unspecified");
         // We are very likely standing on this task's stack right now via
-        // the exception frame. Don't free the stack pool slot until the
-        // scheduler has switched to a different task and the dying frame
-        // is no longer being read from. Mark the task FREE; the scheduler
-        // will skip it. The slot will leak this once but is reclaimed at
-        // boot — acceptable trade for a clean recovery.
-        t->state = TASK_FREE;
+        // the exception frame. Mark it ZOMBIE; pick_next releases the
+        // stack once another task is running.
+        t->state = TASK_ZOMBIE;
         g_current_cr3 = 0;
     }
     sti();

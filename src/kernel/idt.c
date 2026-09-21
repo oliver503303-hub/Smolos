@@ -50,7 +50,11 @@ void idt_init(void) {
     // raise an exception on a known-good stack instead of triple-faulting.
     set_gate(8, (uint64_t)isr_stub_table[8], 0x08, 0xE, 0, 1);
     // syscall vector (0x80) needs DPL=3 so user mode can int it
-    set_gate(0x80, (uint64_t)isr_stub_table[0x80], 0x08, 0xE, 3, 0);
+    // Trap gate (0xF), not interrupt gate: a syscall may block on the
+    // keyboard (SYS_READ -> hlt) or spin on the PIT-timed ATA path, both
+    // of which need IRQs delivered. With an interrupt gate IF was cleared
+    // on entry and SYS_READ halted the machine for good.
+    set_gate(0x80, (uint64_t)isr_stub_table[0x80], 0x08, 0xF, 3, 0);
 
     g_idt_ptr.limit = sizeof(g_idt) - 1;
     g_idt_ptr.base  = (uint64_t)&g_idt;

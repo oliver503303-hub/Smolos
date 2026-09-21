@@ -1,18 +1,24 @@
-# SmolOS — Ubuntu Edition v1.1
+# SmolOS — Desktop Edition v3.1 (classic-XP-style)
 
 A small but real custom 64-bit x86 operating system that boots from
-BIOS into an Ubuntu-flavoured graphical desktop with a working window
-manager, mouse, persistent on-disk storage, and ~30 built-in apps and
-games. v1.1 is a **disk-layout cleanup** release on top of the
-v1.0 kernel: same chrome, same apps, same security fixes, but the
-shipped image is now 16 MiB instead of 64 MiB and carries a real
-DOS MBR partition table at sector 0. **Proxmox/QEMU-only** — see
-`versions/v1.1/proxmox.md`. v1.0 was the first major release with
-1 GiB-capable PMM, 8 MiB SmolFS, the entire chrome reskinned in
-Ubuntu's aubergine + orange palette, and a sweep of
-security/correctness fixes (vmm null-table checks, printf width
-caps, smolfs bounded name compares, kbd reader barriers,
-BSS-zero-trashes-RDI bug in entry.asm).
+BIOS into a graphical desktop with a working window manager, mouse,
+persistent on-disk storage, and ~30 built-in apps and games. v3.0
+reskins the whole desktop in the style of an early-2000s "Luna"
+desktop: a photo wallpaper of green hills under a blue sky (a **CC0
+photo**, see `assets/README.md` — not Microsoft's copyrighted
+"Bliss"), blue rounded title bars with a red close button, a blue
+gradient taskbar with a green **start** button and a light-blue tray
+clock, a two-column Start menu with a user picture, a "Welcome"
+login screen, beige dialog faces and a proper blue screen on panic.
+All icons are drawn procedurally by `tools/gen_icons.py`; nothing is
+copied from any commercial OS. v3.0 also ships a large reliability
+sweep (scheduler, syscall gate, RTC, ATA, SmolFS, window manager and
+~40 app-level fixes — see `versions/v3.0/changes.md` and
+`STABILITY.md`). v3.1 hardens the network path (ARP/IPv4/ICMP/UDP/
+DHCP/DNS parsers fuzzed under ASan/UBSan, ARP-poisoning resistance, DNS
+reply validation, DHCP lease/NAK handling — see `STABILITY.md`) ahead
+of TCP, SMB and browser work. **Proxmox/QEMU-only** — see
+`versions/v3.1/proxmox.md`.
 
 This started as a teal splash screen and a fake Win98 desktop. It is
 now a full(ish) toy OS:
@@ -107,7 +113,9 @@ src/
 
     wm.h wm.c             window manager
     desktop.c             desktop wallpaper + icon grid
-    startmenu.c           Win98-style Start menu
+    startmenu.c           XP-style two-column Start menu
+    asset_wallpaper.c     generated: CC0 wallpaper + user picture (RLE)
+    asset_icons.c         generated: 32/16 px icon set (RLE, alpha-keyed)
     contextmenu.c         right-click context menu
     dialog.c              wm_msgbox + wm_prompt
     apps.c                app registry
@@ -171,23 +179,24 @@ Pick a flavour. The output filename carries the flavour so you can
 tell which binary you've got at a glance.
 
 ```bash
-make            # Ubuntu desktop. Output: build/smolos-ubuntu.{iso,img}
-make ubuntu     # same; force-cleans first so flavour switches are safe
+make            # XP-style desktop. Output: build/smolos-3.1-xp.{iso,img} + smolos.{iso,img}
+make desktop    # same; force-cleans first so flavour switches are safe
 make pihole     # Pi-hole headless.  Output: build/smolos-pihole.{iso,img}
                 # (auto-cleans the build dir before linking)
 ```
 
-Produces (Ubuntu shown; substitute `pihole` for the Pi-hole flavour):
+Produces (desktop shown; substitute `pihole` for the Pi-hole flavour):
 
 | File                          | What it is                              |
 | ----------------------------- | --------------------------------------- |
 | `build/boot.bin`              | 512-byte MBR                            |
 | `build/stage2.bin`            | 32 KiB stage-2 loader                   |
 | `build/kernel.bin`            | Flat 64-bit kernel binary               |
-| `build/smolos-ubuntu.img`     | Raw bootable disk image (16 MiB, MBR-partitioned, hosts SmolFS) |
-| `build/smolos-ubuntu.iso`     | El Torito BIOS-bootable CD image        |
+| `build/smolos-3.1-xp.img`     | Raw bootable disk image (16 MiB, MBR-partitioned, hosts SmolFS) |
+| `build/smolos-3.1-xp.iso`     | El Torito BIOS-bootable CD image        |
+| `build/smolos.img` / `.iso`   | Canonical-name copies of the two above  |
 
-The Ubuntu build does NOT link Pi-hole code, and the Pi-hole build
+The desktop build does NOT link Pi-hole code, and the Pi-hole build
 does NOT link any desktop / WM / app code. Verify with
 `strings build/smolos-pihole.iso | grep -i notepad` — empty output is
 a clean separation.
@@ -195,9 +204,9 @@ a clean separation.
 ### 3. Run in QEMU
 
 ```bash
-make run        # boots smolos-ubuntu.img as IDE HDD (the supported path)
+make run        # boots the desktop .img as IDE HDD (the supported path)
 make run-img    # same as `make run`
-make run-cd     # boots the Ubuntu .iso as a CD (currently broken — see below)
+make run-cd     # boots the desktop .iso as a CD (currently broken — see below)
 make run-disk   # boots ISO + attaches .img as a writeable IDE disk so
                 # SmolFS files persist across reboots within the VM
 make run-pihole # builds + boots the Pi-hole flavour, with hostfwd udp::5353-:53
@@ -213,12 +222,15 @@ on-disk layout exactly. See `src/boot/boot.asm` for details.
 You should see:
 
 1. `SmolOS booting...` from the BIOS console (real mode).
-2. Graphics mode + the SMOLOS ASCII splash + progress bar.
-3. Win98-style login dialog with `user` pre-filled. Press **Enter**.
+2. Black boot splash: the SmolOS name plus sliding blue progress blocks.
+3. The blue "Welcome" screen with the `user` tile selected. Type any
+   password (or none) and press **Enter**. Tab switches to editing the
+   user name.
 4. The Welcome / Tour wizard auto-opens — flip through the pages or
    click Skip to dismiss.
-5. The Win98 desktop: wallpaper, icon grid, Start menu in the bottom
-   left, taskbar with running-app pills and a live clock.
+5. The desktop: hills wallpaper, icon column, green **start** button
+   at the bottom-left, taskbar with running-window buttons and a live
+   12-hour clock in the tray.
 
 ## What you can do
 
@@ -303,7 +315,14 @@ You should see:
 ## Customising
 
 - **Default username**: edit `do_login()` in `src/kernel/kernel.c`.
-- **Wallpaper**: edit `draw_wallpaper()` in `src/kernel/desktop.c`.
+- **Wallpaper**: drop a new photo in `assets/`, point
+  `tools/gen_wallpaper.py` at it and rerun it (needs Pillow); it
+  regenerates `src/kernel/asset_wallpaper.c`. `desktop.c` upscales the
+  512x384 asset to the framebuffer at boot.
+- **Icons**: edit the drawing functions in `tools/gen_icons.py` and rerun
+  it to regenerate `src/kernel/asset_icons.c`.
+- **Theme colours**: the `COL_XP_*` palette at the top of
+  `src/kernel/kernel.h`.
 - **Add an app**: write `app_foo.c` exposing `foo_launch()`, register
   it in `apps.c`, add an entry in `startmenu.c`.
 - **Add a syscall**: extend the enum + switch in `syscall.c`.
@@ -352,7 +371,8 @@ reachable at runtime).
 | Line             | Folder prefix          | What it boots into             | Build command  |
 | ---------------- | ---------------------- | ------------------------------ | -------------- |
 | Win98 desktop    | `versions/v0.MINOR/`   | Win98-flavoured WM, ~30 apps   | (legacy, see v0.x snapshots) |
-| Ubuntu desktop   | `versions/v1.MINOR/`   | Ubuntu-flavoured WM, ~30 apps  | `make`         |
+| Ubuntu desktop   | `versions/v1.MINOR/`, `v2.MINOR/` | Ubuntu-flavoured WM, ~30 apps | (legacy, see v1.x/v2.x snapshots) |
+| XP-style desktop | `versions/v3.MINOR/`   | Luna-inspired WM, ~30 apps     | `make` / `make desktop` |
 | Pi-hole headless | `versions/pihole-vX.Y/`| DNS sinkhole status panel      | `make PIHOLE=1`|
 
 Each version folder contains exactly one flavour — never a mix.
@@ -405,3 +425,8 @@ MIT — do whatever you want with it.
 Built by Oliver, with bootloader help from
 [wiki.osdev.org](https://wiki.osdev.org). VBE info-block layout is
 defined in the VESA BIOS Extensions 3.0 spec.
+
+Wallpaper: *Rolling hills (Unsplash)* by Bruno Soares, CC0 1.0, via
+[Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Rolling_hills_(Unsplash).jpg).
+The look is an homage to the classic early-2000s desktop; SmolOS is
+not affiliated with Microsoft and ships none of its artwork.

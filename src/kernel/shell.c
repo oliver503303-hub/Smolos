@@ -334,7 +334,11 @@ static int parse_n_arg(int argc, char *argv[], int *file_idx_out) {
         n = 0;
         const char *p = argv[2];
         if (!*p) return -1;
-        while (*p >= '0' && *p <= '9') { n = n * 10 + (*p - '0'); p++; }
+        while (*p >= '0' && *p <= '9') {
+            n = n * 10 + (*p - '0');
+            if (n > 1000000) return -1;      // cap before it can overflow
+            p++;
+        }
         if (*p) return -1;     // non-numeric trailing chars
         if (n < 0) return -1;
         idx = 3;
@@ -517,13 +521,14 @@ static void cmd_beep(int argc, char *argv[]) {
     uint32_t hz = 880, ms = 250;
     if (argc > 1) {
         hz = 0; const char *p = argv[1];
-        while (*p >= '0' && *p <= '9') { hz = hz * 10 + (uint32_t)(*p - '0'); p++; }
-        if (hz < 20) hz = 880;
+        while (*p >= '0' && *p <= '9' && hz < 100000) { hz = hz * 10 + (uint32_t)(*p - '0'); p++; }
+        if (hz < 20 || hz > 20000) hz = 880;
     }
     if (argc > 2) {
         ms = 0; const char *p = argv[2];
-        while (*p >= '0' && *p <= '9') { ms = ms * 10 + (uint32_t)(*p - '0'); p++; }
+        while (*p >= '0' && *p <= '9' && ms < 100000) { ms = ms * 10 + (uint32_t)(*p - '0'); p++; }
         if (ms == 0) ms = 250;
+        if (ms > 5000) ms = 5000;           // the shell task sleeps for this long
     }
     char b[40];
     ksnprintf(b, sizeof(b), "beep %u Hz / %u ms", hz, ms);

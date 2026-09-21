@@ -30,6 +30,11 @@ static int pi_event(window_t *w, wm_msg_t *m) {
             int n = pci_count();
             if (s->sel >= n) s->sel = n - 1;
             if (s->sel < 0) s->sel = 0;
+            // Keep the selection on screen: scroll is a device index.
+            if (rows < 1) rows = 1;
+            if (s->sel < s->scroll) s->scroll = s->sel;
+            if (s->sel >= s->scroll + rows) s->scroll = s->sel - rows + 1;
+            if (s->scroll < 0) s->scroll = 0;
 
             wm_draw_panel_sunken(cx + 8, ly - 2, cw - 16, rows * row_h + 4);
             gfx_fill(cx + 9, ly - 1, cw - 18, rows * row_h + 2, COL_WHITE);
@@ -38,9 +43,10 @@ static int pi_event(window_t *w, wm_msg_t *m) {
                 const pci_dev_t *d = pci_at(i + s->scroll);
                 if (!d) break;
                 int row_y = ly + i * row_h;
-                color_t bg = (i == s->sel) ? 0x000080 : COL_WHITE;
-                color_t fg = (i == s->sel) ? COL_WHITE : COL_BLACK;
-                if (i == s->sel) gfx_fill(cx + 9, row_y - 1, cw - 18, row_h, bg);
+                int hl = (i + s->scroll == s->sel);
+                color_t bg = hl ? 0x000080 : COL_WHITE;
+                color_t fg = hl ? COL_WHITE : COL_BLACK;
+                if (hl) gfx_fill(cx + 9, row_y - 1, cw - 18, row_h, bg);
 
                 char addr[16], id[24], cls[24];
                 ksnprintf(addr, sizeof(addr), "%02x:%02x.%x",
@@ -60,7 +66,7 @@ static int pi_event(window_t *w, wm_msg_t *m) {
             // detail panel
             int dy = cy + ch - 84;
             wm_draw_panel_sunken(cx + 8, dy, cw - 16, 76);
-            const pci_dev_t *d = pci_at(s->sel + s->scroll);
+            const pci_dev_t *d = pci_at(s->sel);
             if (d) {
                 char b[120];
                 ksnprintf(b, sizeof(b),
@@ -98,6 +104,6 @@ void pciinspect_launch(void) {
     if (!s) return;
     int W = (int)gfx_w(), H = (int)gfx_h();
     int w = 580, h = 380;
-    wm_create("PCI Inspector", (W - w) / 2, (H - h) / 2, w, h,
-              COL_LIGHT_GRAY, pi_event, s);
+    if (!wm_create("PCI Inspector", (W - w) / 2, (H - h) / 2, w, h,
+              COL_LIGHT_GRAY, pi_event, s)) kfree(s);   // 17th window: no slot
 }

@@ -23,6 +23,7 @@ typedef struct {
     int    paused;
     int    won;
     int    lost;
+    int    field_x, field_y;   // screen origin of the play field
 } bo_state_t;
 
 static color_t row_color(int r) {
@@ -42,8 +43,6 @@ static void bo_new(bo_state_t *s) {
     s->lives = 3;
     s->won = s->lost = 0;
 }
-
-static int g_field_x, g_field_y;
 
 static void bo_step(bo_state_t *s) {
     if (s->paused || s->won || s->lost) return;
@@ -72,10 +71,13 @@ static void bo_step(bo_state_t *s) {
         s->vx = 3; s->vy = -3;
     }
 
-    // bricks
-    int bx = (s->bx - 20) / BR_W;
-    int by = s->by / BR_H;
-    if (bx >= 0 && bx < BR_COLS && by >= 0 && by < BR_ROWS && s->bricks[by][bx]) {
+    // bricks — must match the geometry bo_draw uses: the brick field
+    // starts 20 px in and 8 px down from the field's top-left corner.
+    int bxoff = s->bx - 20, byoff = s->by - 8;
+    int bx = bxoff / BR_W;
+    int by = byoff / BR_H;
+    if (bxoff >= 0 && byoff >= 0 && bx >= 0 && bx < BR_COLS &&
+        by >= 0 && by < BR_ROWS && s->bricks[by][bx]) {
         s->bricks[by][bx] = 0;
         s->score += 10;
         s->vy = -s->vy;
@@ -91,20 +93,18 @@ static void bo_draw(window_t *w, bo_state_t *s) {
     int cx, cy, cw, ch;
     wm_get_content_rect(w, &cx, &cy, &cw, &ch);
     gfx_fill(cx, cy, cw, ch, COL_LIGHT_GRAY);
-    g_field_x = cx + (cw - BO_W) / 2;
-    g_field_y = cy + 12;
-    wm_draw_panel_sunken(g_field_x - 2, g_field_y - 2, BO_W + 4, BO_H + 4);
-    gfx_fill(g_field_x, g_field_y, BO_W, BO_H, COL_BLACK);
+    wm_draw_panel_sunken(s->field_x - 2, s->field_y - 2, BO_W + 4, BO_H + 4);
+    gfx_fill(s->field_x, s->field_y, BO_W, BO_H, COL_BLACK);
     for (int r = 0; r < BR_ROWS; r++)
         for (int c = 0; c < BR_COLS; c++) {
             if (!s->bricks[r][c]) continue;
-            int x = g_field_x + 20 + c * BR_W;
-            int y = g_field_y + 8 + r * BR_H;
+            int x = s->field_x + 20 + c * BR_W;
+            int y = s->field_y + 8 + r * BR_H;
             gfx_fill(x, y, BR_W - 2, BR_H - 2, row_color(r));
             gfx_rect(x, y, BR_W - 2, BR_H - 2, COL_BLACK);
         }
-    gfx_fill(g_field_x + s->pad_x, g_field_y + BO_H - PAD_H, PAD_W, PAD_H, COL_WHITE);
-    gfx_fill(g_field_x + s->bx, g_field_y + s->by, BALL, BALL, COL_WHITE);
+    gfx_fill(s->field_x + s->pad_x, s->field_y + BO_H - PAD_H, PAD_W, PAD_H, COL_WHITE);
+    gfx_fill(s->field_x + s->bx, s->field_y + s->by, BALL, BALL, COL_WHITE);
     char buf[40];
     ksnprintf(buf, sizeof(buf), "Score: %d   Lives: %d", s->score, s->lives);
     gfx_text(cx + 8, cy + ch - 16, buf, COL_BLACK, COL_LIGHT_GRAY, 1);
@@ -114,6 +114,12 @@ static void bo_draw(window_t *w, bo_state_t *s) {
 
 static int bo_event(window_t *w, wm_msg_t *m) {
     bo_state_t *s = (bo_state_t *)w->user;
+    int cx, cy, cw, ch;
+    wm_get_content_rect(w, &cx, &cy, &cw, &ch);
+    (void)ch;
+    s->field_x = cx + (cw - BO_W) / 2;
+    s->field_y = cy + 12;
+
     switch (m->type) {
         case WM_EVT_PAINT: bo_draw(w, s); return 0;
         case WM_EVT_TIMER: bo_step(s); wm_invalidate(w); return 0;
@@ -138,6 +144,6 @@ void breakout_launch(void) {
     int W = (int)gfx_w(), H = (int)gfx_h();
     int w = BO_W + 24;
     int h = BO_H + 32 + WM_TITLE_H;
-    wm_create("Breakout", (W - w) / 2, (H - h) / 2 - 30,
-              w, h, COL_LIGHT_GRAY, bo_event, s);
+    if (!wm_create("Breakout", (W - w) / 2, (H - h) / 2 - 30,
+                   w, h, COL_LIGHT_GRAY, bo_event, s)) { kfree(s); return; }
 }

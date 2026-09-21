@@ -70,9 +70,13 @@ void cursor_draw_at(int x, int y) {
 // Called by the WM thread. Repaints the cursor only if it has moved.
 void cursor_tick(void) {
     if (!g_mouse.dirty && saved_valid) return;
-    cursor_restore();
-    cursor_draw_at(g_mouse.x, g_mouse.y);
+    // Clear the flag BEFORE sampling the position: a packet that lands
+    // between the sample and the clear must leave dirty set so the next
+    // tick repaints at the newer position.
     g_mouse.dirty = 0;
+    int x = g_mouse.x, y = g_mouse.y;
+    cursor_restore();
+    cursor_draw_at(x, y);
 }
 
 int cursor_inside(int x, int y, int w, int h) {

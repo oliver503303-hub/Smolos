@@ -76,7 +76,7 @@ static void t_run(term_state_t *s, char *line) {
             t_push(s, b);
         }
     } else if ((!strcmp(argv[0], "cat") || !strcmp(argv[0], "type")) && argc >= 2) {
-        char buf[FS_MAX_SIZE + 1];
+        static char buf[FS_MAX_SIZE + 1];      // off the WM task stack
         int n = fs_read(argv[1], buf, FS_MAX_SIZE);
         if (n < 0) { t_print(s, "no such file"); return; }
         buf[n] = 0; t_print(s, buf);
@@ -130,7 +130,7 @@ static void t_run(term_state_t *s, char *line) {
     } else if (!strcmp(argv[0], "pwd")) {
         t_print(s, "/");
     } else if (!strcmp(argv[0], "write") && argc >= 3) {
-        char buf[FS_MAX_SIZE]; int n = 0;
+        static char buf[FS_MAX_SIZE]; int n = 0;   // off the WM task stack
         for (int i = 2; i < argc; i++) {
             const char *p = argv[i];
             while (*p && n < FS_MAX_SIZE - 1) buf[n++] = *p++;
@@ -243,6 +243,6 @@ void terminal_launch(void) {
     if (!s) return;
     t_push(s, "SmolOS terminal — type 'help' for commands.");
     int W = (int)gfx_w(), H = (int)gfx_h();
-    wm_create("Terminal", (W - 600) / 2 - 30, (H - 360) / 2 + 30,
-              600, 360, COL_BLACK, term_event, s);
+    if (!wm_create("Terminal", (W - 600) / 2 - 30, (H - 360) / 2 + 30,
+              600, 360, COL_BLACK, term_event, s)) kfree(s);   // 17th window: no slot
 }

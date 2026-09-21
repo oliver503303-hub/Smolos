@@ -99,6 +99,6 @@ void sysmon_launch(void) {
     sm_state_t *s = (sm_state_t *)kzalloc(sizeof(*s));
     if (!s) return;
     int W = (int)gfx_w(), H = (int)gfx_h();
-    wm_create("System Monitor", (W - 540) / 2, (H - 280) / 2,
-              540, 280, COL_LIGHT_GRAY, sm_event, s);
+    if (!wm_create("System Monitor", (W - 540) / 2, (H - 280) / 2,
+              540, 280, COL_LIGHT_GRAY, sm_event, s)) kfree(s);   // 17th window: no slot
 }

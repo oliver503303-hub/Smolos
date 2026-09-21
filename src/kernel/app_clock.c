@@ -114,6 +114,8 @@ static void draw_analog(int cx, int cy, int r) {
 }
 
 static void draw_calendar(int x, int y, int w, int h, int month, int year) {
+    // Defensive: month indexes month_names[] / dim[] below.
+    if (month < 0 || month > 11) month = 0;
     gfx_fill(x, y, w, h, COL_LIGHT_GRAY);
     wm_draw_panel_sunken(x, y, w, h);
     char hdr[40];
@@ -188,9 +190,14 @@ void clock_launch(void) {
     ck_state_t *s = (ck_state_t *)kzalloc(sizeof(*s));
     if (!s) return;
     rtc_time_t t; rtc_read(&t);
-    s->month = t.month - 1;
+    // A flaky CMOS can hand back nonsense; clamp before it indexes
+    // month_names[] / dim[].
+    int mon = t.month;
+    if (mon < 1)  mon = 1;
+    if (mon > 12) mon = 12;
+    s->month = mon - 1;
     s->year  = t.year;
     int W = (int)gfx_w(), H = (int)gfx_h();
-    wm_create("Clock", (W - 480) / 2, (H - 280) / 2,
-              480, 280, COL_LIGHT_GRAY, ck_event, s);
+    if (!wm_create("Clock", (W - 480) / 2, (H - 280) / 2,
+                   480, 280, COL_LIGHT_GRAY, ck_event, s)) { kfree(s); return; }
 }

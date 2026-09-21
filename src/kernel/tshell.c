@@ -62,6 +62,19 @@ static void cmd_rm(const char *name) {
     if (fs_unlink(name) < 0) ts_print("no such file");
 }
 
+// write <file> <text...>: replace the file's contents with the rest of
+// the line (was advertised in `help` but never implemented).
+static void cmd_write(char *rest) {
+    while (*rest == ' ') rest++;
+    char *name = rest;
+    while (*rest && *rest != ' ') rest++;
+    if (*rest) { *rest = 0; rest++; }
+    while (*rest == ' ') rest++;
+    if (!*name) { ts_print("usage: write <file> <text>"); return; }
+    size_t n = strlen(rest);
+    if (fs_write(name, rest, (uint32_t)n) < 0) ts_print("write failed");
+}
+
 static void cmd_touch(const char *name) {
     if (!name || !*name) { ts_print("usage: touch <file>"); return; }
     if (!fs_create(name)) ts_print("touch failed");
@@ -114,6 +127,7 @@ static void run_one(char *line) {
     if (ts_starts(line, "cat "))        { cmd_cat(line + 4); return; }
     if (ts_starts(line, "rm "))         { cmd_rm(line + 3); return; }
     if (ts_starts(line, "touch "))      { cmd_touch(line + 6); return; }
+    if (ts_starts(line, "write "))      { cmd_write(line + 6); return; }
     ts_print("unknown command (try 'help')");
 }
 

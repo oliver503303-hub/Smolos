@@ -55,7 +55,8 @@ ifeq ($(PIHOLE),1)
 CFLAGS    += -DPIHOLE_BUILD
 FLAVOUR   := pihole
 else
-FLAVOUR   := ubuntu
+# v3.0: the desktop flavour is the classic-XP-style ("xp") desktop.
+FLAVOUR   := xp
 endif
 
 # Version comes from the single source of truth in include/smolos/version.h
@@ -86,7 +87,8 @@ DESKTOP_C := $(SRC)/kernel/wm.c \
              $(SRC)/kernel/apps.c \
              $(SRC)/kernel/shell.c \
              $(SRC)/kernel/tshell.c \
-             $(wildcard $(SRC)/kernel/app_*.c)
+             $(wildcard $(SRC)/kernel/app_*.c) \
+             $(wildcard $(SRC)/kernel/asset_*.c)
 
 # Pi-hole-only sources — only linked into the Pi-hole flavour.
 # Excluded from the desktop binary so it can't accidentally answer
@@ -286,13 +288,16 @@ run-nonet: $(IMG)
 # never end up with a half-Ubuntu / half-Pi-hole binary from stale
 # .o files cached with the wrong -DPIHOLE_BUILD setting.
 #
-# `make ubuntu` -> Ubuntu desktop only. Output: smolos-ubuntu.{iso,img}
+# `make desktop` -> XP-style desktop only. Output: smolos-<ver>-xp.{iso,img}
 # `make pihole` -> Pi-hole headless only. Output: smolos-pihole.{iso,img}
-.PHONY: ubuntu pihole run-pihole
+.PHONY: desktop ubuntu pihole run-pihole
 
-ubuntu:
+desktop:
 	$(MAKE) clean
 	$(MAKE) all
+
+# Historical alias (the v1.x/v2.x desktop line was Ubuntu-themed).
+ubuntu: desktop
 
 pihole:
 	$(MAKE) clean

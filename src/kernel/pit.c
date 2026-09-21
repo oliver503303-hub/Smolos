@@ -26,7 +26,7 @@ void pit_init(uint32_t hz) {
     if (hz == 0)        hz = 100;
     if (hz > PIT_FREQ)  hz = PIT_FREQ;
     uint32_t divisor = PIT_FREQ / hz;
-    if (divisor > 0xFFFF) divisor = 0xFFFF;
+    if (divisor > 0xFFFF) divisor = 0;      // 8253 encodes 65536 as 0
     if (divisor < 1)      divisor = 1;
     outb(PIT_CMD, 0x36);                    // ch0, lo/hi, mode 3, binary
     outb(PIT_DATA0, (uint8_t)(divisor & 0xFF));

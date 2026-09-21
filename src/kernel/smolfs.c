@@ -62,11 +62,13 @@ extern uint64_t  rtc_unix_now(void);
 static int g_mounted = 0;
 static sfs_super_t g_super;
 static uint8_t     g_block_used[SFS_DATA_BLOCKS];     // simple bitmap
+static int         g_bitmap_valid = 0;                // 0 => never allocate
 
 // ----------------------------------------------------------------------
 // Bitmap helpers
 // ----------------------------------------------------------------------
 static int alloc_block(void) {
+    if (!g_bitmap_valid) return -1;      // bitmap unknown: refuse to overwrite
     for (int i = 0; i < SFS_DATA_BLOCKS; i++) {
         if (!g_block_used[i]) {
             g_block_used[i] = 1;
@@ -142,7 +144,13 @@ static void rebuild_block_bitmap(void) {
         // leaving the bitmap zero forces alloc_block to use slot 0 and
         // gives us a chance to fail loudly on the next write.
         if (read_inode(i, &in) < 0) {
-            kprintf("[smolfs] WARN: inode %d unreadable during bitmap rebuild\n", i);
+            // A half-built bitmap would let alloc_block hand out blocks
+            // that belong to inodes we never scanned. Mark the bitmap
+            // unusable: reads keep working, writes fail cleanly.
+            kprintf("[smolfs] WARN: inode %d unreadable during bitmap rebuild — "
+                    "filesystem is read-only\n", i);
+            for (int k = 0; k < SFS_DATA_BLOCKS; k++) g_block_used[k] = 1;
+            g_bitmap_valid = 0;
             return;
         }
         if (!in.used) continue;
@@ -153,6 +161,7 @@ static void rebuild_block_bitmap(void) {
             if (b < SFS_DATA_BLOCKS) g_block_used[b] = 1;
         }
     }
+    g_bitmap_valid = 1;
 }
 
 static int sfs_format(void) {
@@ -228,6 +237,19 @@ int sfs_mount(void) {
         if (ata_read_sectors(SFS_SUPER_LBA, 1, buf) < 0) return -1;
     }
     g_super = *(sfs_super_t *)buf;
+    // The on-disk geometry must match what this kernel was built for:
+    // every LBA below is a compile-time constant, so a superblock from a
+    // differently laid-out build would be read at the wrong sectors.
+    if (g_super.version != 1 ||
+        g_super.inode_count != SFS_INODE_COUNT ||
+        g_super.data_blocks != SFS_DATA_BLOCKS ||
+        g_super.first_data_lba != SFS_DATA_LBA) {
+        kprintf("[smolfs] superblock geometry mismatch (v%u inodes=%u blocks=%u "
+                "data@%u) — refusing to mount\n",
+                g_super.version, g_super.inode_count, g_super.data_blocks,
+                g_super.first_data_lba);
+        return -1;
+    }
 
     // If the previous mount didn't reach sfs_sync_clean(), the dirty
     // bit is still set. Run fsck to make sure no inode points off the
@@ -481,4 +503,19 @@ int sfs_stat_at(int idx, sfs_stat_t *out) {
         found++;
     }
     return -1;
+}
+
+// Name-based stat: resolves the inode by name so callers never have to
+// guess at inode indices (display rows and inode slots diverge as soon
+// as a file has been deleted).
+int sfs_stat(const char *name, sfs_stat_t *out) {
+    if (!g_mounted || !name || !out) return -1;
+    sfs_inode_t in;
+    if (find_inode_by_name(name, &in) < 0) return -1;
+    int n = 0;
+    while (in.name[n] && n < FS_MAX_NAME - 1) { out->name[n] = in.name[n]; n++; }
+    out->name[n] = 0;
+    out->size  = in.size;
+    out->mtime = in.mtime;
+    return 0;
 }

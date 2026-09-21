@@ -1,6 +1,56 @@
                        SmolOS — changelog
                        ==================
 
+v3.1 — network path hardening
+------------------------------
+  * ARP cache can no longer be poisoned by unsolicited ARP or passive
+    IP learning (fill-only; rebinding needs a reply to our own request;
+    gateway slot never evicted; conflicts logged). IPv4 header checksum
+    verified, fragments dropped. ICMP echo not answered for non-unicast
+    sources. DNS replies validated by resolver IP, port, ID, QR, RCODE;
+    negative answers cached. DHCP lease time parsed, NAK handled,
+    backoff, lease expiry. Ping retried until ARP resolves. virtio-net
+    validates used-ring ids/addresses/lengths, TX double-free guarded.
+  * New host-side fuzzer tools/fuzz_netproto.c (ASan/UBSan) — 2.5 M
+    mutated frames, no findings on the shipped parsers.
+  * Same desktop, apps and disk layout as v3.0.
+
+v3.0 — classic-XP-style desktop + reliability sweep
+----------------------------------------------------
+  * The whole desktop is reskinned in the style of an early-2000s
+    "Luna" desktop: CC0 photo wallpaper of green hills (NOT the
+    copyrighted "Bliss"; see assets/README.md), blue rounded title
+    bars with a red close button, blue-gradient taskbar with a green
+    start button and tray clock, two-column Start menu with user
+    picture and cascading submenus, "Welcome" login screen, beige
+    dialogs, white context menu, blue screen on panic. All icons are
+    drawn procedurally (tools/gen_icons.py).
+
+  * Kernel fixes: atomic sched_yield (a PIT tick mid-switch could
+    save one task's stack pointer into another's slot), deferred
+    task-stack release, 32 KiB task stacks, syscalls on a trap gate
+    (SYS_READ used to halt the machine), bounded + tear-free RTC reads
+    with correct 12-hour handling, ATA locking/range-check/abort +
+    PIT-independent timeout, SmolFS bitmap-failure and superblock
+    geometry safety, fs_write reports disk-full instead of losing the
+    file, spurious IRQ 7/15, safe i8042 mouse init, volatile mouse
+    state + virtio rings, unbounded ksnprintf, watchdog that sees a
+    wedged desktop.
+
+  * Window manager: context menu actually painted, no stale drag into
+    freed windows, cursor kept on partial repaints, mouse-move events,
+    10th desktop icon visible, dialogs ignore right-click, prompt
+    callbacks can't run into a closed app.
+
+  * ~40 app fixes (Maze stack overflow, Explorer deleting the wrong
+    file, Volume divide-by-zero panic, Notepad menu wiping the buffer,
+    WordPad drawing over other windows, Tetris/Snake/Breakout/
+    Calculator/Clock/Music Box/Paint/Solitaire/Task Manager/Network/
+    PCI Inspector/Hex View/Files/Control Panel/shell). See
+    versions/v3.0/changes.md.
+
+  * On-disk layout, partition table and bootloaders unchanged.
+
 v1.3 — kernel-only release
 --------------------------
   * P1: stage2 walks INT 15h E820 and passes the BIOS memory map to

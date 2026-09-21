@@ -90,8 +90,10 @@ static int hv_event(window_t *w, wm_msg_t *m) {
             else if (m->ch == KEY_PGDN)  s->scroll += max_rows;
             else if (m->ch == KEY_HOME)  s->scroll = 0;
             else if (m->ch == KEY_END)   s->scroll = total_rows - max_rows;
-            if (s->scroll < 0) s->scroll = 0;
+            // Clamp upper bound first: for an empty file total_rows is 0
+            // and the old order left scroll at -1.
             if (s->scroll > total_rows - 1) s->scroll = total_rows - 1;
+            if (s->scroll < 0) s->scroll = 0;
             wm_invalidate(w);
             return 0;
         }
@@ -112,8 +114,8 @@ void hexview_open_file(const char *name) {
     char title[WM_TITLE_LEN];
     ksnprintf(title, sizeof(title), "HexView - %s", name);
     int W = (int)gfx_w(), H = (int)gfx_h();
-    wm_create(title, (W - 640) / 2 + 40, (H - 380) / 2 + 30,
-              640, 380, COL_BLACK, hv_event, s);
+    if (!wm_create(title, (W - 640) / 2 + 40, (H - 380) / 2 + 30,
+              640, 380, COL_BLACK, hv_event, s)) kfree(s);   // 17th window: no slot
 }
 
 // Heuristic: a file is "text" if at least 90% of its bytes are

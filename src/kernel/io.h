@@ -41,6 +41,17 @@ static inline void io_wait(void) {
 
 static inline void cli(void) { __asm__ __volatile__("cli"); }
 static inline void sti(void) { __asm__ __volatile__("sti"); }
+
+// Save RFLAGS + disable interrupts / restore. Shared by the allocator,
+// the scheduler and the ATA driver so critical sections nest correctly.
+static inline uint64_t irq_save_cli(void) {
+    uint64_t flags;
+    __asm__ __volatile__("pushfq; pop %0; cli" : "=r"(flags) :: "memory");
+    return flags;
+}
+static inline void irq_restore(uint64_t flags) {
+    __asm__ __volatile__("push %0; popfq" :: "r"(flags) : "memory", "cc");
+}
 static inline void hlt(void) { __asm__ __volatile__("hlt"); }
 
 static inline uint64_t read_cr2(void) {

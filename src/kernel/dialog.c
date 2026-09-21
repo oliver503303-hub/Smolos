@@ -44,6 +44,7 @@ static int msgbox_event(window_t *w, wm_msg_t *m) {
             return 0;
         }
         case WM_EVT_MOUSE_DOWN:
+            if (m->button != 1) return 0;       // right-click never gets an UP
             if (m->x >= bx && m->x < bx + bw && m->y >= by && m->y < by + bh) {
                 s->ok_pressed = 1;
                 wm_invalidate(w);
@@ -54,6 +55,9 @@ static int msgbox_event(window_t *w, wm_msg_t *m) {
                 s->ok_pressed = 0;
                 wm_close(w);
             }
+            return 0;
+        case WM_EVT_BLUR:
+            s->ok_pressed = 0;
             return 0;
         case WM_EVT_KEY:
             if (m->ch == KEY_ENTER || m->ch == KEY_ESC) wm_close(w);
@@ -74,8 +78,9 @@ void wm_msgbox(const char *title, const char *body) {
 
     int W = (int)gfx_w(), H = (int)gfx_h();
     int w = 360, h = 140;
-    wm_create(title, (W - w) / 2, (H - h) / 2, w, h,
-              COL_LIGHT_GRAY, msgbox_event, s);
+    if (!wm_create(title, (W - w) / 2, (H - h) / 2, w, h,
+                   COL_LIGHT_GRAY, msgbox_event, s))
+        kfree(s);
 }
 
 // ---------- Prompt dialog ----------
@@ -87,7 +92,19 @@ typedef struct {
     int             cancel_pressed;
     wm_input_done_t done;
     void           *user;
+    int             owner_check;    // user is an app state: verify it's still alive
 } prompt_state_t;
+
+// Fire the completion callback unless the owning app window has been
+// closed since the prompt opened (its state would be freed/dangling).
+static void prompt_finish(prompt_state_t *s) {
+    if (!s->done) return;
+    if (s->owner_check && !wm_find_by_user(s->user)) {
+        kprintf("[dialog] prompt owner closed; dropping result\n");
+        return;
+    }
+    s->done(s->text, s->user);
+}
 
 static int prompt_event(window_t *w, wm_msg_t *m) {
     prompt_state_t *s = (prompt_state_t *)w->user;
@@ -113,7 +130,7 @@ static int prompt_event(window_t *w, wm_msg_t *m) {
             return 0;
         case WM_EVT_KEY:
             if (m->ch == KEY_ENTER) {
-                if (s->done) s->done(s->text, s->user);
+                prompt_finish(s);
                 wm_close(w);
             } else if (m->ch == KEY_ESC) {
                 wm_close(w);
@@ -126,6 +143,7 @@ static int prompt_event(window_t *w, wm_msg_t *m) {
             }
             return 0;
         case WM_EVT_MOUSE_DOWN:
+            if (m->button != 1) return 0;
             if (m->x >= ok_x && m->x < ok_x + bw && m->y >= by && m->y < by + bh) {
                 s->ok_pressed = 1; wm_invalidate(w);
             } else if (m->x >= can_x && m->x < can_x + bw && m->y >= by && m->y < by + bh) {
@@ -134,11 +152,14 @@ static int prompt_event(window_t *w, wm_msg_t *m) {
             return 0;
         case WM_EVT_MOUSE_UP:
             if (s->ok_pressed) {
-                if (s->done) s->done(s->text, s->user);
+                prompt_finish(s);
                 wm_close(w);
             } else if (s->cancel_pressed) {
                 wm_close(w);
             }
+            return 0;
+        case WM_EVT_BLUR:
+            s->ok_pressed = s->cancel_pressed = 0;
             return 0;
         case WM_EVT_CLOSE:
             kfree(s);
@@ -162,9 +183,14 @@ void wm_prompt(const char *title, const char *prompt,
     }
     s->done = done;
     s->user = user;
+    // Every in-tree caller passes its own window state as `user`; only
+    // guard when that is actually the case so a NULL/static user still
+    // works.
+    s->owner_check = (user != 0) && (wm_find_by_user(user) != 0);
 
     int W = (int)gfx_w(), H = (int)gfx_h();
     int w = 380, h = 160;
-    wm_create(title, (W - w) / 2, (H - h) / 2, w, h,
-              COL_LIGHT_GRAY, prompt_event, s);
+    if (!wm_create(title, (W - w) / 2, (H - h) / 2, w, h,
+                   COL_LIGHT_GRAY, prompt_event, s))
+        kfree(s);
 }
