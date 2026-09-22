@@ -60,6 +60,31 @@ void irq_restore(uint64_t f) { (void)f; }
 #define HOST_FUZZ 1
 #include "../src/kernel/net_proto.c"
 
+// ---- v5.0: TCP under the same harness ----
+typedef struct task task_t;
+static int g_fake_task;
+task_t *task_current(void) { return (task_t *)&g_fake_task; }
+void task_block_current(void) {}
+void task_wake(task_t *t) { (void)t; }
+void sched_yield(void) {}
+void *kmalloc(size_t n) { return calloc(1, n); }
+void kfree(void *p) { free(p); }
+#include "../src/kernel/tcp.c"
+
+static int build_ipv4(uint8_t *f, uint8_t proto, uint32_t src, uint32_t dst, const uint8_t *payload, int plen);
+// A TCP segment inside IPv4 to us, optional valid checksum.
+static int build_tcp(uint8_t *f, uint32_t src, uint16_t sport, uint16_t dport, uint32_t seq, uint32_t ack,
+                     uint8_t flags, const uint8_t *data, int dlen, int good_sum) {
+    uint8_t seg[20 + 1500];
+    tcp_hdr_t *h = (tcp_hdr_t *)seg;
+    h->sport = tbs16(sport); h->dport = tbs16(dport); h->seq = tbs32(seq); h->ack = tbs32(ack);
+    h->off = 5 << 4; h->flags = flags; h->win = tbs16(8192); h->check = 0; h->urg = 0;
+    if (dlen > 1400) dlen = 1400;
+    memcpy(seg + 20, data, dlen);
+    if (good_sum) h->check = tbs16(tcp_csum(seg, 20 + dlen, tcp_pseudo(src, 0x0A00020F, 20 + dlen)));
+    return build_ipv4(f, 6, src, 0x0A00020F, seg, 20 + dlen);
+}
+
 // ---- frame builders ----
 static uint16_t csum(const uint8_t *p, int len) {
     uint32_t s = 0;
@@ -114,13 +139,18 @@ int main(int argc, char **argv) {
     // Pretend DHCP finished so every handler is reachable.
     g_ip = 0x0A00020F; g_netmask = 0xFFFFFF00; g_gateway = 0x0A000202; g_dns = 0x0A000203;
     g_dhcp_state = 3;
+    tcp_init();
+    int lid = tcp_listen(80, 4);
+    int cli = tcp_connect(0x0A000202, 8000, 0);       // a SYN_SENT client too
+    (void)lid; (void)cli;
+    long tcp_frames = 0, tcp_established = 0;
 
     static uint8_t frame[2048];
     static uint8_t body[1600];
     long crashes = 0;
     for (long it = 0; it < iters; it++) {
         g_ticks += 1;
-        int kind = rand() % 10;
+        int kind = rand() % 12;
         int len;
         if (kind == 0) {
             // pure random bytes, random length
@@ -179,6 +209,33 @@ int main(int argc, char **argv) {
             for (int i = 0; i < bl; i++) body[i] = (uint8_t)rand();
             len = build_udp(frame, rand(), 0x0A00020F, rand(), rand(), body, bl);
             if (rand() % 2) mutate(frame, len);
+        } else if (kind == 6 || kind == 7) {
+            // TCP: mostly well-formed segments aimed at the listener or the
+            // client, random flags/seq/ack, sometimes a bad checksum, then
+            // maybe mutated. Half of them continue a connection we hold.
+            int bl = rand() % 300;
+            for (int i = 0; i < bl; i++) body[i] = (uint8_t)rand();
+            uint8_t flags = (uint8_t)(rand() % 64);
+            uint16_t dport = (rand() % 3 == 0) ? 80 : (rand() % 2 ? (uint16_t)tcp_local_port(cli) : (uint16_t)rand());
+            uint16_t sport = (rand() % 2) ? 8000 : (uint16_t)(1024 + rand() % 60000);
+            uint32_t src = (rand() % 2) ? 0x0A000202 : (uint32_t)rand();
+            uint32_t seq = rand(), ack = rand();
+            // aim at a live connection's numbers sometimes
+            for (int i = 0; i < TCP_MAX_CONNS && rand() % 2; i++) {
+                if (g_c[i].used && g_c[i].state != TCPS_CLOSED) { src = g_c[i].rip; sport = g_c[i].rport; dport = g_c[i].lport; seq = g_c[i].rcv_nxt; ack = g_c[i].snd_nxt; break; }
+            }
+            len = build_tcp(frame, src, sport, dport, seq, ack, flags, body, bl, rand() % 8 != 0);
+            if (rand() % 3 == 0) mutate(frame, len);
+            tcp_frames++;
+            // drain what the app would read
+            for (int i = 0; i < TCP_MAX_CONNS; i++) if (g_c[i].used && g_c[i].state == TCPS_ESTABLISHED) {
+                tcp_established++;
+                uint8_t tmp[512]; tcp_recv(i, tmp, sizeof(tmp), 0);
+                if (rand() % 50 == 0) tcp_send(i, tmp, (uint32_t)(rand() % 500), 0);
+                if (rand() % 200 == 0) tcp_close(i);
+            }
+            int a = tcp_accept(lid, 0); if (a >= 0 && rand() % 4 == 0) tcp_close(a);
+            if (!g_c[cli].used || g_c[cli].state == TCPS_CLOSED) { tcp_abort(cli); cli = tcp_connect(0x0A000202, 8000, 0); }
         } else {
             // valid-looking IPv4 with random proto / header length / lengths, then mutate
             int pl = rand() % 1480;
@@ -190,9 +247,9 @@ int main(int argc, char **argv) {
         // occasionally truncate
         if (rand() % 4 == 0 && len > 1) len = rand() % len;
         net_proto_rx(frame, (uint32_t)len);
-        if ((it % 100) == 0) net_proto_tick();
+        if ((it % 100) == 0) { net_proto_tick(); tcp_tick(); }
     }
-    printf("fuzz_netproto: %ld frames, %llu tx frames (%llu bytes), %ld crashes\n",
-           iters, (unsigned long long)g_sent, (unsigned long long)g_sent_bytes, crashes);
+    printf("fuzz_netproto: %ld frames (%ld tcp, %ld established-ticks), %llu tx frames (%llu bytes), %ld crashes\n",
+           iters, tcp_frames, tcp_established, (unsigned long long)g_sent, (unsigned long long)g_sent_bytes, crashes);
     return 0;
 }

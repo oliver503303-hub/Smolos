@@ -810,3 +810,53 @@ Library rules that keep programs honest:
   zero-filling, several apps rely on it.
 - `sys_exit` is `noreturn`; `exit()` runs `atexit` handlers, flushes,
   keeps the console open until closed, then calls it.
+
+## v5.0 — the file system and the network
+
+Two subsystems that face the outside world, and the rules that keep
+them from taking the kernel down:
+
+- **The VFS is serialised by one task lock** (`vlock` in `vfs.c`): the
+  FAT driver has no locks of its own and keeps its cursor state in the
+  caller's `fat_ent_t`. Two tasks never run FAT code at once, so the
+  sector cache and the FAT chains cannot be torn. The lock is never
+  held across a blocking wait; disk I/O polls.
+- **Metadata writes are write-through.** Every directory or FAT sector
+  change is written before the call returns. A power cut in the middle
+  of a write can lose that one operation (the chain and the entry are
+  written in an order that leaves either the old or the new state), but
+  never the rest of the volume. There is no write-back cache to flush.
+- **The cache lines are 512-byte aligned.** The first driver derived a
+  sector's base pointer as `p - (p % 512)` from a pointer into an
+  *unaligned* line and rewrote directory sectors from a shifted buffer:
+  the root directory vanished after the first write. `fatls.py --check`
+  from the host caught it. Rule: an independent reader checks every
+  image the kernel writes in the tests.
+- **Paths are normalised once, at the boundary.** `vfs_normalize`
+  resolves `.`, `..`, both slash kinds and the drive letter before any
+  backend sees a path, so `..` cannot escape `C:\www` in the web server
+  (the server also refuses anything that does not start with `/www/`).
+- **Names are validated** (`name_valid` in `fat32.c`): no control
+  characters, no `\ / : * ? " < > |`, no trailing space or dot, at most
+  255 bytes; a bad name is `ENOENT`, never a half-written entry.
+- **The TCP tables are guarded by disabling interrupts** for the length
+  of each call (all short; no waiting with IRQs off). Blocking calls park
+  the task with `task_block_current` and are woken by the net task; a
+  killed task leaves a stale waiter pointer that `task_wake` ignores.
+- **Every inbound segment is checksummed** against the pseudo-header,
+  reflection sources (0.0.0.0, broadcast, multicast, ourselves) are
+  dropped, a SYN to a port nobody listens on gets a RST, and a segment
+  outside the window is acknowledged but never stored. Out-of-order
+  data is dropped rather than reassembled: simpler, and the sender
+  retransmits.
+- **Buffers are fixed** (8 KiB each way, from the kernel heap at open),
+  so a peer that never reads cannot grow anything: `send` blocks or
+  returns `EAGAIN`. Datagram sockets keep at most four packets.
+- **Services are off by default** and each one has a switch that stops
+  the listener (the accept loop ends when its listener closes). The web
+  server reads a request head with a 5 s deadline, answers one request
+  per connection and closes.
+- **The TCP code is fuzzed** with the rest of the stack
+  (`tools/fuzz_netproto.c`): random and mutated segments, half of them
+  aimed at live connections with correct sequence numbers, under ASan
+  and UBSan.

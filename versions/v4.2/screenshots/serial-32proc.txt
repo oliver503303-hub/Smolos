@@ -1,0 +1,103 @@
+
+=== SmolOS Desktop Edition v4.1 booting (build Sep 22 2026) ===
+[boot] fb=0x00000000fd000000 1024x768 24bpp flags=0x0
+[pmm] init: low zone [0x400000..0x40000000) reserved until the E820 walk
+[pmm] e820[0] 0x0000000000000000..0x000000000009fc00 len=639 KiB type=1 (usable)
+[pmm] e820[1] 0x000000000009fc00..0x00000000000a0000 len=1 KiB type=2 (reserved)
+[pmm] e820[2] 0x00000000000f0000..0x0000000000100000 len=64 KiB type=2 (reserved)
+[pmm] e820[3] 0x0000000000100000..0x0000000001fe0000 len=31616 KiB type=1 (usable)
+[pmm] e820[4] 0x0000000001fe0000..0x0000000002000000 len=128 KiB type=2 (reserved)
+[pmm] e820[5] 0x00000000fffc0000..0x0000000100000000 len=256 KiB type=2 (reserved)
+[pmm] e820[6] 0x000000fd00000000..0x0000010000000000 len=12582912 KiB type=2 (reserved)
+[pmm] RAM: 31 MiB total, 27 MiB low (identity) + 0 MiB high (physmap) usable
+[pmm] physmap: 1 GiB at 0xffff800000000000 (8 KiB of tables)
+[kheap] init: 16 size classes (16..4096 B) in 64 KiB arenas, large blocks direct from PMM, guards + poison on
+[gdt] loaded; rsp0=0x0000000000188840
+[idt] 256 vectors installed (#DF on IST1)
+[pic] remapped IRQ0..15 -> vec 32..47
+[pit] 100 Hz (divisor 11931)
+[cpu] vendor='AuthenticAMD' brand='QEMU Virtual CPU version 2.5+'
+[cpu] prot: WP=on NXE=on SMEP=n/a SMAP=n/a
+[rtc] 2026-09-22 09:08:17
+[rand] seeded (rdrand=0)
+[pcspk] PIT ch2 ready
+[pci] enumerated 6 devices
+[ata] primary master: 'QEMU HARDDISK', 32768 sectors (16 MiB)
+[atapi] secondary channel master: 'QEMU DVD-ROM'
+[pak] 28 programs, 706 KiB, from disk
+[syscall] INT 0x80 ready (33 calls)
+[smolfs] mounted, magic ok, 7 files (mount #1, clean)
+[fs] SmolFS on IDE disk, 7 files, mount #1
+[boot] login ok, user='user'
+[mouse] enabled at 512,384
+[net] virtio-net at 0:3.0  iobase=0xc000 irq=11
+[net] up. MAC=52:54:00:12:34:56 link=up
+[sched] initialised; kernel pml4=0x0000000000001000; FPU/SSE enabled for user tasks
+[sched] spawn 'idle' id=1
+[sched] spawn 'kwd' id=2
+[sched] spawn 'wm' id=3
+[sched] spawn 'net' id=4
+[net] DHCP bound: ip=10.0.2.15 gw=10.0.2.2 dns=10.0.2.3 lease=86400s
+[desktop] wallpaper 512x384 -> 1024x738 cached (2952 KiB)
+[sched] spawn user 'p:hello' id=5 entry=0x0000000040000000 pml4=0x00000000004d5000
+[proc] spawned 'hello' pid=1 ppid=0 entry=0x0000000040000000 brk=0x000000004000a000 frames=74
+[sched] spawn user 'p:crashtest' id=6 entry=0x0000000040000000 pml4=0x00000000008f7000
+[proc] spawned 'crashtest' pid=2 ppid=0 entry=0x0000000040000000 brk=0x000000004000a000 frames=74
+crashtest: Write to address 0
+
+[exception] vec=14 (Page fault) err=0x7
+  RIP=0x00000000400002ed  CS=0x1b  RFLAGS=0x293
+  RSP=0x000000007ffffc70  SS=0x23
+  RAX=0x0000000000000000  RBX=0x000000007ffffcc0  RCX=0x00000000000001ff  RDX=0x000000000000001e
+  RSI=0x000000007ffff9a0  RDI=0x0000000000000001  RBP=0x000000007ffffcb0
+  CR2=0x0000000000000000
+[proc] 'crashtest' pid=2 terminated: Page fault
+[sched] killing task 'p:crashtest' (id=6): Page fault
+[proc] reaped 'crashtest' pid=2
+[sched] spawn user 'p:crashtest' id=7 entry=0x0000000040000000 pml4=0x00000000008
+[exception] vec=14 (Page fault) err=0x6
+  RIP=0x0000000040003432  CS=0x1b  RFLAGS=0x286
+  RSP=0x000000007ffffd40  SS=0x23
+  RAX=0x000000000000ffe0  RBX=0x0000000000010000  RCX=0x000000007ffffd88  RDX=0x0000000000000000
+  RSI=0x0000000000000000  RDI=0x000000000000ffff  RBP=0x000000007ffffd60
+  CR2=0xffffffffffffffff
+[sched] killing task 'p:crashtest' (id=7): Page fault
+f7000
+[proc] spawned 'crashtest' pid=3 ppid=0 entry=0x0000000040000000 brk=0x000000004000a000 frames=74
+[kwd] kernel alive: uptime=30s heap=3683K/3808K live=5 faults=0
+[sched] spawn user 'p:crashtest' id=8 entry=0x0000000040000000 pml4=0x0000000000948000
+[proc] spawned 'crashtest' pid=4 ppid=0 entry=0x0000000040000000 brk=0x000000004000a000 frames=74
+crashtest: Overflow the stack
+
+[exception] vec=14 (Page fault) err=0x6
+  RIP=0x000000004000002b  CS=0x1b  RFLAGS=0x202
+  RSP=0x000000007ffbfbe0  SS=0x23
+  RAX=0x00000000000ffe09  RBX=0x000000007ffffcc0  RCX=0x00000000000001ff  RDX=0x000000000000001e
+  RSI=0x000000007ffff9a0  RDI=0x00000000000ffe08  RBP=0x000000007ffc01e0
+  CR2=0x000000007ffbfbe0
+[proc] 'crashtest' pid=4 terminated: Page fault
+[sched] killing task 'p:crashtest' (id=8): Page fault
+[proc] reaped 'crashtest' pid=4
+[sched] spawn user 'p:crashtest' id=9 entry=0x0000000040000000 pml4=0x0000000000948000
+[proc] spawned 'crashtest' pid=5 ppid=0 entry=0x0000000040000000 brk=0x000000004000a000 frames=74
+crashtest: Jump into the kernel
+
+[exception] vec=14 (Page fault) err=0x15
+  RIP=0x0000000000100000  CS=0x1b  RFLAGS=0x293
+  RSP=0x000000007ffffc68  SS=0x23
+  RAX=0x0000000000100000  RBX=0x000000007ffffcc0  RCX=0x00000000000001ff  RDX=0x0000000000000020
+  RSI=0x000000007ffff9a0  RDI=0x0000000000000001  RBP=0x000000007ffffcb0
+  CR2=0x0000000000100000
+[proc] 'crashtest' pid=5 terminated: Page fault
+[sched] killing task 'p:crashtest' (id=9): Page fault
+[proc] reaped 'crashtest' pid=5
+[sched] spawn user 'p:crashtest' id=10 entry=0x0000000040000000 pml4=0x0000000000948000
+[proc] spawned 'crashtest' pid=6 ppid=0 entry=0x0000000040000000 brk=0x000000004000a000 frames=74
+crashtest: Bad pointer to a syscall
+crashtest: the kernel rejected the pointer (good)
+crashtest: Endless loop (use End Task)
+[kwd] kernel alive: uptime=60s heap=3691K/3816K live=6 faults=0
+[proc] 'crashtest' (pid 6) not responding to close — killing
+[sched] task 'p:crashtest' (id=10) killed
+[proc] 'crashtest' pid=6 killed
+[proc] reaped 'crashtest' pid=6

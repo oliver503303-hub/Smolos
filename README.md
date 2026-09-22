@@ -1,4 +1,4 @@
-# SmolOS — Desktop Edition v4.1 (classic-XP-style)
+# SmolOS — Desktop Edition v5.0 (classic-XP-style)
 
 A small but real custom 64-bit x86 operating system that boots from
 BIOS into a graphical desktop with a working window manager, mouse,
@@ -34,8 +34,14 @@ v4.1 adds a C library (`user/libc`, `user/include`): ordinary programs
 with `main(argc, argv)`, `printf`, `fgets`, `fopen`, `malloc` run as
 processes with a console window; six C programs ship in the app pack,
 started from the Terminal with `run <name> [args]` (see
-`versions/v4.1/changes.md`).
-**Proxmox/QEMU-only** — see `versions/v4.1/proxmox.md`.
+`versions/v4.1/changes.md`). v4.2 uses any amount of RAM (32 MiB to
+64 GiB). v5.0 replaces the flat file system with **FAT32** (folders,
+long names, files of any size, readable by other systems) behind a VFS
+with real file descriptors, and adds **TCP/IP with sockets**, a web
+server for `C:\www`, an NTP client and a Control Panel page where every
+network service is off until switched on (see
+`versions/v5.0/changes.md`).
+**Proxmox/QEMU-only** — see `versions/v5.0/proxmox.md`.
 
 This started as a teal splash screen and a fake Win98 desktop. It is
 now a full(ish) toy OS:
@@ -83,15 +89,17 @@ now a full(ish) toy OS:
   classified by class code and vendor table.
 - **ATA PIO disk driver** — IDENTIFY + 28-bit LBA reads/writes against
   the primary IDE master.
-- **SmolFS** — a persistent on-disk filesystem (superblock + 128
-  inodes + 8 MiB of data blocks, v1.0 layout). Files survive reboots
-  when you keep the same disk image. The classic `fs_*` API is layered
-  on top so every existing app gets persistence transparently. Falls
-  back to a ramfs cache when no disk is found. v1.1 disk images ship
-  as **16 MiB** with a real DOS MBR partition table at sector 0
-  (single partition, type 0xDA, covering the SmolFS region) — v1.0's
-  64 MiB image was 90 % zero pad and unpartitioned, which made
-  hypervisor tools complain.
+- **FAT32 file system** (v5.0) — partition 1 of the disk (type 0x0C,
+  from 3 MiB to the end), with folders, long names, files of any size
+  and timestamps, readable by Linux and Windows (`mount -o
+  loop,offset=$((6144*512))`). A VFS gives processes real file
+  descriptors, a working directory and 14 file syscalls; the classic
+  `fs_*` API is layered on top so the older apps keep working. Falls
+  back to a RAM disk when no disk is found. Disk images ship as
+  **16 MiB** with a DOS MBR partition table at sector 0.
+- **TCP/IP** (v5.0) — a full TCP with retransmission and sockets for
+  programs, an HTTP server for `C:\www`, an NTP client; each service
+  has a switch in Control Panel > Services and is off by default.
 - **PC speaker driver** — PIT channel 2 square-wave tones for `beep`
   and the Music Box keyboard piano.
 - **Random number generator** — RDRAND when the CPU supports it,
@@ -148,8 +156,10 @@ src/
     power.c               ACPI shutdown / 8042 reset
     pci.c                 PCI mech #1 enumeration
     ata.c                 ATA PIO disk driver
-    smolfs.c              persistent on-disk filesystem
-    fs.c                  fs_* facade over SmolFS (or ramfs fallback)
+    fat32.c vfs.c ramfs.c FAT32 driver, virtual file system, RAM disk (v5.0)
+    fs.c                  fs_* facade over the VFS
+    tcp.c socket.c        TCP and sockets (v5.0)
+    httpd.c ntp.c services.c  web server, NTP client, service switches (v5.0)
     shell.c               legacy text-mode shell (still on COM1)
     userblob.asm usertest.c demo ring-3 program
     stubs.c app_stubs.c   weak placeholders (replaced as apps land)
@@ -180,7 +190,7 @@ src/
     app_taskman.c         Task Manager / Close Program
     app_tour.c            Welcome to SmolOS tour wizard
 
-    app_files.c           Files (SmolFS browser w/ size + mtime)
+    app_files.c           Files (root folder listing w/ size + mtime)
     app_musicbox.c        Music Box (PC-speaker piano + tunes)
     app_pciinspect.c      PCI Inspector
 
@@ -222,7 +232,7 @@ Pick a flavour. The output filename carries the flavour so you can
 tell which binary you've got at a glance.
 
 ```bash
-make            # XP-style desktop. Output: build/smolos-4.1-xp.{iso,img} + smolos.{iso,img}
+make            # XP-style desktop. Output: build/smolos-5.0-xp.{iso,img} + smolos.{iso,img}
 make desktop    # same; force-cleans first so flavour switches are safe
 make pihole     # Pi-hole headless.  Output: build/smolos-pihole.{iso,img}
                 # (auto-cleans the build dir before linking)
@@ -235,8 +245,8 @@ Produces (desktop shown; substitute `pihole` for the Pi-hole flavour):
 | `build/boot.bin`              | 512-byte MBR                            |
 | `build/stage2.bin`            | 32 KiB stage-2 loader                   |
 | `build/kernel.bin`            | Flat 64-bit kernel binary               |
-| `build/smolos-4.1-xp.img`     | Raw bootable disk image (16 MiB, MBR-partitioned, hosts SmolFS) |
-| `build/smolos-4.1-xp.iso`     | Installer CD (El Torito, ~0.8 MiB)      |
+| `build/smolos-5.0-xp.img`     | Raw bootable disk image (16 MiB, MBR-partitioned, hosts SmolFS) |
+| `build/smolos-5.0-xp.iso`     | Installer CD (El Torito, ~0.8 MiB)      |
 | `build/smolos.img` / `.iso`   | Canonical-name copies of the two above  |
 
 The desktop build does NOT link Pi-hole code, and the Pi-hole build
@@ -251,7 +261,7 @@ make run        # boots the desktop .img as IDE HDD (the supported path)
 make run-img    # same as `make run`
 make run-cd     # boots the desktop .iso as a CD (currently broken — see below)
 make run-disk   # boots ISO + attaches .img as a writeable IDE disk so
-                # SmolFS files persist across reboots within the VM
+                # files on the FAT32 C: persist across reboots within the VM
 make run-pihole # builds + boots the Pi-hole flavour, with hostfwd udp::5353-:53
 ```
 
@@ -294,7 +304,7 @@ You should see:
 | Productivity        | Games           | System            |
 | ------------------- | --------------- | ----------------- |
 | Notepad             | Minesweeper     | Explorer          |
-| WordPad             | Solitaire       | Files (SmolFS)    |
+| WordPad             | Solitaire       | Files (FAT32)     |
 | Paint               | Tetris          | Recycle Bin       |
 | Calculator          | Snake           | Network           |
 | Charmap             | Reversi         | Find              |
@@ -376,17 +386,22 @@ You should see:
 
 When SmolOS is booted with a writeable IDE disk attached (e.g.
 `make run-disk` or any QEMU command that wraps the flavour's `.img`
-in an `if=ide` drive), it auto-mounts SmolFS:
+in an `if=ide` drive), it mounts the FAT32 partition as `C:`:
 
-- the on-disk superblock lives at LBA 2048,
-- 64 inodes occupy LBAs 2049..2112,
-- ~2 MiB of data blocks start at LBA 2113.
+- the MBR's first partition entry (type 0x0C) says where it is; the
+  shipped image and Setup put it at LBA 6144 (3 MiB) and let it run to
+  the end of the disk,
+- the app pack lives before it at LBA 2048 (location in the MBR at
+  offsets 438/442),
+- the starter tree is `Documents\`, `Docs\` (the .TXT docs), `www\`
+  (`index.html` for the web server), `system\` (`setup.cfg`,
+  `services.cfg`), `VERSION.TXT`, `welcome.txt`, `motd.txt`.
 
-The first time SmolOS sees a blank disk it formats SmolFS and seeds
-`readme.txt`, `motd`, and `license`. After that, anything you write
-through Notepad, WordPad, Paint (saved files), the Files app, the
-shell, or the `fs_*` syscalls survives reboots — verifiable from
-`Files`'s "mount #" counter.
+Anything you write through Notepad, Explorer, the Terminal or a C
+program's `fopen` survives reboots, and the image can be mounted on the
+host: `sudo mount -o loop,offset=$((6144*512)) build/smolos.img /mnt`
+or inspected with `python3 tools/fatls.py build/smolos.img 6144`.
+Without a disk, `C:` is a 16 MiB RAM disk.
 
 ## Running in Proxmox
 

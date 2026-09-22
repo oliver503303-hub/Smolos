@@ -71,7 +71,7 @@ int pihole2_audit_recent_at(int idx, char *out, int cap) {
 
 int pihole2_audit_flush(void) {
     if (!g_inited) return -1;
-    if (!sfs_mounted()) return -1;
+    if (!fs_uses_disk()) return -1;
     static char buf[AUDIT_RING * AUDIT_LINE + 64];
     int p = 0;
     for (int i = 0; i < g_filled; i++) {
@@ -82,7 +82,7 @@ int pihole2_audit_flush(void) {
         p += ksnprintf(buf + p, rem, "%s\n", line);
     }
     if (p == 0) return 0;
-    return sfs_write("audit.log", buf, (uint32_t)p);
+    return fs_write("audit.log", buf, (uint32_t)p);
 }
 
 // Background task: every 5 s tick, every 30 s do a full flush. Also

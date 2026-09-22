@@ -123,6 +123,18 @@ char *strerror(int errnum) {
         case 28: return "No space left on device";
         case 34: return "Result out of range";
         case 38: return "Function not implemented";
+        case 20: return "Not a directory";
+        case 21: return "Is a directory";
+        case 36: return "File name too long";
+        case 39: return "Directory not empty";
+        case 11: return "Try again";
+        case 98: return "Address already in use";
+        case 100: return "Network is down";
+        case 104: return "Connection reset by peer";
+        case 107: return "Socket is not connected";
+        case 110: return "Connection timed out";
+        case 111: return "Connection refused";
+        case 113: return "No route to host";
         default: return "Unknown error";
     }
 }

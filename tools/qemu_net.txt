@@ -1,0 +1,78 @@
+# v5.0: TCP, sockets, the HTTP server and NTP. Host side (started by the
+# test runner before the VM): python3 -m http.server 8000 in a folder
+# with big.bin + hello.txt, and tools/../ntpserver.py on UDP 1123. The VM
+# runs with -nic user,...,hostfwd=tcp:127.0.0.1:18080-:80 so curl on the
+# host reaches the SmolOS web server.
+sleep 9
+key ret
+wait login ok 60
+sleep 4
+home
+move 714 533
+click
+sleep 1
+move 50 753
+click
+sleep 1
+move 100 422
+click
+sleep 2
+type services
+key ret
+sleep 1
+shot 100_services_off
+host curl -s -m 5 -o closed.txt http://127.0.0.1:18080/ ; echo "curl rc=$?"
+type services http on
+key ret
+sleep 2
+type netstat
+key ret
+sleep 1
+shot 101_http_on
+host curl -s -m 10 -o index.html http://127.0.0.1:18080/ ; echo "curl rc=$?"; head -c 200 index.html
+host curl -s -m 10 -o docs.txt -w "%{http_code}\n" http://127.0.0.1:18080/nothere.html
+host curl -s -m 10 -I http://127.0.0.1:18080/index.html
+sleep 1
+type netstat
+key ret
+sleep 1
+shot 102_after_curl
+type run tcpget 10.0.2.2 8000 /hello.txt
+key ret
+sleep 6
+shot 103_tcpget
+move 645 255
+click
+sleep 1
+move 300 560
+click
+type run fetch http://10.0.2.2:8000/big.bin Documents\big.bin
+key ret
+wait [fetch] saved 120
+sleep 2
+shot 104_fetch_big
+move 645 255
+click
+sleep 1
+move 300 560
+click
+type services ntpserver 10.0.2.2:1123
+key ret
+type services ntp on
+key ret
+wait clock set 30
+sleep 2
+type services
+key ret
+sleep 1
+shot 105_ntp_synced
+type services http off
+key ret
+sleep 2
+host curl -s -m 5 -o closed2.txt http://127.0.0.1:18080/ ; echo "curl rc=$?"
+type run Services
+key ret
+sleep 3
+shot 106_services_applet
+sleep 2
+shot 107_end

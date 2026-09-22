@@ -52,7 +52,7 @@ LDFLAGS := -nostdlib -static -T $(SRC)/kernel/linker.ld
 # versions/AGENTS.md — one source tree, three flavours, but the
 # running binary is fully one of them.
 ifeq ($(PIHOLE),1)
-CFLAGS    += -DPIHOLE_BUILD
+CFLAGS    += -DPIHOLE_BUILD -Os   # v5.0: keep the headless kernel inside stage2's 574 KiB load window
 FLAVOUR   := pihole
 else
 # v3.0: the desktop flavour is the classic-XP-style ("xp") desktop.
@@ -81,6 +81,11 @@ ASM_SRCS := $(wildcard $(SRC)/kernel/*.asm)
 # can't possibly mention Notepad / Paint / Solitaire / etc.
 DESKTOP_C := $(SRC)/kernel/wm.c \
              $(SRC)/kernel/proc.c \
+             $(SRC)/kernel/tcp.c \
+             $(SRC)/kernel/socket.c \
+             $(SRC)/kernel/httpd.c \
+             $(SRC)/kernel/ntp.c \
+             $(SRC)/kernel/services.c \
              $(SRC)/kernel/desktop.c \
              $(SRC)/kernel/startmenu.c \
              $(SRC)/kernel/contextmenu.c \
@@ -127,7 +132,7 @@ KERNEL_OBJS := $(BUILD)/entry.o $(filter-out $(BUILD)/entry.o,$(ASM_OBJS) $(C_OB
 USER_DIR   := user
 USER_BUILD := $(BUILD)/user
 USER_APPS  := hello crashtest breakout calculator charmap clock hexview imageviewer life maze memorymatch minesweeper notepad paint pong reversi snake solitaire tetris tictactoe wordpad dosprompt
-USER_PROGS := hello_c cat guess primes wc libctest
+USER_PROGS := hello_c cat guess primes wc libctest tcpget fetch
 USER_CFLAGS := -ffreestanding -fno-stack-protector -fno-pic -fno-pie -mno-red-zone \
                -fno-omit-frame-pointer -Wall -Wextra -Wshadow -O2 -nostdlib -fno-builtin \
                -ffunction-sections -fdata-sections \
@@ -189,7 +194,7 @@ $(foreach p,$(USER_PROGS),$(eval $(USER_BUILD)/$(p).elf: $(USER_BUILD)/$(p).prog
 $(BUILD)/apps.pak: $(USER_ELFS) tools/mkpak.py
 	python3 tools/mkpak.py $@ $(foreach a,$(USER_APPS) $(USER_PROGS),$(a)=$(USER_BUILD)/$(a).elf)
 
-.PHONY: all run run-img run-disk clean dirs smolfs-format apps
+.PHONY: all run run-img run-disk clean dirs apps
 
 apps: $(BUILD)/apps.pak
 
@@ -249,13 +254,14 @@ $(BUILD)/kernel.bin: $(BUILD)/kernel.elf scripts/patch_kheader.py
 # the kernel via the MBR boot code, not the partition. Boot code
 # itself is well under 446 bytes (see `nasm -l`), so writing the
 # table at offset 446 doesn't disturb stage1's instructions.
+# v5.0 layout: the app pack (up to 2 MiB) sits at LBA 2048 right after
+# the boot area, and partition 1 (FAT32, type 0x0C) runs from LBA 6144
+# (3 MiB) to the end of the disk. The pack location is recorded in the
+# MBR (offsets 438/442) for pak.c. Setup uses the same numbers.
 IMG_SECTORS := 32768
-PART1_LBA   := 2048
+PACK_LBA    := 2048
+PART1_LBA   := 6144
 PART1_LEN   := $(shell echo $$(( $(IMG_SECTORS) - $(PART1_LBA) )))
-# v4.0: the app pack sits right after the SmolFS data area (superblock
-# 2048 + 128 inodes + 16384 data blocks = LBA 18561), inside partition 1.
-# Its location is recorded in the MBR (offsets 438/442) for pak.c.
-PACK_LBA    := 18561
 
 # Generate VERSION.TXT from the same single source of truth so the
 # packaged docs always match the running kernel.
@@ -265,44 +271,32 @@ $(BUILD)/VERSION.TXT: include/smolos/version.h | dirs
 
 $(IMG): $(BUILD)/boot.bin $(BUILD)/stage2.bin $(BUILD)/kernel.bin $(PAK) \
         $(BUILD)/VERSION.TXT iso_root/README.TXT iso_root/BOOT.TXT \
-        iso_root/LICENSE.TXT iso_root/CHANGELOG.TXT tools/mkfs.smolfs
+        iso_root/LICENSE.TXT iso_root/CHANGELOG.TXT tools/mkfs_fat32.py tools/fat32.py
 	dd if=/dev/zero of=$@ bs=512 count=$(IMG_SECTORS) status=none
 	dd if=$(BUILD)/boot.bin   of=$@ bs=512 conv=notrunc status=none
 	dd if=$(BUILD)/stage2.bin of=$@ bs=512 seek=4  conv=notrunc status=none
 	dd if=$(BUILD)/kernel.bin of=$@ bs=512 seek=68 conv=notrunc status=none
 ifneq ($(PAK),)
-	test $$(( $$(stat -c %s $(PAK)) )) -le $$(( ($(IMG_SECTORS) - $(PACK_LBA)) * 512 )) || (echo "apps.pak does not fit the image" && false)
+	test $$(( $$(stat -c %s $(PAK)) )) -le $$(( ($(PART1_LBA) - $(PACK_LBA)) * 512 )) || (echo "apps.pak does not fit the image" && false)
 	dd if=$(PAK) of=$@ bs=512 seek=$(PACK_LBA) conv=notrunc status=none
-	python3 scripts/write_mbr_part.py $@ $(PART1_LBA) $(PART1_LEN) --pack $$(( $(PACK_LBA) * 512 )) $$(stat -c %s $(PAK))
+	python3 scripts/write_mbr_part.py $@ $(PART1_LBA) $(PART1_LEN) 0C --pack $$(( $(PACK_LBA) * 512 )) $$(stat -c %s $(PAK))
 else
-	python3 scripts/write_mbr_part.py $@ $(PART1_LBA) $(PART1_LEN)
+	python3 scripts/write_mbr_part.py $@ $(PART1_LBA) $(PART1_LEN) 0C
 endif
-	# Pre-format the SmolFS region on the host and seed it with the
-	# starter file set. The first boot then mounts a populated FS
-	# instead of the kernel formatting + seeding on the fly.
-	python3 tools/mkfs.smolfs $@ \
-	    README.TXT=iso_root/README.TXT \
+	# Format the partition as FAT32 on the host and seed the starter
+	# file tree (same layout Setup produces on a fresh disk).
+	python3 tools/mkfs_fat32.py $@ $(PART1_LBA) $(PART1_LEN) \
+	    Documents/ www/ system/ Docs/ \
+	    Docs/README.TXT=iso_root/README.TXT \
 	    VERSION.TXT=$(BUILD)/VERSION.TXT \
-	    BOOT.TXT=iso_root/BOOT.TXT \
-	    LICENSE.TXT=iso_root/LICENSE.TXT \
-	    CHANGELOG.TXT=iso_root/CHANGELOG.TXT \
-	    welcome.txt:"Welcome to SmolOS!\nSee README.TXT for the layout.\n" \
-	    motd:"SmolFS on IDE disk - your edits survive reboots.\n"
-
-# Convenience target: re-run mkfs.smolfs against an existing image,
-# wiping the SmolFS region only (bootloader + kernel stay put). Useful
-# if you've corrupted the filesystem and want a clean start without
-# rebuilding the kernel.
-smolfs-format: $(IMG) $(BUILD)/VERSION.TXT
-	python3 tools/mkfs.smolfs $(IMG) \
-	    README.TXT=iso_root/README.TXT \
-	    VERSION.TXT=$(BUILD)/VERSION.TXT \
-	    BOOT.TXT=iso_root/BOOT.TXT \
-	    LICENSE.TXT=iso_root/LICENSE.TXT \
-	    CHANGELOG.TXT=iso_root/CHANGELOG.TXT \
-	    welcome.txt:"Welcome to SmolOS!\nSee README.TXT for the layout.\n" \
-	    motd:"SmolFS on IDE disk - your edits survive reboots.\n"
-	python3 tools/fsck.smolfs $(IMG)
+	    Docs/BOOT.TXT=iso_root/BOOT.TXT \
+	    Docs/LICENSE.TXT=iso_root/LICENSE.TXT \
+	    Docs/CHANGELOG.TXT=iso_root/CHANGELOG.TXT \
+	    www/index.html=iso_root/www/index.html \
+	    welcome.txt:"Welcome to SmolOS!\nSee Docs\\README.TXT for the layout.\n" \
+	    motd.txt:"FAT32 on IDE disk - your edits survive reboots.\n" \
+	    Documents/notes.txt:"My Documents\nSave your files here.\n"
+	python3 tools/fatls.py $@ $(PART1_LBA) --check
 
 # El Torito ISO with no-emulation BIOS boot (v3.3: a real installer CD).
 #

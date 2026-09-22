@@ -1,45 +1,20 @@
-// SmolOS - file system facade.
+// SmolOS - legacy flat file API (fs_*) over the VFS (v5.0).
 //
-// The historical fs_* API exposes 32 fixed-size files (4 KiB each).
-// This module keeps that surface identical for callers, but the
-// underlying storage is now SmolFS on the primary IDE disk when one is
-// present. We keep an in-memory mirror so reads stay branchless and
-// fast; writes hit both the mirror and the disk so reboots see the
-// same state.
-//
-// If no disk is present (or SmolFS won't mount), the mirror itself IS
-// the filesystem, just like the old ramfs.
+// Before v5.0 the file system was a flat table of small files; the
+// shell, the kernel apps and the ported user apps (through libsmol.c)
+// still use that API: fs_read/fs_write/fs_unlink by name, fs_list for
+// the root directory, fs_find for a small in-memory view of a file.
+// Names may now be paths ("Documents\\notes.txt"); a bare name lives in
+// the root of C:. fs_find serves the first FS_MAX_SIZE bytes from a
+// small ring of slots and flags a truncated view as read-only.
 
 #include "kernel.h"
+#include "vfs.h"
 #include "smolos/version.h"
 
-static fs_file_t g_files[FS_MAX_FILES];
-static int       g_using_disk = 0;
-
-static int name_ok(const char *name) {
-    if (!name) return 0;
-    // Reject names that don't fit in fs_file_t::name. strncmp on a
-    // longer name would also miss a real match, so it's a correctness
-    // check as well as a defensive bound.
-    for (int i = 0; i < FS_MAX_NAME; i++) {
-        if (name[i] == 0) return 1;
-    }
-    return 0;
-}
-
-static fs_file_t *find_slot(const char *name) {
-    if (!name_ok(name)) return 0;
-    for (int i = 0; i < FS_MAX_FILES; i++)
-        if (g_files[i].used && !strcmp(g_files[i].name, name))
-            return &g_files[i];
-    return 0;
-}
-
-static fs_file_t *find_free(void) {
-    for (int i = 0; i < FS_MAX_FILES; i++)
-        if (!g_files[i].used) return &g_files[i];
-    return 0;
-}
+static fs_file_t g_slots[4];      // fs_find results
+static int       g_slot_next;
+static fs_file_t g_list[FS_MAX_FILES];
 
 static void copy_name(char *dst, const char *src) {
     int n = 0;
@@ -47,171 +22,93 @@ static void copy_name(char *dst, const char *src) {
     dst[n] = 0;
 }
 
-// Repopulate the mirror from disk after mount.
-static void load_mirror_from_disk(void) {
-    for (int i = 0; i < FS_MAX_FILES; i++) g_files[i].used = 0;
-
-    int n = (int)sfs_used_inodes();
-    int loaded = 0;
-    for (int i = 0; i < n && loaded < FS_MAX_FILES; i++) {
-        sfs_stat_t st;
-        if (sfs_stat_at(i, &st) < 0) break;
-        fs_file_t *f = &g_files[loaded++];
-        copy_name(f->name, st.name);
-        f->used = 1;
-        // Files bigger than the mirror can hold are shown truncated and
-        // become read-only: writing the 4 KiB mirror back would silently
-        // destroy the tail on disk.
-        f->readonly = st.size > FS_MAX_SIZE;
-        f->size = st.size > FS_MAX_SIZE ? FS_MAX_SIZE : st.size;
-        sfs_read(st.name, f->data, FS_MAX_SIZE);
-    }
-}
-
 static void seed_ram(const char *name, const char *content) {
-    fs_file_t *f = fs_create(name);
-    if (!f) return;
-    int n = 0;
-    while (content[n] && n < FS_MAX_SIZE) { f->data[n] = (uint8_t)content[n]; n++; }
-    f->size = (uint32_t)n;
-    if (g_using_disk) sfs_write(name, content, (uint32_t)n);
+    vfs_write_file(name, content, strlen(content));
 }
+
+extern const struct { const char *name; const char *text; } setup_docs[] __attribute__((weak));
+extern const int setup_docs_count __attribute__((weak));
 
 void fs_init(void) {
-    for (int i = 0; i < FS_MAX_FILES; i++) g_files[i].used = 0;
-
-    if (sfs_mount() == 0) {
-        g_using_disk = 1;
-        load_mirror_from_disk();
-
-        int present = 0;
-        for (int i = 0; i < FS_MAX_FILES; i++) if (g_files[i].used) present++;
-
-        if (present == 0) {
-            // Brand-new disk: drop seed files so users see something on
-            // first boot. Seed text is per-flavour so the strings table
-            // of one binary never references another flavour's chrome.
-            char readme[512];
-#ifdef PIHOLE_BUILD
-            ksnprintf(readme, sizeof(readme),
-                "SmolOS %s %s -- SmolFS notes.\n"
-                "The headless DNS sinkhole doesn't expose this FS via\n"
-                "a UI, but the syscalls remain so future blocklist\n"
-                "overrides can be loaded from disk.\n",
-                SMOLOS_EDITION_PIHOLE, SMOLOS_VERSION_TAG);
-            seed_ram("readme.txt", readme);
-            seed_ram("motd", "SmolOS Pi-hole Edition is up.\n");
-            seed_ram("license", "MIT License -- do whatever you want with it.\n");
-#else
-            ksnprintf(readme, sizeof(readme),
-                "Welcome to SmolOS %s %s!\n"
-                "This is SmolFS, a persistent on-disk filesystem with\n"
-                "128 inodes / 8 MiB of file data.\n"
-                "Files survive reboots when you keep the same disk image.\n"
-                "Try: ls / cat readme.txt / write hello.txt hi there\n",
-                SMOLOS_EDITION_DESKTOP, SMOLOS_VERSION_TAG);
-            seed_ram("readme.txt", readme);
-            seed_ram("motd", "Have a nice day on SmolOS.\n");
-            seed_ram("license", "MIT License -- do whatever you want with it.\n");
-            seed_ram("notes.txt",
-                "Notes:\n"
-                "  - 1 GiB RAM minimum spec.\n"
-                "  - Blue + green chrome = classic-XP-inspired theme.\n");
-#endif
-            present = 0;
-            for (int i = 0; i < FS_MAX_FILES; i++) if (g_files[i].used) present++;
-        }
-
-        kprintf("[fs] SmolFS on IDE disk, %d files, mount #%u\n",
-                present, sfs_mount_count());
-    } else {
-        g_using_disk = 0;
-        char readme[512];
-#ifdef PIHOLE_BUILD
-        ksnprintf(readme, sizeof(readme),
-            "SmolOS %s %s -- SmolFS ramfs fallback.\n"
-            "No disk detected; the sinkhole still serves DNS fine.\n",
-            SMOLOS_EDITION_PIHOLE, SMOLOS_VERSION_TAG);
+    vfs_init();
+    if (!vfs_uses_disk()) {
+        // RAM disk: give it the starter set so the desktop has something
+        // to show (the installed disk gets these from Setup).
+        vfs_mkdir_p("/Documents");
+        vfs_mkdir_p("/www");
+        vfs_mkdir_p("/system");
+        static const char readme[] =
+            "SmolOS " SMOLOS_VERSION_TAG " - RAM disk\n"
+            "No hard disk was found, so C: lives in memory and is lost at power off.\n"
+            "Boot the installer CD with an empty IDE disk attached to install SmolOS.\n";
         seed_ram("readme.txt", readme);
-        seed_ram("motd", "SmolOS Pi-hole Edition is up.\n");
-#else
-        ksnprintf(readme, sizeof(readme),
-            "Welcome to SmolOS %s %s!\n"
-            "No disk detected -- running on volatile in-RAM fallback.\n"
-            "Files will be lost on reboot until you boot with a disk.\n",
-            SMOLOS_EDITION_DESKTOP, SMOLOS_VERSION_TAG);
-        seed_ram("readme.txt", readme);
-        seed_ram("motd", "Have a nice day on SmolOS.\n");
-#endif
-        seed_ram("license", "MIT License -- do whatever you want with it.\n");
-        kprintf("[fs] ramfs (volatile, no disk)\n");
+        seed_ram("notes.txt", "Type here. Saved files live in the RAM disk until power off.\n");
+        seed_ram("www/index.html", "<html><body><h1>SmolOS</h1><p>It works.</p></body></html>\n");
+        if (&setup_docs_count)
+            for (int i = 0; i < setup_docs_count; i++) seed_ram(setup_docs[i].name, setup_docs[i].text);
     }
 }
 
-int fs_uses_disk(void) { return g_using_disk; }
+int fs_uses_disk(void) { return vfs_uses_disk(); }
 
-fs_file_t *fs_find(const char *name) { return find_slot(name); }
-
-fs_file_t *fs_create(const char *name) {
-    if (!name_ok(name)) return 0;
-    fs_file_t *f = find_slot(name);
-    if (f) { f->size = 0; return f; }
-    f = find_free();
-    if (!f) return 0;
-    copy_name(f->name, name);
-    f->size = 0;
+fs_file_t *fs_find(const char *name) {
+    if (!name || !*name) return 0;
+    vfs_stat_t st;
+    char canon[VFS_PATH_MAX];
+    if (vfs_normalize("/", name, canon, sizeof(canon)) < 0 || vfs_stat(canon, &st) < 0) return 0;
+    fs_file_t *f = &g_slots[g_slot_next++ % 4];
+    memset(f, 0, sizeof(*f));
     f->used = 1;
+    copy_name(f->name, name);
+    f->size = (uint32_t)(st.size > 0xFFFFFFFFull ? 0xFFFFFFFFu : st.size);
+    f->is_dir = st.is_dir;
+    if (!st.is_dir) {
+        int64_t n = vfs_read_file(canon, f->data, FS_MAX_SIZE);
+        if (n < 0) n = 0;
+        f->readonly = st.size > FS_MAX_SIZE;      // the view is truncated
+    }
     return f;
 }
 
+fs_file_t *fs_create(const char *name) {
+    if (!name || !*name) return 0;
+    fs_file_t *f = fs_find(name);
+    if (f) return f;
+    if (vfs_write_file(name, "", 0) < 0) return 0;
+    return fs_find(name);
+}
+
 int fs_write(const char *name, const void *data, uint32_t size) {
-    fs_file_t *existing = find_slot(name);
-    if (existing && existing->readonly) {
-        kprintf("[fs] refusing to write '%s': larger than the 4 KiB mirror\n", name);
-        return -1;
-    }
-    if (size > FS_MAX_SIZE) size = FS_MAX_SIZE;
-    // Commit to disk FIRST so a full disk / I/O error leaves the mirror
-    // consistent with what is actually persisted (the old order reported
-    // success and then lost the file on reboot).
-    if (g_using_disk && sfs_write(name, data, size) < 0) {
-        kprintf("[fs] disk write of '%s' failed (disk full or I/O error)\n", name);
-        return -1;
-    }
-    fs_file_t *f = fs_create(name);
-    if (!f) return -1;
-    const uint8_t *src = (const uint8_t *)data;
-    for (uint32_t i = 0; i < size; i++) f->data[i] = src[i];
-    f->size = size;
-    f->readonly = 0;
-    return (int)size;
+    if (!name || !*name) return -1;
+    return vfs_write_file(name, data, size) < 0 ? -1 : 0;
 }
 
 int fs_read(const char *name, void *out, uint32_t cap) {
-    fs_file_t *f = find_slot(name);
-    if (!f) return -1;
-    uint32_t n = f->size < cap ? f->size : cap;
-    uint8_t *dst = (uint8_t *)out;
-    for (uint32_t i = 0; i < n; i++) dst[i] = f->data[i];
-    return (int)n;
+    if (!name || !*name) return -1;
+    int64_t n = vfs_read_file(name, out, cap);
+    return n < 0 ? -1 : (int)n;
 }
 
 int fs_unlink(const char *name) {
-    fs_file_t *f = find_slot(name);
-    if (!f) return -1;
-    if (g_using_disk && sfs_unlink(name) < 0) {
-        kprintf("[fs] disk unlink of '%s' failed\n", name);
-        return -1;
-    }
-    f->used = 0;
-    f->size = 0;
-    f->readonly = 0;
-    return 0;
+    if (!name || !*name) return -1;
+    char canon[VFS_PATH_MAX];
+    if (vfs_normalize("/", name, canon, sizeof(canon)) < 0) return -1;
+    int r = vfs_unlink(canon);
+    if (r == -VFS_EISDIR) r = vfs_rmdir(canon);
+    return r < 0 ? -1 : 0;
 }
 
+// Root directory listing (files and folders), names + sizes only.
 int fs_list(fs_file_t **out, int max) {
     int n = 0;
-    for (int i = 0; i < FS_MAX_FILES && n < max; i++)
-        if (g_files[i].used) out[n++] = &g_files[i];
+    vfs_dirent_t d;
+    for (uint32_t i = 0; n < max && n < FS_MAX_FILES; i++) {
+        if (vfs_readdir("/", i, &d) != 0) break;
+        fs_file_t *f = &g_list[n];
+        memset(f->name, 0, sizeof(f->name));
+        copy_name(f->name, d.name);
+        f->used = 1; f->size = (uint32_t)d.size; f->is_dir = d.is_dir; f->readonly = 0;
+        out[n++] = f;
+    }
     return n;
 }

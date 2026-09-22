@@ -88,10 +88,10 @@ int pihole2_blocklist_runtime_remove(const char *suffix) {
 int pihole2_blocklist_runtime_init(void) {
     g_count  = 0;
     g_inited = 1;
-    if (!sfs_mounted()) return 0;
+    if (!fs_uses_disk()) return 0;
 
     char buf[8192];
-    int n = sfs_read("blocklist.cfg", buf, sizeof(buf) - 1);
+    int n = fs_read("blocklist.cfg", buf, sizeof(buf) - 1);
     if (n <= 0) return 0;
     buf[n] = 0;
 

@@ -2,6 +2,7 @@
 // the running kernel and the hardware it found at boot.
 
 #include "kernel.h"
+#include "vfs.h"
 #include "wm.h"
 #include "smolos/version.h"
 
@@ -125,13 +126,10 @@ static int si_event(window_t *w, wm_msg_t *m) {
                     }
                     if (fs_uses_disk()) {
                         ksnprintf(buf, sizeof(buf),
-                                  "FS:        SmolFS  %u/%u inodes  %u/%u blocks",
-                                  sfs_used_inodes(), sfs_inode_count(),
-                                  sfs_used_blocks(), sfs_total_blocks());
+                                  "FS:        FAT32  %lu MiB free of %lu MiB",
+                                  (unsigned long)(vfs_free_bytes() >> 20), (unsigned long)(vfs_total_bytes() >> 20));
                         gfx_text(cx + 24, yy, buf, COL_BLACK, COL_LIGHT_GRAY, 1); yy += 14;
-                        ksnprintf(buf, sizeof(buf),
-                                  "Mount #:   %u  (state survives reboots)",
-                                  sfs_mount_count());
+                        ksnprintf(buf, sizeof(buf), "Volume:    %s  (state survives reboots)", vfs_volume_name());
                         gfx_text(cx + 24, yy, buf, COL_BLACK, COL_LIGHT_GRAY, 1); yy += 14;
                     } else {
                         gfx_text(cx + 24, yy, "FS:        ramfs (volatile)",

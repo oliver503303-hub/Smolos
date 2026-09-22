@@ -1,0 +1,319 @@
+#!/usr/bin/env python3
+"""Headless QEMU driver for SmolOS (tools/qemu_drive.py).
+
+Example:  python3 tools/qemu_drive.py build/smolos.img /tmp/smolos-run tools/qemu_smoke.txt
+
+Boots an image with a QMP socket, serial to a log file, no display.
+Provides screendump (PPM -> PNG), send-key, mouse move/click helpers.
+
+Usage as a library:
+    from qemu_drive import VM
+    vm = VM("build/smolos.img", "out")
+    vm.start(); vm.wait_serial("login", 60) ...
+
+Usage as CLI:
+    qemu_drive.py IMG OUTDIR script.txt
+script lines:
+    wait <substr> <timeout>      wait for substring in serial log
+    sleep <sec>
+    key <qkey>[,<qkey>...]       e.g. key ret / key shift-a / key esc
+    type <text>                  types ASCII text (letters, digits, space, punctuation)
+    home                         park the cursor at (0,0) (PS/2 relative mouse; do this first)
+    move <x> <y>                 move the tracked PS/2 cursor to absolute screen coords
+    click [left|right]
+    dblclick
+    host <cmd>                   run a host shell command in the outdir (output in host.log)
+    shot <name>                  screenshot -> OUTDIR/<name>.png
+    regs                         dump registers
+"""
+import json, os, socket, subprocess, sys, time
+
+SCRATCH = os.path.dirname(os.path.abspath(__file__))
+
+QKEY = {
+    ' ': 'spc', '\n': 'ret', '\t': 'tab', '-': 'minus', '=': 'equal',
+    '[': 'bracket_left', ']': 'bracket_right', ';': 'semicolon',
+    "'": 'apostrophe', '`': 'grave_accent', '\\': 'backslash',
+    ',': 'comma', '.': 'dot', '/': 'slash',
+}
+SHIFTED = {
+    '!': '1', '@': '2', '#': '3', '$': '4', '%': '5', '^': '6', '&': '7',
+    '*': '8', '(': '9', ')': '0', '_': 'minus', '+': 'equal',
+    '{': 'bracket_left', '}': 'bracket_right', ':': 'semicolon',
+    '"': 'apostrophe', '~': 'grave_accent', '|': 'backslash',
+    '<': 'comma', '>': 'dot', '?': 'slash',
+}
+
+
+def ppm_to_png(ppm, png):
+    from PIL import Image
+    Image.open(ppm).save(png)
+
+
+class VM:
+    def __init__(self, img, outdir, mem=1024, nic=True, extra=None, nic_spec=None):
+        self.img = img
+        self.outdir = outdir
+        os.makedirs(outdir, exist_ok=True)
+        self.qmp_path = os.path.join(outdir, 'qmp.sock')
+        self.serial_path = os.path.join(outdir, 'serial.log')
+        self.mem = mem
+        self.nic = nic
+        self.nic_spec = nic_spec or 'user,model=virtio-net-pci'
+        self.extra = extra or []
+        self.proc = None
+        self.sock = None
+        self.buf = b''
+        # SmolOS only speaks PS/2 relative mouse; we track the guest
+        # cursor ourselves (it starts centred and clamps to the screen).
+        self.mx, self.my = 512, 384
+        self.scr_w, self.scr_h = 1024, 768
+
+    def start(self):
+        for p in (self.qmp_path,):
+            if os.path.exists(p):
+                os.unlink(p)
+        cmd = ['qemu-system-x86_64',
+               '-drive', f'format=raw,file={self.img},if=ide',
+               '-m', str(self.mem),
+               '-display', 'none', '-vga', 'std',
+               '-serial', f'file:{self.serial_path}',
+               '-qmp', f'unix:{self.qmp_path},server,nowait',
+               '-rtc', 'base=localtime',
+               '-no-reboot',
+               ] + self.extra
+        if self.nic:
+            cmd += ['-nic', self.nic_spec]
+        self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
+                                     stderr=open(os.path.join(self.outdir, 'qemu.err'), 'w'))
+        for _ in range(100):
+            if os.path.exists(self.qmp_path):
+                break
+            time.sleep(0.05)
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.connect(self.qmp_path)
+        self.sock.settimeout(30)
+        self._recv()  # greeting
+        self.cmd('qmp_capabilities')
+        self.mx, self.my = 512, 384
+
+    def _recv(self):
+        while True:
+            if b'\n' in self.buf:
+                line, self.buf = self.buf.split(b'\n', 1)
+                if not line.strip():
+                    continue
+                return json.loads(line)
+            d = self.sock.recv(65536)
+            if not d:
+                raise RuntimeError('qmp closed')
+            self.buf += d
+
+    def cmd(self, name, **args):
+        self.sock.sendall((json.dumps({'execute': name, 'arguments': args}) + '\n').encode())
+        while True:
+            r = self._recv()
+            if 'return' in r or 'error' in r:
+                if 'error' in r:
+                    raise RuntimeError(f'{name}: {r["error"]}')
+                return r['return']
+            # else: event, ignore
+
+    def hmp(self, line):
+        return self.cmd('human-monitor-command', **{'command-line': line})
+
+    def serial(self):
+        try:
+            with open(self.serial_path, 'rb') as f:
+                return f.read().decode('utf-8', 'replace')
+        except FileNotFoundError:
+            return ''
+
+    def wait_serial(self, needle, timeout=60, start=0):
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            s = self.serial()
+            i = s.find(needle, start)
+            if i >= 0:
+                return i
+            time.sleep(0.2)
+        raise TimeoutError(f'serial never showed {needle!r}; tail:\n' + self.serial()[-2000:])
+
+    def key(self, combo, hold=60):
+        keys = [{'type': 'qcode', 'data': k} for k in combo.split('-')]
+        self.cmd('send-key', keys=keys, **{'hold-time': hold})
+        time.sleep(0.12)
+
+    def type(self, text):
+        for ch in text:
+            if ch.isalpha():
+                if ch.isupper():
+                    self.key('shift-' + ch.lower())
+                else:
+                    self.key(ch)
+            elif ch.isdigit():
+                self.key(ch)
+            elif ch in QKEY:
+                self.key(QKEY[ch])
+            elif ch in SHIFTED:
+                self.key('shift-' + SHIFTED[ch])
+            else:
+                raise ValueError(f'cannot type {ch!r}')
+
+    def rel(self, dx, dy):
+        self.cmd('input-send-event', events=[
+            {'type': 'rel', 'data': {'axis': 'x', 'value': dx}},
+            {'type': 'rel', 'data': {'axis': 'y', 'value': dy}},
+        ])
+        self.mx = max(0, min(self.scr_w - 1, self.mx + dx))
+        self.my = max(0, min(self.scr_h - 1, self.my + dy))
+
+    def home(self):
+        # Slam the cursor into the top-left corner so our tracked
+        # position is exact regardless of what the guest did before.
+        for _ in range(14):
+            self.rel(-100, -100)
+            time.sleep(0.02)
+        self.mx, self.my = 0, 0
+        time.sleep(0.15)
+
+    def move(self, x, y, step=60):
+        dx, dy = x - self.mx, y - self.my
+        while dx or dy:
+            sx = max(-step, min(step, dx))
+            sy = max(-step, min(step, dy))
+            self.rel(sx, sy)
+            dx -= sx
+            dy -= sy
+            time.sleep(0.03)
+        time.sleep(0.2)
+
+    def button(self, btn, down):
+        self.cmd('input-send-event', events=[
+            {'type': 'btn', 'data': {'button': btn, 'down': down}}])
+
+    def click(self, btn='left', dt=0.1):
+        self.button(btn, True)
+        time.sleep(dt)
+        self.button(btn, False)
+        time.sleep(0.25)
+
+    def dblclick(self):
+        self.click(dt=0.05)
+        time.sleep(0.05)
+        self.click(dt=0.05)
+        time.sleep(0.25)
+
+    def drag(self, x0, y0, x1, y1, steps=8):
+        self.move(x0, y0)
+        self.button('left', True)
+        time.sleep(0.1)
+        for i in range(1, steps + 1):
+            self.move(x0 + (x1 - x0) * i // steps, y0 + (y1 - y0) * i // steps)
+            time.sleep(0.05)
+        self.button('left', False)
+        time.sleep(0.25)
+
+    def shot(self, name):
+        ppm = os.path.join(self.outdir, name + '.ppm')
+        png = os.path.join(self.outdir, name + '.png')
+        self.cmd('screendump', filename=ppm)
+        for _ in range(50):
+            if os.path.exists(ppm) and os.path.getsize(ppm) > 1000:
+                break
+            time.sleep(0.05)
+        time.sleep(0.1)
+        ppm_to_png(ppm, png)
+        os.unlink(ppm)
+        return png
+
+    def regs(self):
+        return self.hmp('info registers')
+
+    def stop(self):
+        try:
+            self.cmd('quit')
+        except Exception:
+            pass
+        if self.proc:
+            try:
+                self.proc.wait(5)
+            except Exception:
+                self.proc.kill()
+
+
+def run_script(vm, lines):
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith('#'):
+            continue
+        op, _, rest = line.partition(' ')
+        print('>', line, flush=True)
+        if op == 'wait':
+            needle, _, t = rest.rpartition(' ')
+            vm.wait_serial(needle, float(t))
+        elif op == 'sleep':
+            time.sleep(float(rest))
+        elif op == 'key':
+            for k in rest.split(','):
+                vm.key(k)
+        elif op == 'type':
+            vm.type(rest)
+        elif op == 'move':
+            x, y = rest.split()
+            vm.move(int(x), int(y))
+        elif op == 'home':
+            vm.home()
+        elif op == 'click':
+            vm.click(rest or 'left')
+        elif op == 'dblclick':
+            vm.dblclick()
+        elif op == 'drag':
+            a = [int(v) for v in rest.split()]
+            vm.drag(*a)
+        elif op == 'shot':
+            print('  ->', vm.shot(rest))
+        elif op == 'regs':
+            print(vm.regs())
+        elif op == 'host':
+            # run a host shell command while the VM runs (cwd = outdir);
+            # its output goes to <outdir>/host.log
+            r = subprocess.run(rest, shell=True, cwd=vm.outdir, capture_output=True, text=True)
+            with open(os.path.join(vm.outdir, 'host.log'), 'a') as f:
+                f.write('$ %s\n%s%s[rc=%d]\n' % (rest, r.stdout, r.stderr, r.returncode))
+            print('  -> rc=%d %s' % (r.returncode, r.stdout.strip()[:200]))
+        else:
+            raise ValueError(op)
+
+
+if __name__ == '__main__':
+    # qemu_drive.py IMG OUTDIR SCRIPT [--cdrom ISO] [--boot d] [--extra "args"] [--mem MiB] [--nic "qemu nic spec"]
+    # IMG is always attached as the IDE disk; --cdrom adds an installer CD
+    # and --boot d boots from it (the v3.3 Setup test path).
+    args = sys.argv[1:]
+    extra = []
+    mem = 1024
+    nic_spec = None
+    while len(args) > 3:
+        if args[-2] == '--cdrom':
+            extra += ['-cdrom', args[-1]]; args = args[:-2]
+        elif args[-2] == '--boot':
+            extra += ['-boot', args[-1]]; args = args[:-2]
+        elif args[-2] == '--extra':
+            extra += args[-1].split(); args = args[:-2]
+        elif args[-2] == '--mem':
+            mem = int(args[-1]); args = args[:-2]
+        elif args[-2] == '--nic':
+            nic_spec = args[-1]; args = args[:-2]
+        else:
+            raise SystemExit('unknown option ' + args[-2])
+    img, outdir, script = args[:3]
+    vm = VM(img, outdir, mem=mem, extra=extra, nic_spec=nic_spec)
+    vm.start()
+    try:
+        with open(script) as f:
+            run_script(vm, f.readlines())
+    finally:
+        print('--- serial tail ---')
+        print(vm.serial()[-3000:])
+        vm.stop()

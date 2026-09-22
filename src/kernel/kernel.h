@@ -295,6 +295,11 @@ typedef struct {
     uint64_t uptime_ticks;
 } proc_info_t;
 int         proc_spawn(const char *exe, const char *arg, int ppid);   // pid or -1
+int         proc_fd_alloc(proc_t *p, int handle);      // v5.0
+int         proc_fd_handle(proc_t *p, int fd);
+void        proc_fd_free(proc_t *p, int fd);
+const char *proc_cwd(proc_t *p);
+void        proc_set_cwd(proc_t *p, const char *canon);
 proc_t     *proc_current(void);
 int         proc_pid(const proc_t *p);
 int         proc_ppid(const proc_t *p);
@@ -332,6 +337,7 @@ typedef struct {
     uint32_t size;
     uint8_t  used;
     uint8_t  readonly;   // on-disk file exceeds FS_MAX_SIZE: mirror is a truncated view
+    uint8_t  is_dir;     // v5.0: a folder (fs_list shows folders too)
 } fs_file_t;
 void       fs_init(void);
 fs_file_t *fs_find(const char *name);
@@ -370,6 +376,7 @@ typedef struct {
 void     rtc_init(void);
 void     rtc_read(rtc_time_t *out);
 uint64_t rtc_unix(const rtc_time_t *t);
+void     rtc_set_unix(uint64_t unix_secs);     // v5.0 (NTP)
 static inline uint64_t rtc_unix_now(void) {
     rtc_time_t t; rtc_read(&t); return rtc_unix(&t);
 }
@@ -418,25 +425,7 @@ void        ata_lock_external(void);
 void        ata_unlock_external(void);
 
 // ----- smolfs.c -----
-typedef struct {
-    char     name[FS_MAX_NAME];
-    uint32_t size;
-    uint32_t mtime;
-} sfs_stat_t;
-int      sfs_mount(void);
-int      sfs_mounted(void);
-uint32_t sfs_total_blocks(void);
-uint32_t sfs_used_blocks(void);
-uint32_t sfs_inode_count(void);
-uint32_t sfs_used_inodes(void);
-uint32_t sfs_mount_count(void);
-int      sfs_write(const char *name, const void *data, uint32_t size);
-int      sfs_read(const char *name, void *out, uint32_t cap);
-int      sfs_unlink(const char *name);
-int      sfs_stat_at(int idx, sfs_stat_t *out);
-int      sfs_stat(const char *name, sfs_stat_t *out);   // by name
-int      sfs_sync_clean(void);
-int      sfs_mkfs(void);
+// v5.0: SmolFS is gone; the file system is FAT32 behind vfs.h.
 
 // ----- setup.c — installer (CD boot) and first-boot account -----
 int         setup_should_run(const boot_info_t *bi);

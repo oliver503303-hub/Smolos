@@ -15,7 +15,6 @@ void power_off(void) {
     // v1.2: flush the SmolFS dirty flag so the next mount comes back
     // clean and skips fsck. Doing this before cli() means a slow disk
     // doesn't lock the box.
-    (void)sfs_sync_clean();
 
     cli();
 
@@ -33,7 +32,6 @@ void power_off(void) {
 }
 
 void power_reboot(void) {
-    (void)sfs_sync_clean();
 
     cli();
 

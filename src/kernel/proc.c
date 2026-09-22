@@ -24,6 +24,8 @@
 // window-manager calls go through wm_lock()/wm_unlock().
 
 #include "kernel.h"
+#include "vfs.h"
+#include "socket.h"
 #include "wm.h"
 #include "io.h"
 #include "smolos/abi.h"
@@ -63,6 +65,8 @@ struct proc {
     int          eq_head, eq_tail, eq_count;
     uwin_t       win[PROC_WINS];
     uint64_t     start_tick;
+    int          fds[SMOL_FD_MAX];   // v5.0: VFS handle per fd (-1 free); 0..2 reserved
+    char         cwd[SMOL_PATH_MAX]; // canonical "/a/b"
 };
 
 static proc_t g_procs[PROC_MAX];
@@ -529,6 +533,10 @@ static const char *elf_load(proc_t *p, const uint8_t *img, uint32_t size, uint64
 // ----------------------------------------------------------------------
 static void proc_free_slot(proc_t *p) {
     if (p->evq) kfree(p->evq);
+    for (int i = 0; i < SMOL_FD_MAX; i++) if (p->fds[i] >= 0) {
+        if (p->fds[i] >= SOCK_FD_BASE) sock_close(p->fds[i] - SOCK_FD_BASE); else vfs_close(p->fds[i]);
+        p->fds[i] = -1;
+    }
     if (p->pml4) vmm_destroy_address_space(p->pml4);
     memset(p, 0, sizeof(*p));
 }
@@ -549,6 +557,11 @@ int proc_spawn(const char *exe, const char *arg, int ppid) {
     p->ppid = ppid;
     strncpy(p->name, exe, PROC_NAME - 1);
     p->start_tick = pit_ticks();
+    for (int i = 0; i < SMOL_FD_MAX; i++) p->fds[i] = -1;
+    {   // inherit the parent's working directory
+        proc_t *par = proc_by_pid(ppid);
+        strcpy(p->cwd, par && par->cwd[0] ? par->cwd : "/");
+    }
     p->evq = (smol_event_t *)kzalloc(sizeof(smol_event_t) * SMOL_EVQ_CAP);
     p->pml4 = vmm_new_address_space();
     if (!p->evq || !p->pml4) { proc_free_slot(p); return -1; }
@@ -707,3 +720,19 @@ int proc_user_range_ok(proc_t *p, uint64_t va, uint64_t len) {
     if (!p) return 0;
     return vmm_range_present(p->pml4, va, len);
 }
+
+// ----------------------------------------------------------------------
+// v5.0: file descriptors and the working directory (used by syscall.c)
+// ----------------------------------------------------------------------
+int proc_fd_alloc(proc_t *p, int handle) {
+    for (int i = 3; i < SMOL_FD_MAX; i++) if (p->fds[i] < 0) { p->fds[i] = handle; return i; }
+    return -1;
+}
+int proc_fd_handle(proc_t *p, int fd) {
+    return (fd >= 3 && fd < SMOL_FD_MAX) ? p->fds[fd] : -1;
+}
+void proc_fd_free(proc_t *p, int fd) {
+    if (fd >= 3 && fd < SMOL_FD_MAX) p->fds[fd] = -1;
+}
+const char *proc_cwd(proc_t *p) { return p->cwd; }
+void proc_set_cwd(proc_t *p, const char *canon) { strncpy(p->cwd, canon, SMOL_PATH_MAX - 1); p->cwd[SMOL_PATH_MAX - 1] = 0; }

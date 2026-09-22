@@ -7,6 +7,11 @@
 //                    pihole_main_task owns the boot.
 
 #include "kernel.h"
+#ifndef PIHOLE_BUILD
+#include "tcp.h"
+#include "socket.h"
+#include "services.h"
+#endif
 #include "io.h"
 #include "net.h"
 #include "smolos/version.h"
@@ -336,6 +341,10 @@ void kmain(boot_info_t *bi) {
     // Network bring-up: detect virtio-net, init driver + protocols.
     if (net_init() == 0) {
         net_proto_init();
+#ifndef PIHOLE_BUILD
+        tcp_init();                   // v5.0
+        sock_init();
+#endif
     }
 
 #ifdef PIHOLE_BUILD
@@ -408,6 +417,7 @@ void kmain(boot_info_t *bi) {
     if (!task_spawn_kernel("p2web", pihole2_webui_task, 0))
         kprintf("[boot] warning: pihole2 webui task spawn failed\n");
 #else
+    services_init();              // v5.0: network services (off by default) from C:\\system\\services.cfg
     if (!task_spawn_kernel("wm", wm_main_task, (void *)g_user))
         panic("boot: cannot spawn wm task");
     if (net_present() && !task_spawn_kernel("net", net_task, 0))

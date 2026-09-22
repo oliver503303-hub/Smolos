@@ -12,6 +12,7 @@ extern void about_launch(void);
 extern void run_launch(void);
 extern void help_launch(void);
 extern void controlpanel_launch(void);
+extern void services_launch(void);
 extern void display_launch(void);
 extern void recyclebin_launch(void);
 extern void network_launch(void);
@@ -53,6 +54,7 @@ void apps_register_all(void) {
         {"Display",       COL_BLUE,    display_launch, 0},
         {"RecycleBin",    COL_GRAY,    recyclebin_launch, 0},
         {"Network",       COL_GREEN,   network_launch, 0},
+        {"Services",      0x2E8B57,    services_launch, 0},
         {"Find",          COL_YELLOW,  find_launch, 0},
         {"Tetris",        COL_BLUE,    0, "tetris"},
         {"Snake",         COL_GREEN,   0, "snake"},
