@@ -1,6 +1,24 @@
                        SmolOS — changelog
                        ==================
 
+v4.1 — a C library for programs
+--------------------------------
+  * user/libc + user/include: <stdio.h>, <stdlib.h>, <string.h>,
+    <ctype.h>, <errno.h>, <time.h>, <unistd.h>, <assert.h>. Ordinary
+    C programs with main(argc, argv) build against it, print through
+    a console window (80x25, scrollback), read typed lines from stdin,
+    open files on the SmolOS drive with fopen/fgets/fprintf, use
+    malloc/free, qsort, strtol, time/gmtime and friends.
+  * Six programs in the app pack: hello_c, cat, wc, guess, primes and
+    libctest (447 self-checks, ALL PASS). Start them from the Terminal
+    ("run primes 200000", "run list") or the Run dialog.
+  * The GUI apps now share the libc (strings, printf, heap); every
+    program is ~10 KiB smaller (section garbage collection).
+  * Kernel fixes: a window repaint requested while the desktop was
+    already redrawing was silently lost (text programs lost their last
+    lines); the first FOCUS event of a new window carried a garbage
+    rectangle read through a NULL pointer.
+
 v4.0 — applications are user-space processes
 ---------------------------------------------
   * Twenty desktop programs (Notepad, WordPad, Paint, Calculator,

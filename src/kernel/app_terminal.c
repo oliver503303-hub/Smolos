@@ -49,6 +49,13 @@ static void t_print(term_state_t *s, const char *txt) {
 static term_state_t *g_heap_sink;
 static void t_heap_line(const char *line) { if (g_heap_sink) t_print(g_heap_sink, line); }
 
+// bounded strcat (the kernel has no strncat)
+static void t_cat(char *dst, size_t cap, const char *src) {
+    size_t l = strlen(dst);
+    while (*src && l + 1 < cap) dst[l++] = *src++;
+    dst[l] = 0;
+}
+
 static void t_run(term_state_t *s, char *line) {
     while (*line == ' ') line++;
     if (!*line) return;
@@ -207,8 +214,35 @@ static void t_run(term_state_t *s, char *line) {
         notepad_open_file(argv[1]);
     } else if (!strcmp(argv[0], "run") && argc >= 2) {
         const wm_app_t *app = wm_app_find(argv[1]);
-        if (app && wm_app_launch(app) == 0) t_print(s, "started");
-        else t_print(s, "unknown app");
+        if (app && wm_app_launch(app) == 0) { t_print(s, "started"); return; }
+        // Not a registered app: any program in the app pack (the C
+        // programs from user/progs) runs as a process with the rest of
+        // the line as its arguments.
+        const uint8_t *pd; uint32_t psz;
+        if (pak_find(argv[1], &pd, &psz) == 0) {
+            char args[160]; args[0] = 0;
+            for (int i = 2; i < argc; i++) {
+                if (i > 2) t_cat(args, sizeof(args), " ");
+                t_cat(args, sizeof(args), argv[i]);
+            }
+            int pid = proc_spawn(argv[1], args, 0);
+            char b[80];
+            if (pid > 0) ksnprintf(b, sizeof(b), "started %s (pid %d)", argv[1], pid);
+            else ksnprintf(b, sizeof(b), "could not start %s", argv[1]);
+            t_print(s, b);
+        } else if (!strcmp(argv[1], "list")) {
+            t_print(s, "programs in the app pack:");
+            char row[MAX_COLS + 1]; row[0] = 0;
+            for (int i = 0; i < pak_count(); i++) {
+                const char *nm = pak_name_at(i);
+                if (strlen(row) + strlen(nm) + 2 > 70) { t_print(s, row); row[0] = 0; }
+                t_cat(row, sizeof(row), "  ");
+                t_cat(row, sizeof(row), nm);
+            }
+            if (row[0]) t_print(s, row);
+        } else {
+            t_print(s, "unknown app (try 'run list')");
+        }
     } else {
         char b[80];
         ksnprintf(b, sizeof(b), "unknown command: %s (try 'help')", argv[0]);
@@ -259,7 +293,7 @@ static int term_event(window_t *w, wm_msg_t *m) {
 void terminal_launch(void) {
     term_state_t *s = (term_state_t *)kzalloc(sizeof(*s));
     if (!s) return;
-    t_push(s, "SmolOS terminal — type 'help' for commands.");
+    t_push(s, "SmolOS terminal - type 'help' for commands.");
     int W = (int)gfx_w(), H = (int)gfx_h();
     if (!wm_create("Terminal", (W - 600) / 2 - 30, (H - 360) / 2 + 30,
               600, 360, COL_BLACK, term_event, s)) kfree(s);   // 17th window: no slot

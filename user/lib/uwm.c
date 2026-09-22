@@ -195,7 +195,8 @@ static void dispatch(const smol_event_t *ev) {
     if (ev->type == SMOL_EV_CHILD_EXIT) return;
     window_t *w = win_by_kid(ev->win);
     if (!w) return;
-    update_rect(w, ev->wx, ev->wy, ev->ww, ev->wh, ev->cx, ev->cy, ev->cw, ev->chh);
+    if (ev->ww > 0 && ev->wh > 0)                  // an event without geometry keeps the last rect
+        update_rect(w, ev->wx, ev->wy, ev->ww, ev->wh, ev->cx, ev->cy, ev->cw, ev->chh);
     wm_msg_t m = { .type = WM_EVT_NONE, .x = ev->x, .y = ev->y, .button = ev->button, .ch = (char)ev->ch };
     switch (ev->type) {
         case SMOL_EV_PAINT:      w->dirty = 1; return;
@@ -220,6 +221,15 @@ static void dispatch(const smol_event_t *ev) {
         return;
     }
     if (g_pending_close) { g_pending_close = 0; wm_close(w); }
+}
+
+// One turn of the event loop: repaint dirty windows, then handle one
+// event (waiting for it when block is set). The libc console uses this
+// to stay responsive while a text program is busy or reading input.
+void app_pump(int block) {
+    paint_dirty();
+    smol_event_t ev;
+    if (sys_event_wait(&ev, block ? 1 : 0) == 1) dispatch(&ev);
 }
 
 void app_run(void) {

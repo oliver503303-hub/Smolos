@@ -1,4 +1,4 @@
-# SmolOS — Desktop Edition v4.0 (classic-XP-style)
+# SmolOS — Desktop Edition v4.1 (classic-XP-style)
 
 A small but real custom 64-bit x86 operating system that boots from
 BIOS into a graphical desktop with a working window manager, mouse,
@@ -30,7 +30,12 @@ kernel: twenty programs run as ring-3 processes in their own address
 spaces, loaded from an ELF app pack, drawing into shared back-buffers
 and talking to the kernel through 33 system calls; a crashing program
 is reaped and the desktop survives (see `versions/v4.0/changes.md`).
-**Proxmox/QEMU-only** — see `versions/v4.0/proxmox.md`.
+v4.1 adds a C library (`user/libc`, `user/include`): ordinary programs
+with `main(argc, argv)`, `printf`, `fgets`, `fopen`, `malloc` run as
+processes with a console window; six C programs ship in the app pack,
+started from the Terminal with `run <name> [args]` (see
+`versions/v4.1/changes.md`).
+**Proxmox/QEMU-only** — see `versions/v4.1/proxmox.md`.
 
 This started as a teal splash screen and a fake Win98 desktop. It is
 now a full(ish) toy OS:
@@ -217,7 +222,7 @@ Pick a flavour. The output filename carries the flavour so you can
 tell which binary you've got at a glance.
 
 ```bash
-make            # XP-style desktop. Output: build/smolos-4.0-xp.{iso,img} + smolos.{iso,img}
+make            # XP-style desktop. Output: build/smolos-4.1-xp.{iso,img} + smolos.{iso,img}
 make desktop    # same; force-cleans first so flavour switches are safe
 make pihole     # Pi-hole headless.  Output: build/smolos-pihole.{iso,img}
                 # (auto-cleans the build dir before linking)
@@ -230,8 +235,8 @@ Produces (desktop shown; substitute `pihole` for the Pi-hole flavour):
 | `build/boot.bin`              | 512-byte MBR                            |
 | `build/stage2.bin`            | 32 KiB stage-2 loader                   |
 | `build/kernel.bin`            | Flat 64-bit kernel binary               |
-| `build/smolos-4.0-xp.img`     | Raw bootable disk image (16 MiB, MBR-partitioned, hosts SmolFS) |
-| `build/smolos-4.0-xp.iso`     | Installer CD (El Torito, ~0.8 MiB)      |
+| `build/smolos-4.1-xp.img`     | Raw bootable disk image (16 MiB, MBR-partitioned, hosts SmolFS) |
+| `build/smolos-4.1-xp.iso`     | Installer CD (El Torito, ~0.8 MiB)      |
 | `build/smolos.img` / `.iso`   | Canonical-name copies of the two above  |
 
 The desktop build does NOT link Pi-hole code, and the Pi-hole build

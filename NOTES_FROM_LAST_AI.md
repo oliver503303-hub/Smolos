@@ -214,3 +214,37 @@ processes"). For the next items:
   NULL read (address 0 is a present supervisor page).
 - **Never map a `kmalloc` block into a process.** Use
   `pmm_alloc_contig` (page-aligned) with `VMM_PTE_SHARED`.
+
+## v4.1 addendum — the libc (roadmap item 3)
+
+Read `versions/v4.1/changes.md` and `STABILITY.md` ("v4.1 — the libc").
+
+- **Layout**: headers in `user/include/`, sources in `user/libc/`
+  (`string.c`, `stdlib.c`, `stdio.c`, `console.c`, `start.c`). Every
+  program links all of it; `start.c` is the `main()` entry (C programs
+  in `user/progs/`, listed in `USER_PROGS`), `user/lib/appmain.c` the
+  launcher entry for GUI apps (`USER_APPS`). `user/lib/libsmol.c` is
+  now a thin compatibility layer over the libc.
+- **Adding a C program**: `user/progs/foo.c` with `main`, add `foo` to
+  `USER_PROGS`, `make`. It appears in `run list` and can be started
+  with `run foo args`. No registry entry needed (add one in `apps.c`
+  with `exe = "foo"` if it should be in the Start menu).
+- **stdio is over SmolFS**: a `FILE` is a whole-file buffer (≤ 48 KiB);
+  `fopen("r")` reads it with `SYS_FSREAD`, writes go back on
+  `fflush`/`fclose`. When item 4 brings a VFS with directories and big
+  files, replace `file_open/file_grow/fflush` in `stdio.c` with real
+  descriptors and keep the API.
+- **The console** is `console.c` (an ordinary `wm_create` window). It
+  pumps the runtime loop (`app_pump(int block)` in `uwm.c`) while
+  blocking on input, so the WM's "not responding" kill never fires on
+  a program waiting for `stdin`.
+- **Formatter**: `format()` in `stdio.c` is shared by `snprintf` and
+  the stream printfs (a `sink_t` with a 128-byte staging buffer).
+  `%f` is fixed-point up to 9 decimals, round-half-up; `%g/%e` fall
+  back to `%f`.
+- **Testing**: `tools/qemu_libc.txt` (waits for `[libctest] … ALL
+  PASS` on serial). Add checks to `user/progs/libctest.c` when you add
+  library functions; it must exit 0.
+- **Do not pump per byte.** The first version repainted the console on
+  every character (`fputc` per char through `fwrite`); it was 100×
+  slower than the sieve it printed. Buffer, then flush on newline.

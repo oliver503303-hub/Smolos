@@ -79,6 +79,16 @@ static void run_invoke(const char *what, void *user) {
     (void)user;
     const wm_app_t *app = wm_app_find(what);
     if (!app) {
+        // "name args": a program from the app pack runs as a process.
+        char exe[32]; const char *sp = strchr(what, ' ');
+        size_t n = sp ? (size_t)(sp - what) : strlen(what);
+        if (n >= sizeof(exe)) n = sizeof(exe) - 1;
+        memcpy(exe, what, n); exe[n] = 0;
+        const uint8_t *pd; uint32_t psz;
+        if (pak_find(exe, &pd, &psz) == 0) {
+            while (sp && *sp == ' ') sp++;
+            if (proc_spawn(exe, sp ? sp : "", 0) > 0) return;
+        }
         char buf[120];
         ksnprintf(buf, sizeof(buf),
                   "Cannot find the program '%s'.\n"
