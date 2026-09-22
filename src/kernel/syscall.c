@@ -33,7 +33,13 @@ void syscall_init(void) { kprintf("[syscall] INT 0x80 ready (headless: exit only
 
 extern void shell_print(const char *s);
 
-static proc_t *g_p;      // process of the current call (0 for the legacy kernel-side callers)
+// The process behind the current call (0 for a kernel task). It is
+// looked up from the current task every time rather than cached in a
+// static: a syscall can block (event wait, wait, sleep) or be preempted,
+// and another task's syscall would overwrite a cached pointer under it
+// (v4.2: a brk from a fresh process returned -1 that way and the
+// program wrote through the -1 it got back).
+#define g_p (proc_current())
 
 static int uok(const void *p, uint64_t n) {
     if (!g_p) return 0;
@@ -210,7 +216,6 @@ static int64_t sys_prompt(const char *title, const char *label, const char *init
 
 void syscall_dispatch(isr_frame_t *f) {
     int64_t ret = -1;
-    g_p = proc_current();
     uint64_t a0 = f->rdi, a1 = f->rsi, a2 = f->rdx, a3 = f->r10;
     (void)a3;
     switch (f->rax) {

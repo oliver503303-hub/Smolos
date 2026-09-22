@@ -38,11 +38,12 @@ typedef struct {
     int       used;
     int       id;                 // window id handed to the process (slot index)
     window_t *w;
-    uint32_t *fb;                 // kernel view (identity), screen-sized, page-aligned
+    uint32_t *fb;                 // kernel view (pmm_p2v of fb_pa), page-aligned
+    uint64_t  fb_pa;
     uint64_t  fb_bytes;
     uint64_t  fb_frames;
     uint64_t  user_va;
-    int       fb_w, fb_h;
+    int       fb_w, fb_h;         // stride = screen width; fb_h rows allocated (window height, grows on resize)
     uint32_t  bg;
     uint64_t  close_req_tick;     // first X click; second one after 2 s kills
     struct proc *p;
@@ -242,12 +243,46 @@ int uwin_event(window_t *w, wm_msg_t *m) {
     }
 }
 
+// Grow the back-buffer to `rows` rows: a new run, the old rows copied,
+// the process's mapping switched over (it is not running: this is the WM
+// task, one CPU), the old run freed. On failure the buffer stays as it
+// is and the proxy paints the missing rows with the background.
+static void uwin_grow(proc_t *p, uwin_t *u, int rows) {
+    int H = (int)gfx_h();
+    if (rows > H) rows = H;
+    if (rows <= u->fb_h) return;
+    uint64_t bytes = (uint64_t)u->fb_w * rows * 4;
+    uint64_t frames = (bytes + PAGE_SIZE - 1) / PAGE_SIZE;
+    uint64_t pa = pmm_alloc_contig_user(frames);
+    if (!pa) return;
+    uint32_t *nfb = (uint32_t *)pmm_p2v(pa);
+    memcpy(nfb, u->fb, (size_t)u->fb_w * u->fb_h * 4);
+    for (uint64_t i = (uint64_t)u->fb_w * u->fb_h; i < (uint64_t)u->fb_w * rows; i++) nfb[i] = u->bg;
+    for (uint64_t off = 0; off < frames * PAGE_SIZE; off += PAGE_SIZE) {
+        if (vmm_map(p->pml4, u->user_va + off, pa + off, VMM_PTE_RW | VMM_PTE_US | VMM_PTE_SHARED) < 0) {
+            // Put the old pages back and give up.
+            for (uint64_t o2 = 0; o2 < u->fb_bytes; o2 += PAGE_SIZE)
+                vmm_map(p->pml4, u->user_va + o2, u->fb_pa + o2, VMM_PTE_RW | VMM_PTE_US | VMM_PTE_SHARED);
+            for (uint64_t o2 = u->fb_bytes; o2 < off; o2 += PAGE_SIZE) vmm_unmap(p->pml4, u->user_va + o2);
+            pmm_free_contig(pa, frames);
+            return;
+        }
+    }
+    pmm_free_contig(u->fb_pa, u->fb_frames);
+    u->fb = nfb; u->fb_pa = pa; u->fb_bytes = frames * PAGE_SIZE; u->fb_frames = frames; u->fb_h = rows;
+}
+
 // The WM calls this when it resized a window (maximize / drag-resize)
 // so the process repaints for the new content size.
 void proc_window_resized(window_t *w) {
     proc_t *p = proc_window_owner(w);
     if (!p) return;
     uwin_t *u = (uwin_t *)w->user;
+    {
+        int cx, cy, cw, ch;
+        wm_get_content_rect(w, &cx, &cy, &cw, &ch);
+        if (ch > u->fb_h) uwin_grow(p, u, ch);
+    }
     smol_event_t ev; memset(&ev, 0, sizeof(ev));
     ev.type = SMOL_EV_PAINT; ev_fill_window(&ev, u);
     evq_push(p, &ev);
@@ -260,7 +295,7 @@ static void uwin_free(proc_t *p, uwin_t *u) {
         // space teardown will not free them) and release the frames.
         for (uint64_t off = 0; off < u->fb_bytes; off += PAGE_SIZE)
             vmm_unmap(p->pml4, u->user_va + off);
-        pmm_free_contig((uint64_t)(uintptr_t)u->fb, u->fb_frames);
+        pmm_free_contig(u->fb_pa, u->fb_frames);
     }
     memset(u, 0, sizeof(*u));
 }
@@ -274,17 +309,23 @@ int proc_win_create(proc_t *p, smol_win_desc_t *d) {
     int W = (int)gfx_w(), H = (int)gfx_h();
     if (W <= 0 || H <= 0) return -1;
 
-    uint64_t bytes = (uint64_t)W * H * 4;
+    // v4.2: the back-buffer has the screen's stride but only as many
+    // rows as the window is tall (it grows on resize/maximize), and comes
+    // from the high zone first. Page-aligned frames straight from the
+    // PMM: the block is mapped into the process, so it must start on a
+    // page boundary (a kmalloc large block has its header in the first
+    // page).
+    int rows = d->h;
+    if (rows < 1) rows = 1;
+    if (rows > H) rows = H;
+    uint64_t bytes = (uint64_t)W * rows * 4;
     uint64_t frames = (bytes + PAGE_SIZE - 1) / PAGE_SIZE;
-    if (bytes > SMOL_USER_SHM_SLOT) return -1;
-    // Page-aligned frames straight from the PMM: the block is mapped into
-    // the process, so it must start on a page boundary (a kmalloc large
-    // block has its header in the first page).
-    uint64_t pa = pmm_alloc_contig(frames);
+    if ((uint64_t)W * H * 4 > SMOL_USER_SHM_SLOT) return -1;
+    uint64_t pa = pmm_alloc_contig_user(frames);
     if (!pa) return -1;
-    uint32_t *fb = (uint32_t *)(uintptr_t)pa;
+    uint32_t *fb = (uint32_t *)pmm_p2v(pa);
     uint64_t va = SMOL_USER_SHM_BASE + (uint64_t)slot * SMOL_USER_SHM_SLOT;
-    for (uint64_t off = 0; off < bytes; off += PAGE_SIZE) {
+    for (uint64_t off = 0; off < frames * PAGE_SIZE; off += PAGE_SIZE) {
         if (vmm_map(p->pml4, va + off, pa + off, VMM_PTE_RW | VMM_PTE_US | VMM_PTE_SHARED) < 0) {
             for (uint64_t o2 = 0; o2 < off; o2 += PAGE_SIZE) vmm_unmap(p->pml4, va + o2);
             pmm_free_contig(pa, frames);
@@ -293,15 +334,15 @@ int proc_win_create(proc_t *p, smol_win_desc_t *d) {
     }
     // Pre-fill with the background so an app that paints lazily still
     // shows something sane.
-    for (uint64_t i = 0; i < (uint64_t)W * H; i++) fb[i] = d->bg;
+    for (uint64_t i = 0; i < (uint64_t)W * rows; i++) fb[i] = d->bg;
 
     d->title[sizeof(d->title) - 1] = 0;
     int x = d->x, y = d->y;
     if (x < 0) x = (W - d->w) / 2;
     if (y < 0) y = (H - d->h) / 2 - 20;
 
-    u->used = 1; u->id = slot; u->p = p; u->fb = fb; u->fb_bytes = bytes; u->fb_frames = frames;
-    u->user_va = va; u->fb_w = W; u->fb_h = H; u->bg = d->bg;
+    u->used = 1; u->id = slot; u->p = p; u->fb = fb; u->fb_pa = pa; u->fb_bytes = frames * PAGE_SIZE; u->fb_frames = frames;
+    u->user_va = va; u->fb_w = W; u->fb_h = rows; u->bg = d->bg;
 
     wm_lock();
     window_t *w = wm_create(d->title, x, y, d->w, d->h, d->bg, uwin_event, u);
@@ -316,7 +357,7 @@ int proc_win_create(proc_t *p, smol_win_desc_t *d) {
     wm_unlock();
     if (!w) { uwin_free(p, u); return -1; }
 
-    d->fb_va = va; d->fb_w = W; d->fb_h = H;
+    d->fb_va = va; d->fb_w = W; d->fb_h = rows;
     d->screen_w = W; d->screen_h = H; d->id = slot;
     return slot;
 }
@@ -395,7 +436,7 @@ int proc_msgbox(const char *title, const char *body) {
 static int map_zeroed_pages(proc_t *p, uint64_t va, uint64_t bytes) {
     for (uint64_t off = 0; off < bytes; off += PAGE_SIZE) {
         if (vmm_lookup(p->pml4, va + off)) continue;   // already mapped (overlapping segments)
-        uint64_t pa = pmm_alloc_frame();               // zeroed
+        uint64_t pa = pmm_alloc_frame_user();          // zeroed; high zone first
         if (!pa) return -1;
         if (vmm_map(p->pml4, va + off, pa, VMM_PTE_RW | VMM_PTE_US) < 0) { pmm_free_frame(pa); return -1; }
         p->frames++;
@@ -466,14 +507,14 @@ static const char *elf_load(proc_t *p, const uint8_t *img, uint32_t size, uint64
         uint64_t start = ph.vaddr & ~(uint64_t)(PAGE_SIZE - 1);
         uint64_t end   = (ph.vaddr + ph.memsz + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
         if (map_zeroed_pages(p, start, end - start) < 0) return "out of memory";
-        // Copy through the identity map, page by page.
+        // Copy through the physmap, page by page.
         for (uint64_t off = 0; off < ph.filesz; ) {
             uint64_t va = ph.vaddr + off;
             uint64_t pa = vmm_lookup(p->pml4, va);
             if (!pa) return "internal: page vanished";
             uint64_t chunk = PAGE_SIZE - (va & (PAGE_SIZE - 1));
             if (chunk > ph.filesz - off) chunk = ph.filesz - off;
-            memcpy((void *)(uintptr_t)pa, img + ph.offset + off, chunk);
+            memcpy(pmm_p2v(pa), img + ph.offset + off, chunk);
             off += chunk;
         }
         if (end > max_end) max_end = end;
