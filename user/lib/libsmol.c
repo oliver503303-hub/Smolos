@@ -1,127 +1,27 @@
-// SmolOS user runtime — strings, printf, heap, time, files.
+// SmolOS user runtime — kernel-compatible names for ported apps.
 //
-// The beginnings of the libc (roadmap item 3): everything here is
-// freestanding and talks to the kernel only through syscall.h.
+// Strings, printf and the heap live in the libc (user/libc, roadmap
+// item 3); this file keeps the kernel spellings (kmalloc, ksnprintf,
+// pit_ticks, fs_read...) as thin wrappers so the apps that were moved
+// out of the kernel in v4.0 compile unchanged.
 
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include "kernel.h"
 #include "syscall.h"
 
 // ----------------------------------------------------------------------
-// memory / strings
+// printf: the kernel-style names are thin wrappers over the libc
+// formatter (user/libc/stdio.c) so both spellings behave the same.
 // ----------------------------------------------------------------------
-void *memset(void *dst, int v, size_t n) {
-    uint8_t *p = (uint8_t *)dst;
-    for (size_t i = 0; i < n; i++) p[i] = (uint8_t)v;
-    return dst;
-}
-void *memcpy(void *dst, const void *src, size_t n) {
-    uint8_t *d = (uint8_t *)dst; const uint8_t *s = (const uint8_t *)src;
-    for (size_t i = 0; i < n; i++) d[i] = s[i];
-    return dst;
-}
-void *memmove(void *dst, const void *src, size_t n) {
-    uint8_t *d = (uint8_t *)dst; const uint8_t *s = (const uint8_t *)src;
-    if (d == s || n == 0) return dst;
-    if (d < s) { for (size_t i = 0; i < n; i++) d[i] = s[i]; }
-    else       { for (size_t i = n; i-- > 0; ) d[i] = s[i]; }
-    return dst;
-}
-int memcmp(const void *a, const void *b, size_t n) {
-    const uint8_t *x = (const uint8_t *)a, *y = (const uint8_t *)b;
-    for (size_t i = 0; i < n; i++) if (x[i] != y[i]) return x[i] < y[i] ? -1 : 1;
-    return 0;
-}
-size_t strlen(const char *s) { size_t n = 0; while (s[n]) n++; return n; }
-int strcmp(const char *a, const char *b) {
-    while (*a && *a == *b) { a++; b++; }
-    return (uint8_t)*a - (uint8_t)*b;
-}
-int strncmp(const char *a, const char *b, size_t n) {
-    for (size_t i = 0; i < n; i++) {
-        if (a[i] != b[i]) return (uint8_t)a[i] - (uint8_t)b[i];
-        if (!a[i]) return 0;
-    }
-    return 0;
-}
-char *strcpy(char *dst, const char *src) { char *d = dst; while ((*d++ = *src++)) {} return dst; }
-char *strncpy(char *dst, const char *src, size_t n) {
-    size_t i = 0;
-    for (; i < n && src[i]; i++) dst[i] = src[i];
-    for (; i < n; i++) dst[i] = 0;
-    return dst;
-}
-char *strchr(const char *s, int c) {
-    for (; *s; s++) if (*s == (char)c) return (char *)s;
-    return c == 0 ? (char *)s : 0;
-}
-char *strtok_r(char *s, const char *delim, char **save) {
-    if (!s) s = *save;
-    if (!s) return 0;
-    while (*s && strchr(delim, *s)) s++;
-    if (!*s) { *save = 0; return 0; }
-    char *start = s;
-    while (*s && !strchr(delim, *s)) s++;
-    if (*s) { *s = 0; *save = s + 1; } else *save = 0;
-    return start;
-}
-
-// ----------------------------------------------------------------------
-// printf
-// ----------------------------------------------------------------------
-typedef struct { char *out; size_t cap, len; } sink_t;
-static void emit(sink_t *k, char c) { if (k->len + 1 < k->cap) k->out[k->len] = c; k->len++; }
-static void emit_num(sink_t *k, uint64_t v, int base, int upper, int width, char pad, int neg) {
-    char buf[32]; int n = 0;
-    const char *digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
-    if (v == 0) buf[n++] = '0';
-    while (v && n < 31) { buf[n++] = digits[v % base]; v /= base; }
-    if (neg && pad == '0') { emit(k, '-'); width--; }
-    else if (neg) buf[n++] = '-';
-    while (n < width && n < 31) buf[n++] = pad;
-    while (n--) emit(k, buf[n]);
-}
-
 int kvsnprintf(char *out, size_t cap, const char *fmt, __builtin_va_list ap) {
-    sink_t k = { out, cap, 0 };
-    for (; *fmt; fmt++) {
-        if (*fmt != '%') { emit(&k, *fmt); continue; }
-        fmt++;
-        char pad = ' '; int width = 0, longs = 0;
-        if (*fmt == '0') { pad = '0'; fmt++; }
-        while (*fmt >= '0' && *fmt <= '9') { width = width * 10 + (*fmt - '0'); fmt++; }
-        while (*fmt == 'l' || *fmt == 'z') { longs++; fmt++; }
-        switch (*fmt) {
-            case 'c': emit(&k, (char)__builtin_va_arg(ap, int)); break;
-            case 's': {
-                const char *s = __builtin_va_arg(ap, const char *);
-                if (!s) s = "(null)";
-                int l = (int)strlen(s);
-                for (int i = l; i < width; i++) emit(&k, ' ');
-                while (*s) emit(&k, *s++);
-                break;
-            }
-            case 'd': case 'i': {
-                int64_t v = longs ? __builtin_va_arg(ap, int64_t) : (int64_t)__builtin_va_arg(ap, int);
-                int neg = v < 0; uint64_t u = neg ? (uint64_t)(-(v + 1)) + 1 : (uint64_t)v;
-                emit_num(&k, u, 10, 0, width, pad, neg); break; }
-            case 'u': { uint64_t v = longs ? __builtin_va_arg(ap, uint64_t) : (uint64_t)__builtin_va_arg(ap, unsigned);
-                        emit_num(&k, v, 10, 0, width, pad, 0); break; }
-            case 'x': case 'X': { uint64_t v = longs ? __builtin_va_arg(ap, uint64_t) : (uint64_t)__builtin_va_arg(ap, unsigned);
-                        emit_num(&k, v, 16, *fmt == 'X', width, pad, 0); break; }
-            case 'p': { uint64_t v = (uint64_t)(uintptr_t)__builtin_va_arg(ap, void *);
-                        emit(&k, '0'); emit(&k, 'x'); emit_num(&k, v, 16, 0, 16, '0', 0); break; }
-            case '%': emit(&k, '%'); break;
-            case 0:   fmt--; break;
-            default:  emit(&k, '%'); emit(&k, *fmt); break;
-        }
-    }
-    if (cap) out[k.len < cap ? k.len : cap - 1] = 0;
-    return (int)(k.len < cap ? k.len : cap - 1);
+    return vsnprintf(out, cap, fmt, ap);
 }
 
 int ksnprintf(char *out, size_t cap, const char *fmt, ...) {
     __builtin_va_list ap; __builtin_va_start(ap, fmt);
-    int n = kvsnprintf(out, cap, fmt, ap);
+    int n = vsnprintf(out, cap, fmt, ap);
     __builtin_va_end(ap);
     return n;
 }
@@ -135,72 +35,21 @@ void kprintf(const char *fmt, ...) {
 }
 
 // ----------------------------------------------------------------------
-// heap: first-fit free list over brk, coalescing on free
+// heap: the kernel-style names over the libc heap (user/libc/stdlib.c).
+// kmalloc zero-fills like the kernel's, so ported apps keep working.
 // ----------------------------------------------------------------------
-typedef struct blk { size_t size; int free; struct blk *next; } blk_t;   // 24 bytes; payload 16-aligned after 32
-#define BLK_HDR 32
-static blk_t *g_head;
-static uint64_t g_brk;
-
-static blk_t *heap_grow(size_t need) {
-    if (!g_brk) g_brk = sys_brk(0);
-    size_t chunk = need + BLK_HDR;
-    if (chunk < 64 * 1024) chunk = 64 * 1024;
-    chunk = (chunk + 4095) & ~(size_t)4095;
-    uint64_t old = g_brk;
-    uint64_t nb = sys_brk(old + chunk);
-    if (nb < old + chunk) return 0;
-    g_brk = nb;
-    blk_t *b = (blk_t *)(uintptr_t)old;
-    b->size = chunk - BLK_HDR; b->free = 1; b->next = 0;
-    if (!g_head) g_head = b;
-    else { blk_t *t = g_head; while (t->next) t = t->next; t->next = b; }
-    return b;
-}
-
 void *kmalloc(size_t n) {
     if (n == 0) return 0;
-    n = (n + 15) & ~(size_t)15;
-    blk_t *b = g_head;
-    for (;;) {
-        for (; b; b = b->next) if (b->free && b->size >= n) break;
-        if (b) break;
-        b = heap_grow(n);
-        if (!b) return 0;
-    }
-    if (b->size >= n + BLK_HDR + 16) {
-        blk_t *rest = (blk_t *)((uint8_t *)b + BLK_HDR + n);
-        rest->size = b->size - n - BLK_HDR; rest->free = 1; rest->next = b->next;
-        b->size = n; b->next = rest;
-    }
-    b->free = 0;
-    void *p = (uint8_t *)b + BLK_HDR;
-    memset(p, 0, b->size);
+    void *p = malloc(n);
+    if (p) memset(p, 0, n);
     return p;
 }
 void *kzalloc(size_t n) { return kmalloc(n); }
-void kfree(void *p) {
-    if (!p) return;
-    blk_t *b = (blk_t *)((uint8_t *)p - BLK_HDR);
-    b->free = 1;
-    for (blk_t *t = g_head; t; t = t->next) {
-        while (t->free && t->next && t->next->free &&
-               (uint8_t *)t + BLK_HDR + t->size == (uint8_t *)t->next) {
-            t->size += BLK_HDR + t->next->size;
-            t->next = t->next->next;
-        }
-    }
-}
+void  kfree(void *p)    { free(p); }
 void *krealloc(void *p, size_t n) {
     if (!p) return kmalloc(n);
-    if (n == 0) { kfree(p); return 0; }
-    blk_t *b = (blk_t *)((uint8_t *)p - BLK_HDR);
-    if (b->size >= n) return p;
-    void *q = kmalloc(n);
-    if (!q) return 0;
-    memcpy(q, p, b->size);
-    kfree(p);
-    return q;
+    if (n == 0) { free(p); return 0; }
+    return realloc(p, n);
 }
 
 // ----------------------------------------------------------------------

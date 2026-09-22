@@ -350,6 +350,7 @@ static void draw_round_button(int x, int y, int sz, color_t face, color_t face_d
 }
 
 static void draw_window(window_t *w) {
+    w->dirty = 0;                 // cleared first: see wm_redraw()
     if (!w->visible || w->minimized) return;
     int active = w->focused;
     color_t frame = active ? COL_XP_FRAME : COL_XP_INACT_FRAME;
@@ -408,7 +409,6 @@ static void draw_window(window_t *w) {
         wm_msg_t m = { .type = WM_EVT_PAINT };
         w->on_event(w, &m);
     }
-    w->dirty = 0;
 }
 
 // ----------------------------------------------------------------------
@@ -717,14 +717,17 @@ extern void desktop_draw(void);
 
 void wm_redraw(void) {
     if (g_global_dirty) {
-        // full repaint
+        // full repaint. The flag is cleared *before* drawing: a process
+        // task may call wm_invalidate() (SYS_WIN_FLUSH) while this runs,
+        // and clearing afterwards would silently drop that request
+        // (v4.1: text programs lost their last screen update that way).
+        g_global_dirty = 0;
         cursor_restore();
         desktop_draw();
         for (int i = 0; i < g_z_count; i++) draw_window(&g_windows[g_z_order[i]]);
         draw_taskbar();
         if (start_menu_visible()) start_menu_draw();
         if (ctx_visible()) ctx_draw();
-        g_global_dirty = 0;
     } else {
         // dirty windows only. Hide the cursor first so the save-under
         // buffer can't capture (and later restore) stale pixels.

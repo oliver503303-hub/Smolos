@@ -21,7 +21,7 @@ static inline int64_t sys_call5(uint64_t n, uint64_t a0, uint64_t a1, uint64_t a
 #define sys_call3(n, a, b, c)        sys_call5((n), (uint64_t)(a), (uint64_t)(b), (uint64_t)(c), 0, 0)
 #define sys_call4(n, a, b, c, d)     sys_call5((n), (uint64_t)(a), (uint64_t)(b), (uint64_t)(c), (uint64_t)(d), 0)
 
-static inline void     sys_exit(int code)                        { sys_call1(SYS_EXIT, code); for (;;) {} }
+static inline void __attribute__((noreturn)) sys_exit(int code) { sys_call1(SYS_EXIT, code); for (;;) {} }
 static inline int64_t  sys_write(int fd, const void *b, uint64_t n) { return sys_call3(SYS_WRITE, fd, b, n); }
 static inline int      sys_getpid(void)                          { return (int)sys_call0(SYS_GETPID); }
 static inline void     sys_yield(void)                           { sys_call0(SYS_YIELD); }

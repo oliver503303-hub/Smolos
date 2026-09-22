@@ -766,3 +766,47 @@ for reliability:
   with a NULL label; the kernel build read address 0 (mapped) and drew
   garbage, ring 3 page-faulted. The runtime's text functions now treat
   NULL as empty, and the table is skipped properly.
+
+## v4.1 — the libc and two WM races it exposed
+
+A text program is a different kind of client from a GUI app: it writes
+in bursts and then blocks, so it pumps the event loop rarely. That
+exposed two v4.0 kernel bugs that the GUI apps papered over by
+repainting all the time:
+
+- **A lost flush.** `wm_redraw()` did the full repaint and *then*
+  cleared `g_global_dirty`; `draw_window()` cleared `w->dirty` after
+  painting. `SYS_WIN_FLUSH` runs on the process task and only sets
+  those flags. When it landed during the WM's own repaint (a full
+  wallpaper redraw takes several ms), the clear at the end wiped it and
+  the process's last frame was never blitted. GUI apps flushed again on
+  the next timer tick; `primes` flushed once at exit and showed one
+  line. Fix: clear the flags *before* drawing. A set during the draw
+  survives to the next iteration. Rule: a flag another task can set is
+  cleared before the work it requests, never after.
+- **An event from a NULL window.** `wm_create()` focuses the new window
+  and fires FOCUS at its handler before returning; `proc_win_create()`
+  stored `u->w` after the call, so the proxy filled the event's
+  rectangle from `((window_t *)0)->x…` — address 0 is a present
+  supervisor page, so the read succeeded and returned the real-mode IVT
+  (`0xF000xxxx` values). The runtime dutifully adopted the garbage rect
+  and clipped every pixel. Fix: the proxy ignores callbacks until the
+  pointer is stored; `ev_fill_window` guards NULL; the runtime ignores
+  events with a zero-size rect. Rule: anything reachable from a kernel
+  callback must be initialised before the call that can trigger it.
+
+Library rules that keep programs honest:
+
+- `stdout` is line-buffered and the console repaints at most every
+  30 ms; `stdin` reads and `exit()` flush first, so output is never
+  stuck in a buffer when the program waits or ends.
+- `stderr` is unbuffered and goes to the serial log as well as the
+  console: a program's complaint is visible in the QEMU log even when
+  the window is gone.
+- The heap is per process (`brk`), 16-byte aligned, coalescing on free;
+  `libctest` exercises 200 mixed blocks, a 300 KiB block and `realloc`
+  growth. A bad `free` corrupts only the process.
+- `kmalloc` for the ported GUI apps is `malloc` + `memset`; it must stay
+  zero-filling, several apps rely on it.
+- `sys_exit` is `noreturn`; `exit()` runs `atexit` handlers, flushes,
+  keeps the console open until closed, then calls it.

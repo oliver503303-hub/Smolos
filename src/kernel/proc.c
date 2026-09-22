@@ -155,6 +155,7 @@ static void evq_push(proc_t *p, const smol_event_t *ev) {
 static void ev_fill_window(smol_event_t *ev, const uwin_t *u) {
     window_t *w = u->w;
     ev->win = u->id;
+    if (!w) return;                                // rect stays 0: ignored by the runtime
     ev->wx = w->x; ev->wy = w->y; ev->ww = w->w; ev->wh = w->h;
     int cx, cy, cw, ch;
     wm_get_content_rect(w, &cx, &cy, &cw, &ch);
@@ -187,6 +188,10 @@ int proc_event_wait(proc_t *p, smol_event_t *out, int block) {
 int uwin_event(window_t *w, wm_msg_t *m) {
     uwin_t *u = (uwin_t *)w->user;
     if (!u || !u->p) return 0;                     // orphaned: let it close
+    // wm_create() focuses the new window (a FOCUS callback) before
+    // proc_win_create() has stored u->w; without this guard the event
+    // was filled from a NULL window (garbage rect read from page 0).
+    if (!u->w) return 0;
     proc_t *p = u->p;
     if (p->state != P_RUNNING || p->killed) return 0;
 
@@ -332,7 +337,10 @@ int proc_win_close(proc_t *p, int id) {
 int proc_win_flush(proc_t *p, int id) {
     if (id < 0 || id >= PROC_WINS || !p->win[id].used) return -1;
     uwin_t *u = &p->win[id];
-    if (u->w && u->w->used) wm_invalidate(u->w);   // dirty flag + global dirty: benign race
+    // Sets the window's dirty flag and the WM's global one from this
+    // (process) task; wm_redraw() clears both before it draws, so a
+    // flush that lands mid-repaint is picked up by the next one.
+    if (u->w && u->w->used) wm_invalidate(u->w);
     return 0;
 }
 

@@ -1,0 +1,668 @@
+// SmolOS — processes (v4.0).
+//
+// A process is a ring-3 program from the app pack (pak.c) running in
+// its own address space (vmm.c) on its own kernel task (task.c). It
+// talks to the kernel only through INT 0x80 (syscall.c) and to the
+// desktop through windows the kernel creates on its behalf: each user
+// window has a screen-sized 32-bit back-buffer that the kernel maps
+// into the process (read/write) and blits into the window's content
+// area when the window manager repaints. Input arrives as events in a
+// per-process queue; the process blocks in SYS_EVENT_WAIT when it is
+// empty.
+//
+// Lifetime: proc_spawn -> RUNNING -> (SYS_EXIT | fault | proc_kill) ->
+// ZOMBIE -> reaped by the parent's SYS_WAIT, or by proc_reap() from the
+// window-manager loop for processes the kernel launched (ppid 0) and
+// for orphans. Reaping closes the windows, frees the back-buffers and
+// the event queue, and destroys the address space. Nothing is freed
+// while the process's task could still be running on it: a task marks
+// itself ZOMBIE (task_exit) and the reaper runs on the WM task.
+//
+// Locking: the process table is touched from the WM task (proxy
+// handlers, reaper), from process tasks (syscalls) and from the
+// exception path. Short critical sections run under irq_save_cli();
+// window-manager calls go through wm_lock()/wm_unlock().
+
+#include "kernel.h"
+#include "wm.h"
+#include "io.h"
+#include "smolos/abi.h"
+
+#define PROC_MAX     16
+#define PROC_NAME    24
+#define PROC_WINS    SMOL_MAX_WINDOWS_PER_PROC
+
+enum { P_FREE = 0, P_RUNNING, P_ZOMBIE };
+
+typedef struct {
+    int       used;
+    int       id;                 // window id handed to the process (slot index)
+    window_t *w;
+    uint32_t *fb;                 // kernel view (identity), screen-sized, page-aligned
+    uint64_t  fb_bytes;
+    uint64_t  fb_frames;
+    uint64_t  user_va;
+    int       fb_w, fb_h;
+    uint32_t  bg;
+    uint64_t  close_req_tick;     // first X click; second one after 2 s kills
+    struct proc *p;
+} uwin_t;
+
+struct proc {
+    int          state;
+    int          pid, ppid;
+    char         name[PROC_NAME];
+    uint64_t     pml4;
+    task_t      *task;
+    uint64_t     brk, brk_start;
+    uint64_t     frames;          // data frames mapped (for Task Manager)
+    int          exit_code;
+    int          killed;          // asynchronous kill requested; task is/will be a zombie
+    smol_event_t *evq;
+    int          eq_head, eq_tail, eq_count;
+    uwin_t       win[PROC_WINS];
+    uint64_t     start_tick;
+};
+
+static proc_t g_procs[PROC_MAX];
+static int    g_next_pid = 1;
+
+#define VMM_PTE_RW     0x002
+#define VMM_PTE_US     0x004
+#define VMM_PTE_SHARED (1ULL << 9)
+
+// ----------------------------------------------------------------------
+// Table helpers
+// ----------------------------------------------------------------------
+static proc_t *proc_by_pid(int pid) {
+    if (pid <= 0) return 0;
+    for (int i = 0; i < PROC_MAX; i++)
+        if (g_procs[i].state != P_FREE && g_procs[i].pid == pid) return &g_procs[i];
+    return 0;
+}
+
+proc_t *proc_current(void) {
+    task_t *t = task_current();
+    return t ? (proc_t *)task_get_proc(t) : 0;
+}
+
+int proc_pid(const proc_t *p)  { return p ? p->pid : 0; }
+int proc_ppid(const proc_t *p) { return p ? p->ppid : 0; }
+const char *proc_name(const proc_t *p) { return p ? p->name : "?"; }
+
+int proc_count(void) {
+    int n = 0;
+    for (int i = 0; i < PROC_MAX; i++) if (g_procs[i].state != P_FREE) n++;
+    return n;
+}
+
+int proc_info_at(int idx, proc_info_t *out) {
+    int n = 0;
+    for (int i = 0; i < PROC_MAX; i++) {
+        proc_t *p = &g_procs[i];
+        if (p->state == P_FREE) continue;
+        if (n++ != idx) continue;
+        out->pid = p->pid; out->ppid = p->ppid;
+        strncpy(out->name, p->name, sizeof(out->name) - 1);
+        out->name[sizeof(out->name) - 1] = 0;
+        out->zombie = p->state == P_ZOMBIE;
+        out->mem_kib = (uint32_t)((p->frames * PAGE_SIZE) >> 10);
+        int wins = 0;
+        for (int k = 0; k < PROC_WINS; k++) if (p->win[k].used) wins++;
+        out->windows = wins;
+        out->uptime_ticks = pit_ticks() - p->start_tick;
+        return 1;
+    }
+    return 0;
+}
+
+// Which process (if any) owns this window? Used by Task Manager.
+proc_t *proc_window_owner(const window_t *w) {
+    if (!w || !w->used || w->on_event != uwin_event) return 0;
+    uwin_t *u = (uwin_t *)w->user;
+    return u ? u->p : 0;
+}
+
+// ----------------------------------------------------------------------
+// Event queue
+// ----------------------------------------------------------------------
+static void evq_push(proc_t *p, const smol_event_t *ev) {
+    if (!p->evq || p->state != P_RUNNING) return;
+    uint64_t fl = irq_save_cli();
+    if (p->eq_count > 0) {
+        // Coalesce bursts: a TIMER or MOUSE_MOVE for the same window
+        // that is already the newest queued event is not queued twice.
+        smol_event_t *last = &p->evq[(p->eq_tail + SMOL_EVQ_CAP - 1) % SMOL_EVQ_CAP];
+        if ((ev->type == SMOL_EV_TIMER || ev->type == SMOL_EV_MOUSE_MOVE) &&
+            last->type == ev->type && last->win == ev->win) {
+            if (ev->type == SMOL_EV_MOUSE_MOVE) *last = *ev;
+            irq_restore(fl);
+            return;
+        }
+    }
+    if (p->eq_count >= SMOL_EVQ_CAP) {
+        // Full: drop the oldest TIMER if there is one, else the oldest.
+        p->eq_head = (p->eq_head + 1) % SMOL_EVQ_CAP;
+        p->eq_count--;
+    }
+    p->evq[p->eq_tail] = *ev;
+    p->eq_tail = (p->eq_tail + 1) % SMOL_EVQ_CAP;
+    p->eq_count++;
+    irq_restore(fl);
+    if (p->task) task_wake(p->task);
+}
+
+static void ev_fill_window(smol_event_t *ev, const uwin_t *u) {
+    window_t *w = u->w;
+    ev->win = u->id;
+    if (!w) return;                                // rect stays 0: ignored by the runtime
+    ev->wx = w->x; ev->wy = w->y; ev->ww = w->w; ev->wh = w->h;
+    int cx, cy, cw, ch;
+    wm_get_content_rect(w, &cx, &cy, &cw, &ch);
+    ev->cx = cx; ev->cy = cy; ev->cw = cw; ev->chh = ch;
+}
+
+// Called by the process's task (SYS_EVENT_WAIT). Returns 1 with an
+// event, 0 if none and !block, -1 if the process is being killed.
+int proc_event_wait(proc_t *p, smol_event_t *out, int block) {
+    for (;;) {
+        uint64_t fl = irq_save_cli();
+        if (p->killed) { irq_restore(fl); return -1; }
+        if (p->eq_count > 0) {
+            *out = p->evq[p->eq_head];
+            p->eq_head = (p->eq_head + 1) % SMOL_EVQ_CAP;
+            p->eq_count--;
+            irq_restore(fl);
+            return 1;
+        }
+        if (!block) { irq_restore(fl); return 0; }
+        task_block_current();          // marks BLOCKED; a wake flips it back
+        irq_restore(fl);
+        sched_yield();
+    }
+}
+
+// ----------------------------------------------------------------------
+// Windows — kernel side proxy. Runs on the WM task.
+// ----------------------------------------------------------------------
+int uwin_event(window_t *w, wm_msg_t *m) {
+    uwin_t *u = (uwin_t *)w->user;
+    if (!u || !u->p) return 0;                     // orphaned: let it close
+    // wm_create() focuses the new window (a FOCUS callback) before
+    // proc_win_create() has stored u->w; without this guard the event
+    // was filled from a NULL window (garbage rect read from page 0).
+    if (!u->w) return 0;
+    proc_t *p = u->p;
+    if (p->state != P_RUNNING || p->killed) return 0;
+
+    switch (m->type) {
+        case WM_EVT_PAINT: {
+            int cx, cy, cw, ch;
+            wm_get_content_rect(w, &cx, &cy, &cw, &ch);
+            int bw = cw < u->fb_w ? cw : u->fb_w;
+            int bh = ch < u->fb_h ? ch : u->fb_h;
+            if (bw > 0 && bh > 0) gfx_blit32(cx, cy, bw, bh, u->fb, u->fb_w);
+            if (cw > bw) gfx_fill(cx + bw, cy, cw - bw, ch, u->bg);
+            if (ch > bh) gfx_fill(cx, cy + bh, bw, ch - bh, u->bg);
+            return 0;
+        }
+        case WM_EVT_CLOSE: {
+            uint64_t now = pit_ticks();
+            if (u->close_req_tick && now - u->close_req_tick > 200) {
+                // Second click on X after 2 s without a response: the
+                // program is not responding; end it.
+                kprintf("[proc] '%s' (pid %d) not responding to close — killing\n",
+                        p->name, p->pid);
+                proc_kill(p->pid);
+                return 1;                          // the reaper closes it
+            }
+            if (!u->close_req_tick) u->close_req_tick = now;
+            smol_event_t ev; memset(&ev, 0, sizeof(ev));
+            ev.type = SMOL_EV_CLOSE; ev_fill_window(&ev, u);
+            evq_push(p, &ev);
+            return 1;                              // keep open until the process closes it
+        }
+        default: {
+            smol_event_t ev; memset(&ev, 0, sizeof(ev));
+            switch (m->type) {
+                case WM_EVT_MOUSE_DOWN: ev.type = SMOL_EV_MOUSE_DOWN; break;
+                case WM_EVT_MOUSE_UP:   ev.type = SMOL_EV_MOUSE_UP;   break;
+                case WM_EVT_MOUSE_MOVE: ev.type = SMOL_EV_MOUSE_MOVE; break;
+                case WM_EVT_KEY:        ev.type = SMOL_EV_KEY;        break;
+                case WM_EVT_TIMER:      ev.type = SMOL_EV_TIMER;      break;
+                case WM_EVT_FOCUS:      ev.type = SMOL_EV_FOCUS;      break;
+                case WM_EVT_BLUR:       ev.type = SMOL_EV_BLUR;       break;
+                default: return 0;
+            }
+            ev.x = m->x; ev.y = m->y; ev.button = m->button; ev.ch = (int32_t)(uint8_t)m->ch;
+            ev_fill_window(&ev, u);
+            evq_push(p, &ev);
+            return 0;
+        }
+    }
+}
+
+// The WM calls this when it resized a window (maximize / drag-resize)
+// so the process repaints for the new content size.
+void proc_window_resized(window_t *w) {
+    proc_t *p = proc_window_owner(w);
+    if (!p) return;
+    uwin_t *u = (uwin_t *)w->user;
+    smol_event_t ev; memset(&ev, 0, sizeof(ev));
+    ev.type = SMOL_EV_PAINT; ev_fill_window(&ev, u);
+    evq_push(p, &ev);
+}
+
+static void uwin_free(proc_t *p, uwin_t *u) {
+    if (!u->used) return;
+    if (u->fb) {
+        // Unmap from the process (frames are PTE_SHARED so the address
+        // space teardown will not free them) and release the frames.
+        for (uint64_t off = 0; off < u->fb_bytes; off += PAGE_SIZE)
+            vmm_unmap(p->pml4, u->user_va + off);
+        pmm_free_contig((uint64_t)(uintptr_t)u->fb, u->fb_frames);
+    }
+    memset(u, 0, sizeof(*u));
+}
+
+// SYS_WIN_CREATE. Runs on the process task.
+int proc_win_create(proc_t *p, smol_win_desc_t *d) {
+    int slot = -1;
+    for (int i = 0; i < PROC_WINS; i++) if (!p->win[i].used) { slot = i; break; }
+    if (slot < 0) return -1;
+    uwin_t *u = &p->win[slot];
+    int W = (int)gfx_w(), H = (int)gfx_h();
+    if (W <= 0 || H <= 0) return -1;
+
+    uint64_t bytes = (uint64_t)W * H * 4;
+    uint64_t frames = (bytes + PAGE_SIZE - 1) / PAGE_SIZE;
+    if (bytes > SMOL_USER_SHM_SLOT) return -1;
+    // Page-aligned frames straight from the PMM: the block is mapped into
+    // the process, so it must start on a page boundary (a kmalloc large
+    // block has its header in the first page).
+    uint64_t pa = pmm_alloc_contig(frames);
+    if (!pa) return -1;
+    uint32_t *fb = (uint32_t *)(uintptr_t)pa;
+    uint64_t va = SMOL_USER_SHM_BASE + (uint64_t)slot * SMOL_USER_SHM_SLOT;
+    for (uint64_t off = 0; off < bytes; off += PAGE_SIZE) {
+        if (vmm_map(p->pml4, va + off, pa + off, VMM_PTE_RW | VMM_PTE_US | VMM_PTE_SHARED) < 0) {
+            for (uint64_t o2 = 0; o2 < off; o2 += PAGE_SIZE) vmm_unmap(p->pml4, va + o2);
+            pmm_free_contig(pa, frames);
+            return -1;
+        }
+    }
+    // Pre-fill with the background so an app that paints lazily still
+    // shows something sane.
+    for (uint64_t i = 0; i < (uint64_t)W * H; i++) fb[i] = d->bg;
+
+    d->title[sizeof(d->title) - 1] = 0;
+    int x = d->x, y = d->y;
+    if (x < 0) x = (W - d->w) / 2;
+    if (y < 0) y = (H - d->h) / 2 - 20;
+
+    u->used = 1; u->id = slot; u->p = p; u->fb = fb; u->fb_bytes = bytes; u->fb_frames = frames;
+    u->user_va = va; u->fb_w = W; u->fb_h = H; u->bg = d->bg;
+
+    wm_lock();
+    window_t *w = wm_create(d->title, x, y, d->w, d->h, d->bg, uwin_event, u);
+    if (w) {
+        if (d->min_w > 0) w->min_w = d->min_w;
+        if (d->min_h > 0) w->min_h = d->min_h;
+        u->w = w;
+        int cx, cy, cw, ch;
+        wm_get_content_rect(w, &cx, &cy, &cw, &ch);
+        d->cx = cx; d->cy = cy; d->cw = cw; d->chh = ch;
+    }
+    wm_unlock();
+    if (!w) { uwin_free(p, u); return -1; }
+
+    d->fb_va = va; d->fb_w = W; d->fb_h = H;
+    d->screen_w = W; d->screen_h = H; d->id = slot;
+    return slot;
+}
+
+int proc_win_close(proc_t *p, int id) {
+    if (id < 0 || id >= PROC_WINS || !p->win[id].used) return -1;
+    uwin_t *u = &p->win[id];
+    wm_lock();
+    if (u->w && u->w->used && u->w->user == u) {
+        u->p = 0;                                  // proxy lets the close through
+        wm_close(u->w);
+    }
+    wm_unlock();
+    uwin_free(p, u);
+    return 0;
+}
+
+int proc_win_flush(proc_t *p, int id) {
+    if (id < 0 || id >= PROC_WINS || !p->win[id].used) return -1;
+    uwin_t *u = &p->win[id];
+    // Sets the window's dirty flag and the WM's global one from this
+    // (process) task; wm_redraw() clears both before it draws, so a
+    // flush that lands mid-repaint is picked up by the next one.
+    if (u->w && u->w->used) wm_invalidate(u->w);
+    return 0;
+}
+
+int proc_win_title(proc_t *p, int id, const char *title) {
+    if (id < 0 || id >= PROC_WINS || !p->win[id].used) return -1;
+    uwin_t *u = &p->win[id];
+    if (!u->w || !u->w->used) return -1;
+    wm_lock();
+    strncpy(u->w->title, title, WM_TITLE_LEN - 1);
+    u->w->title[WM_TITLE_LEN - 1] = 0;
+    wm_invalidate(u->w);
+    wm_unlock();
+    return 0;
+}
+
+// Prompt dialogs: the kernel dialog calls back on the WM task; we turn
+// that into an event for the process.
+typedef struct { int pid; int token; } prompt_ctx_t;
+
+static void prompt_done_cb(const char *text, void *user) {
+    prompt_ctx_t *c = (prompt_ctx_t *)user;
+    proc_t *p = proc_by_pid(c->pid);
+    if (p && p->state == P_RUNNING) {
+        smol_event_t ev; memset(&ev, 0, sizeof(ev));
+        ev.type = SMOL_EV_PROMPT_DONE; ev.win = -1; ev.token = c->token;
+        strncpy(ev.text, text ? text : "", sizeof(ev.text) - 1);
+        evq_push(p, &ev);
+    }
+    kfree(c);
+}
+
+int proc_prompt(proc_t *p, const char *title, const char *label, const char *initial, int token) {
+    prompt_ctx_t *c = (prompt_ctx_t *)kmalloc(sizeof(*c));
+    if (!c) return -1;
+    c->pid = p->pid; c->token = token;
+    wm_lock();
+    wm_prompt(title, label, initial, prompt_done_cb, c);
+    wm_unlock();
+    return 0;
+}
+
+int proc_msgbox(const char *title, const char *body) {
+    wm_lock();
+    wm_msgbox(title, body);
+    wm_unlock();
+    return 0;
+}
+
+// ----------------------------------------------------------------------
+// Memory
+// ----------------------------------------------------------------------
+static int map_zeroed_pages(proc_t *p, uint64_t va, uint64_t bytes) {
+    for (uint64_t off = 0; off < bytes; off += PAGE_SIZE) {
+        if (vmm_lookup(p->pml4, va + off)) continue;   // already mapped (overlapping segments)
+        uint64_t pa = pmm_alloc_frame();               // zeroed
+        if (!pa) return -1;
+        if (vmm_map(p->pml4, va + off, pa, VMM_PTE_RW | VMM_PTE_US) < 0) { pmm_free_frame(pa); return -1; }
+        p->frames++;
+    }
+    return 0;
+}
+
+// SYS_BRK: grow (never shrink below the image) the heap. Returns the
+// current break; on failure the old one.
+uint64_t proc_brk(proc_t *p, uint64_t new_brk) {
+    if (new_brk == 0) return p->brk;
+    if (new_brk < p->brk_start) return p->brk;
+    if (new_brk > SMOL_USER_HEAP_MAX) return p->brk;
+    uint64_t old_end = (p->brk + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
+    uint64_t new_end = (new_brk + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
+    if (new_end > old_end) {
+        if (map_zeroed_pages(p, old_end, new_end - old_end) < 0) return p->brk;
+    } else if (new_end < old_end) {
+        for (uint64_t va = new_end; va < old_end; va += PAGE_SIZE) {
+            uint64_t pte = vmm_unmap(p->pml4, va);
+            if (pte & 1) { pmm_free_frame(pte & 0x000FFFFFFFFFF000ULL); p->frames--; }
+        }
+    }
+    p->brk = new_brk;
+    return p->brk;
+}
+
+// ----------------------------------------------------------------------
+// ELF64 loader
+// ----------------------------------------------------------------------
+typedef struct {
+    uint8_t  ident[16];
+    uint16_t type, machine;
+    uint32_t version;
+    uint64_t entry, phoff, shoff;
+    uint32_t flags;
+    uint16_t ehsize, phentsize, phnum, shentsize, shnum, shstrndx;
+} elf64_ehdr_t;
+
+typedef struct {
+    uint32_t type, flags;
+    uint64_t offset, vaddr, paddr, filesz, memsz, align;
+} elf64_phdr_t;
+
+#define PT_LOAD 1
+
+static const char *elf_load(proc_t *p, const uint8_t *img, uint32_t size, uint64_t *entry_out) {
+    if (size < sizeof(elf64_ehdr_t)) return "file too small";
+    elf64_ehdr_t eh; memcpy(&eh, img, sizeof(eh));
+    if (eh.ident[0] != 0x7F || eh.ident[1] != 'E' || eh.ident[2] != 'L' || eh.ident[3] != 'F')
+        return "not an ELF file";
+    if (eh.ident[4] != 2 || eh.ident[5] != 1) return "not ELF64 little-endian";
+    if (eh.machine != 0x3E) return "not x86-64";
+    if (eh.type != 2) return "not an executable (ET_EXEC)";
+    if (eh.phentsize != sizeof(elf64_phdr_t) || eh.phnum == 0 || eh.phnum > 16) return "bad program headers";
+    if (eh.phoff > size || eh.phoff + (uint64_t)eh.phnum * sizeof(elf64_phdr_t) > size) return "program headers out of file";
+    if (!vmm_user_va_ok(eh.entry)) return "entry point outside user space";
+
+    uint64_t max_end = SMOL_USER_BASE;
+    for (int i = 0; i < eh.phnum; i++) {
+        elf64_phdr_t ph; memcpy(&ph, img + eh.phoff + (uint64_t)i * sizeof(ph), sizeof(ph));
+        if (ph.type != PT_LOAD) continue;
+        if (ph.memsz == 0) continue;
+        if (ph.filesz > ph.memsz) return "segment filesz > memsz";
+        if (ph.offset > size || ph.offset + ph.filesz > size) return "segment outside file";
+        if (ph.vaddr < SMOL_USER_BASE || ph.vaddr + ph.memsz > SMOL_USER_HEAP_MAX ||
+            ph.vaddr + ph.memsz < ph.vaddr) return "segment outside the program window";
+        uint64_t start = ph.vaddr & ~(uint64_t)(PAGE_SIZE - 1);
+        uint64_t end   = (ph.vaddr + ph.memsz + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
+        if (map_zeroed_pages(p, start, end - start) < 0) return "out of memory";
+        // Copy through the identity map, page by page.
+        for (uint64_t off = 0; off < ph.filesz; ) {
+            uint64_t va = ph.vaddr + off;
+            uint64_t pa = vmm_lookup(p->pml4, va);
+            if (!pa) return "internal: page vanished";
+            uint64_t chunk = PAGE_SIZE - (va & (PAGE_SIZE - 1));
+            if (chunk > ph.filesz - off) chunk = ph.filesz - off;
+            memcpy((void *)(uintptr_t)pa, img + ph.offset + off, chunk);
+            off += chunk;
+        }
+        if (end > max_end) max_end = end;
+    }
+    p->brk_start = p->brk = max_end;
+    *entry_out = eh.entry;
+    return 0;
+}
+
+// ----------------------------------------------------------------------
+// Spawn
+// ----------------------------------------------------------------------
+static void proc_free_slot(proc_t *p) {
+    if (p->evq) kfree(p->evq);
+    if (p->pml4) vmm_destroy_address_space(p->pml4);
+    memset(p, 0, sizeof(*p));
+}
+
+int proc_spawn(const char *exe, const char *arg, int ppid) {
+    const uint8_t *img; uint32_t size;
+    if (pak_find(exe, &img, &size) < 0) {
+        kprintf("[proc] spawn '%s': not in the app pack\n", exe);
+        return -1;
+    }
+    proc_t *p = 0;
+    uint64_t fl = irq_save_cli();
+    for (int i = 0; i < PROC_MAX; i++) if (g_procs[i].state == P_FREE) { p = &g_procs[i]; break; }
+    if (p) { memset(p, 0, sizeof(*p)); p->state = P_RUNNING; p->pid = g_next_pid++; }
+    irq_restore(fl);
+    if (!p) { kprintf("[proc] spawn '%s': process table full\n", exe); return -1; }
+
+    p->ppid = ppid;
+    strncpy(p->name, exe, PROC_NAME - 1);
+    p->start_tick = pit_ticks();
+    p->evq = (smol_event_t *)kzalloc(sizeof(smol_event_t) * SMOL_EVQ_CAP);
+    p->pml4 = vmm_new_address_space();
+    if (!p->evq || !p->pml4) { proc_free_slot(p); return -1; }
+
+    uint64_t entry;
+    const char *err = elf_load(p, img, size, &entry);
+    if (err) {
+        kprintf("[proc] spawn '%s': %s\n", exe, err);
+        proc_free_slot(p);
+        return -1;
+    }
+    // Stack: SMOL_USER_STACK_SIZE below the top, guard page left unmapped.
+    uint64_t stack_lo = SMOL_USER_STACK_TOP - SMOL_USER_STACK_SIZE;
+    if (map_zeroed_pages(p, stack_lo, SMOL_USER_STACK_SIZE) < 0) { proc_free_slot(p); return -1; }
+    // The argument string lives at the top of the stack; RDI points at it.
+    uint64_t argva = SMOL_USER_STACK_TOP - 512;
+    uint64_t argpa = vmm_lookup(p->pml4, argva);
+    char *argp = (char *)(uintptr_t)argpa;
+    strncpy(argp, arg ? arg : "", 255);
+    argp[255] = 0;
+    strncpy(argp + 256, exe, 255);
+    argp[511] = 0;
+    uint64_t rsp = (argva - 64) & ~0xFULL;
+
+    char tname[TASK_NAME_MAX];
+    ksnprintf(tname, sizeof(tname), "p:%s", exe);
+    p->task = task_spawn_user(tname, entry, p->pml4, rsp, argva, argva + 256);
+    if (!p->task) { proc_free_slot(p); return -1; }
+    task_set_proc(p->task, p);
+    kprintf("[proc] spawned '%s' pid=%d ppid=%d entry=%p brk=%p frames=%lu\n",
+            p->name, p->pid, p->ppid, (void *)entry, (void *)p->brk, (unsigned long)p->frames);
+    return p->pid;
+}
+
+// ----------------------------------------------------------------------
+// Exit / kill / wait / reap
+// ----------------------------------------------------------------------
+static void proc_notify_parent(proc_t *p) {
+    proc_t *par = proc_by_pid(p->ppid);
+    if (!par || par->state != P_RUNNING) return;
+    smol_event_t ev; memset(&ev, 0, sizeof(ev));
+    ev.type = SMOL_EV_CHILD_EXIT; ev.win = -1; ev.x = p->pid; ev.y = p->exit_code;
+    evq_push(par, &ev);
+    if (par->task) task_wake(par->task);           // a SYS_WAIT sleeper
+}
+
+// Current process ends (SYS_EXIT or a fault on its task). Never returns.
+void proc_exit(int code) {
+    proc_t *p = proc_current();
+    if (!p) task_exit();
+    uint64_t fl = irq_save_cli();
+    p->exit_code = code;
+    p->state = P_ZOMBIE;
+    irq_restore(fl);
+    kprintf("[proc] '%s' pid=%d exited (%d)\n", p->name, p->pid, code);
+    proc_notify_parent(p);
+    task_exit();
+}
+
+// Asynchronous kill from another task (Task Manager, SYS_KILL, the
+// not-responding close). The victim's task is made a zombie; the reaper
+// finishes the job.
+int proc_kill(int pid) {
+    proc_t *p = proc_by_pid(pid);
+    if (!p || p->state != P_RUNNING) return -1;
+    if (p == proc_current()) proc_exit(-9);
+    uint64_t fl = irq_save_cli();
+    p->killed = 1;
+    p->exit_code = -9;
+    p->state = P_ZOMBIE;
+    if (p->task) task_kill_other(p->task);
+    irq_restore(fl);
+    kprintf("[proc] '%s' pid=%d killed\n", p->name, p->pid);
+    proc_notify_parent(p);
+    return 0;
+}
+
+// Tear down a zombie whose task has stopped. Runs on the WM task (the
+// reaper) or on the parent's task (SYS_WAIT); both hold no WM lock.
+static void proc_reap_one(proc_t *p) {
+    wm_lock();
+    for (int i = 0; i < PROC_WINS; i++) {
+        uwin_t *u = &p->win[i];
+        if (!u->used) continue;
+        if (u->w && u->w->used && u->w->user == u) { u->p = 0; wm_close(u->w); }
+    }
+    wm_unlock();
+    for (int i = 0; i < PROC_WINS; i++) uwin_free(p, &p->win[i]);
+    // Orphan the children.
+    for (int i = 0; i < PROC_MAX; i++)
+        if (g_procs[i].state != P_FREE && g_procs[i].ppid == p->pid) g_procs[i].ppid = 0;
+    kprintf("[proc] reaped '%s' pid=%d\n", p->name, p->pid);
+    proc_free_slot(p);
+}
+
+static int proc_task_stopped(proc_t *p) {
+    return !p->task || task_is_dead(p->task);
+}
+
+// SYS_WAIT: block until a child exits, reap it, return its pid.
+int proc_wait(proc_t *parent, int pid, int *status) {
+    for (;;) {
+        proc_t *z = 0;
+        int have_child = 0;
+        uint64_t fl = irq_save_cli();
+        for (int i = 0; i < PROC_MAX; i++) {
+            proc_t *c = &g_procs[i];
+            if (c->state == P_FREE || c->ppid != parent->pid) continue;
+            if (pid > 0 && c->pid != pid) continue;
+            have_child = 1;
+            if (c->state == P_ZOMBIE && proc_task_stopped(c)) { z = c; break; }
+        }
+        if (!have_child) { irq_restore(fl); return -1; }
+        if (z) {
+            irq_restore(fl);
+            int code = z->exit_code, cpid = z->pid;
+            proc_reap_one(z);
+            if (status) *status = code;
+            return cpid;
+        }
+        if (parent->killed) { irq_restore(fl); return -1; }
+        task_block_current();
+        irq_restore(fl);
+        sched_yield();
+    }
+}
+
+// Called from the WM loop: reap zombies nobody will wait for.
+void proc_reap(void) {
+    for (int i = 0; i < PROC_MAX; i++) {
+        proc_t *p = &g_procs[i];
+        if (p->state != P_ZOMBIE || !proc_task_stopped(p)) continue;
+        proc_t *par = proc_by_pid(p->ppid);
+        if (par && par->state == P_RUNNING) continue;   // the parent will wait
+        proc_reap_one(p);
+    }
+}
+
+// The exception path: a user task faulted, or a kernel fault happened
+// while running a syscall for it. Marks the process dead and exits the
+// task; never returns.
+void proc_fault_current(const char *what) {
+    proc_t *p = proc_current();
+    if (!p) task_kill_current(what);
+    kprintf("[proc] '%s' pid=%d terminated: %s\n", p->name, p->pid, what);
+    uint64_t fl = irq_save_cli();
+    p->exit_code = -11;
+    p->state = P_ZOMBIE;
+    irq_restore(fl);
+    proc_notify_parent(p);
+    task_kill_current(what);
+}
+
+// Pointer validation for syscalls: inside the user window and mapped.
+int proc_user_range_ok(proc_t *p, uint64_t va, uint64_t len) {
+    if (!p) return 0;
+    return vmm_range_present(p->pml4, va, len);
+}

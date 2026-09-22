@@ -119,16 +119,27 @@ KERNEL_OBJS := $(BUILD)/entry.o $(filter-out $(BUILD)/entry.o,$(ASM_OBJS) $(C_OB
 # 1 GiB, is stripped, and goes into build/apps.pak (tools/mkpak.py). The
 # launcher symbol is <name>_launch unless APP_FLAGS_<name> overrides it.
 # The desktop build ships the pack; the Pi-hole build has no programs.
+#
+# v4.1: user/libc (headers in user/include) is linked into every program.
+# USER_PROGS are ordinary C programs with main(argc, argv) in
+# user/progs/*.c: they use stdio through a console window and are started
+# from the Terminal ("run name args") or the Run dialog.
 USER_DIR   := user
 USER_BUILD := $(BUILD)/user
 USER_APPS  := hello crashtest breakout calculator charmap clock hexview imageviewer life maze memorymatch minesweeper notepad paint pong reversi snake solitaire tetris tictactoe wordpad dosprompt
+USER_PROGS := hello_c cat guess primes wc libctest
 USER_CFLAGS := -ffreestanding -fno-stack-protector -fno-pic -fno-pie -mno-red-zone \
                -fno-omit-frame-pointer -Wall -Wextra -Wshadow -O2 -nostdlib -fno-builtin \
-               -std=gnu11 -I$(USER_DIR)/lib -Iinclude -I$(SRC)/kernel
-USER_LDFLAGS := -nostdlib -static -T $(USER_DIR)/user.ld
+               -ffunction-sections -fdata-sections \
+               -std=gnu11 -I$(USER_DIR)/include -I$(USER_DIR)/lib -Iinclude -I$(SRC)/kernel
+USER_LDFLAGS := -nostdlib -static --gc-sections -T $(USER_DIR)/user.ld
 USER_LIB_SRCS := $(filter-out $(USER_DIR)/lib/appmain.c,$(wildcard $(USER_DIR)/lib/*.c))
 USER_LIB_OBJS := $(patsubst $(USER_DIR)/lib/%.c,$(USER_BUILD)/lib_%.o,$(USER_LIB_SRCS))
-USER_ELFS := $(patsubst %,$(USER_BUILD)/%.elf,$(USER_APPS))
+USER_LIBC_SRCS := $(filter-out $(USER_DIR)/libc/start.c,$(wildcard $(USER_DIR)/libc/*.c))
+USER_LIBC_OBJS := $(patsubst $(USER_DIR)/libc/%.c,$(USER_BUILD)/libc_%.o,$(USER_LIBC_SRCS))
+USER_HDRS := $(USER_DIR)/lib/kernel.h $(USER_DIR)/lib/wm.h $(USER_DIR)/lib/syscall.h include/smolos/abi.h $(wildcard $(USER_DIR)/include/*.h)
+USER_RT_OBJS := $(USER_LIB_OBJS) $(USER_LIBC_OBJS)
+USER_ELFS := $(patsubst %,$(USER_BUILD)/%.elf,$(USER_APPS) $(USER_PROGS))
 APP_FLAGS_notepad := -DAPP_LAUNCH_FILE=notepad_open_file
 APP_FLAGS_hexview := -DAPP_LAUNCH_FILE=hexview_open_file
 ifeq ($(PIHOLE),1)
@@ -141,25 +152,42 @@ $(USER_BUILD)/crt0.o: $(USER_DIR)/lib/crt0.S | dirs
 	@mkdir -p $(USER_BUILD)
 	$(CC) -c $< -o $@
 
-$(USER_BUILD)/lib_%.o: $(USER_DIR)/lib/%.c $(USER_DIR)/lib/kernel.h $(USER_DIR)/lib/wm.h include/smolos/abi.h | dirs
+$(USER_BUILD)/lib_%.o: $(USER_DIR)/lib/%.c $(USER_HDRS) | dirs
 	@mkdir -p $(USER_BUILD)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
-$(USER_BUILD)/%.app.o: $(USER_DIR)/apps/%.c $(USER_DIR)/lib/kernel.h $(USER_DIR)/lib/wm.h include/smolos/abi.h | dirs
+$(USER_BUILD)/libc_%.o: $(USER_DIR)/libc/%.c $(USER_HDRS) | dirs
 	@mkdir -p $(USER_BUILD)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
-$(USER_BUILD)/%.main.o: $(USER_DIR)/lib/appmain.c $(USER_DIR)/lib/kernel.h $(USER_DIR)/lib/wm.h | dirs
+$(USER_BUILD)/%.app.o: $(USER_DIR)/apps/%.c $(USER_HDRS) | dirs
+	@mkdir -p $(USER_BUILD)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(USER_BUILD)/%.main.o: $(USER_DIR)/lib/appmain.c $(USER_HDRS) | dirs
 	@mkdir -p $(USER_BUILD)
 	$(CC) $(USER_CFLAGS) $(if $(APP_FLAGS_$*),$(APP_FLAGS_$*),-DAPP_LAUNCH=$*_launch) -c $< -o $@
 
-$(USER_BUILD)/%.elf: $(USER_BUILD)/%.app.o $(USER_BUILD)/%.main.o $(USER_BUILD)/crt0.o $(USER_LIB_OBJS) $(USER_DIR)/user.ld
-	$(LD) $(USER_LDFLAGS) -o $@ $(USER_BUILD)/crt0.o $< $(USER_BUILD)/$*.main.o $(USER_LIB_OBJS)
+# GUI apps: launcher entry from appmain.c.
+$(USER_BUILD)/%.elf: $(USER_BUILD)/%.app.o $(USER_BUILD)/%.main.o $(USER_BUILD)/crt0.o $(USER_RT_OBJS) $(USER_DIR)/user.ld
+	$(LD) $(USER_LDFLAGS) -o $@ $(USER_BUILD)/crt0.o $< $(USER_BUILD)/$*.main.o $(USER_RT_OBJS)
 	cp $@ $@.dbg
 	$(OBJCOPY) --strip-all $@
 
+# C programs: main() entry from user/libc/start.c.
+$(USER_BUILD)/%.prog.o: $(USER_DIR)/progs/%.c $(USER_HDRS) | dirs
+	@mkdir -p $(USER_BUILD)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(USER_BUILD)/libc_start.o: $(USER_DIR)/libc/start.c $(USER_HDRS) | dirs
+	@mkdir -p $(USER_BUILD)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(foreach p,$(USER_PROGS),$(eval $(USER_BUILD)/$(p).elf: $(USER_BUILD)/$(p).prog.o $(USER_BUILD)/libc_start.o $(USER_BUILD)/crt0.o $(USER_RT_OBJS) $(USER_DIR)/user.ld ; \
+	$(LD) $(USER_LDFLAGS) -o $$@ $(USER_BUILD)/crt0.o $(USER_BUILD)/$(p).prog.o $(USER_BUILD)/libc_start.o $(USER_RT_OBJS) && cp $$@ $$@.dbg && $(OBJCOPY) --strip-all $$@))
+
 $(BUILD)/apps.pak: $(USER_ELFS) tools/mkpak.py
-	python3 tools/mkpak.py $@ $(foreach a,$(USER_APPS),$(a)=$(USER_BUILD)/$(a).elf)
+	python3 tools/mkpak.py $@ $(foreach a,$(USER_APPS) $(USER_PROGS),$(a)=$(USER_BUILD)/$(a).elf)
 
 .PHONY: all run run-img run-disk clean dirs smolfs-format apps
 
