@@ -19,6 +19,7 @@ typedef enum {
     TASK_READY,
     TASK_RUNNING,
     TASK_SLEEPING,
+    TASK_BLOCKED,       // v4.0: waiting for an event/child; task_wake() makes it READY
     TASK_ZOMBIE,
 } task_state_t;
 
@@ -43,6 +44,9 @@ struct task {
     uint8_t     *stack_base;        // bottom of allocated stack
     uint64_t     wake_tick;         // for sleep
     uint64_t     pml4_pa;           // address space, 0 = kernel
+    void        *proc;              // v4.0: owning process (user tasks), else 0
+    int          has_fpu;           // v4.0: save/restore the SSE/x87 state on switch
+    uint8_t      fx[512] __attribute__((aligned(16)));
 };
 
 static task_t  g_tasks[TASK_MAX];
@@ -51,6 +55,24 @@ static int     g_next_id = 1;
 static volatile int g_started = 0;
 static uint64_t g_kernel_pml4 = 0;
 static uint64_t g_current_cr3 = 0;
+// v4.0: a clean FPU/SSE state (fninit + default MXCSR) copied into every
+// new user task. Kernel code is built -mno-sse and never touches the
+// FPU, so only user tasks carry state and only they are saved/restored.
+static uint8_t  g_fx_init[512] __attribute__((aligned(16)));
+
+static void fpu_enable(void) {
+    uint64_t cr0, cr4;
+    __asm__ __volatile__("mov %%cr0, %0" : "=r"(cr0));
+    cr0 &= ~(1ULL << 2);            // EM=0: x87/SSE instructions are real
+    cr0 |=  (1ULL << 1);            // MP=1
+    cr0 &= ~(1ULL << 3);            // TS=0: no lazy #NM games
+    __asm__ __volatile__("mov %0, %%cr0" :: "r"(cr0));
+    __asm__ __volatile__("mov %%cr4, %0" : "=r"(cr4));
+    cr4 |= (1ULL << 9) | (1ULL << 10);   // OSFXSR, OSXMMEXCPT
+    __asm__ __volatile__("mov %0, %%cr4" :: "r"(cr4));
+    __asm__ __volatile__("fninit");
+    __asm__ __volatile__("fxsave %0" : "=m"(g_fx_init));
+}
 
 // Stack pool — TASK_MAX preallocated 16 KiB stacks reused across spawn/exit.
 // The bump kheap can't free, so we reuse instead. Without this every
@@ -136,7 +158,8 @@ void sched_init(void) {
     g_started = 0;
     g_kernel_pml4 = vmm_kernel_pml4();
     g_current_cr3 = g_kernel_pml4;
-    kprintf("[sched] initialised; kernel pml4=%p\n", (void *)g_kernel_pml4);
+    fpu_enable();
+    kprintf("[sched] initialised; kernel pml4=%p; FPU/SSE enabled for user tasks\n", (void *)g_kernel_pml4);
 }
 
 task_t *task_spawn_kernel(const char *name, void (*entry)(void *), void *arg) {
@@ -168,6 +191,8 @@ task_t *task_spawn_kernel(const char *name, void (*entry)(void *), void *arg) {
     t->rsp     = (uint64_t)sp;
     t->state   = TASK_READY;
     t->pml4_pa = g_kernel_pml4 ? g_kernel_pml4 : vmm_kernel_pml4();
+    t->proc    = 0;
+    t->has_fpu = 0;
 
     kprintf("[sched] spawn '%s' id=%d\n", t->name, t->id);
     return t;
@@ -176,7 +201,8 @@ task_t *task_spawn_kernel(const char *name, void (*entry)(void *), void *arg) {
 extern void user_iretq_trampoline(void);
 
 task_t *task_spawn_user(const char *name, uint64_t entry,
-                        uint64_t pml4_pa, uint64_t user_rsp) {
+                        uint64_t pml4_pa, uint64_t user_rsp,
+                        uint64_t arg0, uint64_t arg1) {
     int slot = find_free();
     if (slot < 0) return 0;
     task_t *t = &g_tasks[slot];
@@ -200,12 +226,17 @@ task_t *task_spawn_user(const char *name, uint64_t entry,
     *--sp = (uint64_t)user_iretq_trampoline;
     *--sp = 0x202;                          // rflags (IF=1)
     *--sp = 0; *--sp = 0;                   // rbp, rbx
-    *--sp = 0; *--sp = 0;                   // r12, r13
-    *--sp = 0; *--sp = 0;                   // r14, r15
+    *--sp = 0;                              // r12
+    *--sp = arg0;                           // r13 -> RDI at user entry
+    *--sp = arg1;                           // r14 -> RSI at user entry
+    *--sp = 0;                              // r15
 
     t->rsp     = (uint64_t)sp;
     t->state   = TASK_READY;
     t->pml4_pa = pml4_pa;
+    t->proc    = 0;
+    t->has_fpu = 1;
+    memcpy(t->fx, g_fx_init, sizeof(t->fx));
 
     kprintf("[sched] spawn user '%s' id=%d entry=%p pml4=%p\n",
             t->name, t->id, (void *)entry, (void *)pml4_pa);
@@ -219,6 +250,39 @@ task_t *task_current(void) {
 
 const char *task_name(task_t *t) { return t ? t->name : "?"; }
 int task_id(task_t *t) { return t ? t->id : 0; }
+void  task_set_proc(task_t *t, void *p) { if (t) t->proc = p; }
+void *task_get_proc(task_t *t)          { return t ? t->proc : 0; }
+int   task_is_dead(task_t *t)           { return !t || t->state == TASK_ZOMBIE || t->state == TASK_FREE; }
+
+// v4.0: blocking. Mark the current task BLOCKED; the caller then yields
+// (with IRQs restored). task_wake() from any context makes it READY
+// again. A wake that lands between the mark and the yield is not lost:
+// the yield sees a READY task and just reschedules it.
+void task_block_current(void) {
+    task_t *t = task_current();
+    if (t && t->state == TASK_RUNNING) t->state = TASK_BLOCKED;
+}
+
+void task_wake(task_t *t) {
+    if (!t) return;
+    uint64_t fl = irq_save_cli();
+    if (t->state == TASK_BLOCKED) t->state = TASK_READY;
+    irq_restore(fl);
+}
+
+// v4.0: end another task (never the current one). It is not running,
+// so its kernel stack can be reclaimed by pick_next like any zombie's.
+// A task blocked inside a syscall is abandoned mid-call: the only
+// places a user task blocks (event wait, wait, sleep) hold no lock.
+void task_kill_other(task_t *t) {
+    if (!t || t == task_current()) return;
+    uint64_t fl = irq_save_cli();
+    if (t->state != TASK_FREE && t->state != TASK_ZOMBIE) {
+        kprintf("[sched] task '%s' (id=%d) killed\n", t->name, t->id);
+        t->state = TASK_ZOMBIE;
+    }
+    irq_restore(fl);
+}
 
 int task_count(void) {
     int n = 0;
@@ -297,6 +361,12 @@ static void switch_to(int next) {
 
     // Update kernel stack for ring0 entry (used by syscall/irq from user).
     tss_set_kernel_stack((uint64_t)g_tasks[next].stack_base + TASK_STACK_SZ);
+
+    // v4.0: FPU/SSE state belongs to user tasks only.
+    if (prev >= 0 && g_tasks[prev].has_fpu)
+        __asm__ __volatile__("fxsave %0" : "=m"(g_tasks[prev].fx));
+    if (g_tasks[next].has_fpu)
+        __asm__ __volatile__("fxrstor %0" : : "m"(g_tasks[next].fx));
 
     // throwaway storage if there's no previous task
     static uint64_t scratch_rsp;

@@ -43,6 +43,38 @@ const wm_app_t *wm_app_at(int i) {
     if (i < 0 || i >= g_app_count) return 0;
     return &g_apps[i];
 }
+// v4.0 ---------------------------------------------------------------
+static volatile int   g_wm_lock_depth;
+static task_t        *g_wm_lock_owner;
+
+void wm_lock(void) {
+    task_t *me = task_current();
+    for (;;) {
+        uint64_t fl = irq_save_cli();
+        if (g_wm_lock_depth == 0 || g_wm_lock_owner == me) {
+            g_wm_lock_depth++;
+            g_wm_lock_owner = me;
+            irq_restore(fl);
+            return;
+        }
+        irq_restore(fl);
+        task_sleep_ms(1);
+    }
+}
+
+void wm_unlock(void) {
+    uint64_t fl = irq_save_cli();
+    if (g_wm_lock_depth > 0 && --g_wm_lock_depth == 0) g_wm_lock_owner = 0;
+    irq_restore(fl);
+}
+
+int wm_app_launch(const wm_app_t *app) {
+    if (!app) return -1;
+    if (app->exe) return proc_spawn(app->exe, 0, 0) > 0 ? 0 : -1;
+    if (app->launch) { app->launch(); return 0; }
+    return -1;
+}
+
 const wm_app_t *wm_app_find(const char *name) {
     if (!name) return 0;
     for (int i = 0; i < g_app_count; i++)
@@ -445,6 +477,7 @@ static void toggle_maximize(window_t *w) {
         w->maximized = 0;
     }
     w->dirty = 1; g_global_dirty = 1;
+    proc_window_resized(w);
 }
 
 // ----------------------------------------------------------------------
@@ -489,6 +522,7 @@ static void deliver_mouse(int x, int y, int buttons, int prev_buttons_,
                 g_global_dirty = 1;
             }
         } else {
+            proc_window_resized(w);      // v4.0: user windows repaint for the new size
             resizing_idx = -1;
         }
         *handled = 1;
@@ -787,6 +821,10 @@ void wm_main_task(void *arg) {
 
     while (1) {
         g_wm_heartbeat++;
+        // v4.0: finish off exited processes (close their windows, free
+        // their memory). Runs here so every WM data-structure change
+        // happens on this task.
+        proc_reap();
         // Snapshot the mouse once per tick under cli: the IRQ handler
         // updates g_mouse concurrently, and mixing old/new x/y/buttons
         // within a single pass produced phantom clicks at stale

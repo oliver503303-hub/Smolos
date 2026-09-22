@@ -300,6 +300,11 @@ void kmain(boot_info_t *bi) {
     pcspk_init();
     pci_init();
     ata_init();
+    atapi_init();
+    // v4.0: the app pack (user programs) comes from the boot medium —
+    // the disk on a normal boot, the CD through ATAPI on an installer
+    // boot. Setup installs it; the desktop runs programs from it.
+    pak_load(bi);
 
     // v3.3: booted from the installer CD? Run Setup. It either reboots
     // into the installed system or returns to keep booting from the CD.

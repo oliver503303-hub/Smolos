@@ -1,0 +1,22 @@
+# Installer CD test, part 2: boot the freshly installed disk; the first
+# start asks for a computer name, user name and password.
+#   python3 tools/qemu_drive.py <installed.img> <outdir> tools/qemu_firstboot.txt
+wait SmolFS on IDE disk 60
+sleep 3
+shot 35_first_boot_account
+key backspace,backspace,backspace,backspace,backspace,backspace,backspace,backspace,backspace
+type XPBOX
+key tab
+type Oliver
+key tab
+type secret
+key tab
+type secret
+sleep 1
+shot 36_first_boot_filled
+key ret
+wait first-boot setup done 30
+sleep 4
+key ret
+sleep 2
+shot 37_installed_desktop

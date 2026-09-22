@@ -87,7 +87,7 @@ static void run_invoke(const char *what, void *user) {
         wm_msgbox("Run", buf);
         return;
     }
-    if (app->launch) app->launch();
+    wm_app_launch(app);
 }
 
 void run_launch(void) {

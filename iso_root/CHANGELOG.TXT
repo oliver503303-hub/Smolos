@@ -1,6 +1,30 @@
                        SmolOS — changelog
                        ==================
 
+v4.0 — applications are user-space processes
+---------------------------------------------
+  * Twenty desktop programs (Notepad, WordPad, Paint, Calculator,
+    Clock, Charmap, Hex View, Image Viewer, Command Prompt and the
+    games) now run as ring-3 processes, each in its own address
+    space, loaded from an ELF64 image in the app pack (apps.pak). A
+    crashing program is ended and reaped; the desktop, the kernel and
+    every other program keep running (try Crash Test in All Programs).
+  * Kernel: process manager (spawn/exit/wait/kill, orphan reaper),
+    ELF loader, per-process page tables (image at 1 GiB, heap via brk,
+    256 KiB stack with a guard page, window back-buffers at 2 GiB),
+    FPU/SSE state saved per task, 33 system calls with every pointer
+    checked against the caller's own page tables, per-process event
+    queues, kernel-side window proxy that blits the program's
+    back-buffer. Task Manager's End Task ends a process even if it is
+    stuck; the second click on a window's X after 2 s does the same.
+  * User runtime (user/lib): crt0, syscalls, string/printf/heap, the
+    kernel's gfx and wm APIs re-implemented on a shared back-buffer —
+    the ported apps compiled unchanged.
+  * The app pack lives after the SmolFS data area (LBA 18561) on a
+    disk and after the kernel on the CD; Setup installs it; an ATAPI
+    reader fetches it from the CD.
+  * Kernel shrinks from 352 KiB to 316 KiB.
+
 v3.3 — a real installer
 ------------------------
   * smolos.iso is now an installer CD. Booting it runs SmolOS Setup

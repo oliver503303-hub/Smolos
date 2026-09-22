@@ -6,14 +6,8 @@
 
 extern void desktop_init(void);
 
-extern void notepad_launch(void);
-extern void calculator_launch(void);
-extern void paint_launch(void);
 extern void terminal_launch(void);
-extern void minesweeper_launch(void);
-extern void solitaire_launch(void);
 extern void explorer_launch(void);
-extern void clock_launch(void);
 extern void about_launch(void);
 extern void run_launch(void);
 extern void help_launch(void);
@@ -22,69 +16,68 @@ extern void display_launch(void);
 extern void recyclebin_launch(void);
 extern void network_launch(void);
 extern void find_launch(void);
-extern void tetris_launch(void);
-extern void snake_launch(void);
-extern void reversi_launch(void);
-extern void charmap_launch(void);
-extern void pong_launch(void);
 extern void taskman_launch(void);
-extern void wordpad_launch(void);
-extern void tictactoe_launch(void);
-extern void breakout_launch(void);
 extern void volume_launch(void);
-extern void imageviewer_launch(void);
 extern void sysmon_launch(void);
-extern void life_launch(void);
-extern void memorymatch_launch(void);
-extern void dosprompt_launch(void);
-extern void maze_launch(void);
 extern void tour_launch(void);
 extern void sysinfo_launch(void);
 extern void files_launch(void);
 extern void musicbox_launch(void);
 extern void pciinspect_launch(void);
 
+// v4.0: Notepad is a user program; "open this file" spawns it with the
+// name as its argument (startmenu Recent Documents, Explorer, Terminal).
+void notepad_open_file(const char *name) {
+    proc_spawn("notepad", name, 0);
+}
+void hexview_open_file(const char *name) {
+    proc_spawn("hexview", name, 0);
+}
+
 void apps_register_all(void) {
     desktop_init();
 
     static const wm_app_t apps[] = {
-        {"Notepad",       0xFFFFFF,    notepad_launch},
-        {"Calculator",    COL_LIGHT_GRAY, calculator_launch},
-        {"Paint",         COL_RED,     paint_launch},
-        {"Terminal",      COL_BLACK,   terminal_launch},
-        {"Minesweeper",   COL_LIGHT_GRAY, minesweeper_launch},
-        {"Solitaire",     COL_GREEN,   solitaire_launch},
-        {"Explorer",      COL_ELECTRIC, explorer_launch},
-        {"Clock",         COL_YELLOW,  clock_launch},
-        {"About",         COL_WHITE,   about_launch},
-        {"Run",           COL_LIGHT_GRAY, run_launch},
-        {"Help",          COL_YELLOW,  help_launch},
-        {"ControlPanel",  COL_LIGHT_GRAY, controlpanel_launch},
-        {"Display",       COL_BLUE,    display_launch},
-        {"RecycleBin",    COL_GRAY,    recyclebin_launch},
-        {"Network",       COL_GREEN,   network_launch},
-        {"Find",          COL_YELLOW,  find_launch},
-        {"Tetris",        COL_BLUE,    tetris_launch},
-        {"Snake",         COL_GREEN,   snake_launch},
-        {"Reversi",       COL_GREEN,   reversi_launch},
-        {"Charmap",       COL_LIGHT_GRAY, charmap_launch},
-        {"Pong",          COL_BLUE,    pong_launch},
-        {"TaskManager",   COL_LIGHT_GRAY, taskman_launch},
-        {"WordPad",       COL_WHITE,   wordpad_launch},
-        {"TicTacToe",     COL_LIGHT_GRAY, tictactoe_launch},
-        {"Breakout",      COL_RED,     breakout_launch},
-        {"Volume",        COL_LIGHT_GRAY, volume_launch},
-        {"ImageViewer",   COL_BLUE,    imageviewer_launch},
-        {"SystemMonitor", COL_GREEN,   sysmon_launch},
-        {"Life",          COL_GREEN,   life_launch},
-        {"MemoryMatch",   COL_LIGHT_GRAY, memorymatch_launch},
-        {"DOSPrompt",     COL_BLACK,   dosprompt_launch},
-        {"Maze",          COL_DARK_GRAY,maze_launch},
-        {"Tour",          COL_BLUE,    tour_launch},
-        {"SystemInfo",    COL_LIGHT_GRAY, sysinfo_launch},
-        {"Files",         COL_YELLOW,  files_launch},
-        {"MusicBox",      COL_TEAL,    musicbox_launch},
-        {"PCIInspector",  COL_BLUE,    pciinspect_launch},
+        {"Notepad",       0xFFFFFF,    0, "notepad"},
+        {"Calculator",    COL_LIGHT_GRAY, 0, "calculator"},
+        {"Paint",         COL_RED,     0, "paint"},
+        {"Terminal",      COL_BLACK,   terminal_launch, 0},
+        {"Minesweeper",   COL_LIGHT_GRAY, 0, "minesweeper"},
+        {"Solitaire",     COL_GREEN,   0, "solitaire"},
+        {"Explorer",      COL_ELECTRIC, explorer_launch, 0},
+        {"Clock",         COL_YELLOW,  0, "clock"},
+        {"About",         COL_WHITE,   about_launch, 0},
+        {"Run",           COL_LIGHT_GRAY, run_launch, 0},
+        {"Help",          COL_YELLOW,  help_launch, 0},
+        {"ControlPanel",  COL_LIGHT_GRAY, controlpanel_launch, 0},
+        {"Display",       COL_BLUE,    display_launch, 0},
+        {"RecycleBin",    COL_GRAY,    recyclebin_launch, 0},
+        {"Network",       COL_GREEN,   network_launch, 0},
+        {"Find",          COL_YELLOW,  find_launch, 0},
+        {"Tetris",        COL_BLUE,    0, "tetris"},
+        {"Snake",         COL_GREEN,   0, "snake"},
+        {"Reversi",       COL_GREEN,   0, "reversi"},
+        {"Charmap",       COL_LIGHT_GRAY, 0, "charmap"},
+        {"Pong",          COL_BLUE,    0, "pong"},
+        {"TaskManager",   COL_LIGHT_GRAY, taskman_launch, 0},
+        {"WordPad",       COL_WHITE,   0, "wordpad"},
+        {"TicTacToe",     COL_LIGHT_GRAY, 0, "tictactoe"},
+        {"Breakout",      COL_RED,     0, "breakout"},
+        {"Volume",        COL_LIGHT_GRAY, volume_launch, 0},
+        {"ImageViewer",   COL_BLUE,    0, "imageviewer"},
+        {"SystemMonitor", COL_GREEN,   sysmon_launch, 0},
+        {"Life",          COL_GREEN,   0, "life"},
+        {"MemoryMatch",   COL_LIGHT_GRAY, 0, "memorymatch"},
+        {"DOSPrompt",     COL_BLACK,   0, "dosprompt"},
+        {"Maze",          COL_DARK_GRAY, 0, "maze"},
+        {"Tour",          COL_BLUE,    tour_launch, 0},
+        {"SystemInfo",    COL_LIGHT_GRAY, sysinfo_launch, 0},
+        {"Files",         COL_YELLOW,  files_launch, 0},
+        {"MusicBox",      COL_TEAL,    musicbox_launch, 0},
+        {"PCIInspector",  COL_BLUE,    pciinspect_launch, 0},
+        // v4.0: user-space programs from the app pack (see user/apps/).
+        {"Hello",         COL_GREEN,   0, "hello"},
+        {"CrashTest",     COL_RED,     0, "crashtest"},
     };
     for (size_t i = 0; i < sizeof(apps)/sizeof(apps[0]); i++)
         wm_register_app(&apps[i]);

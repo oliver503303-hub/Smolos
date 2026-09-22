@@ -1,0 +1,9 @@
+[pak] 22 programs, 582 KiB, from CD
+[setup] booted from CD (drive 0xe0) — running Setup
+[setup] MBR written
+[setup] stage2 written (32768 bytes)
+[setup] kernel written (324716 bytes, crc bc28e5a7)
+[setup] app pack written (596672 bytes)
+[setup] SmolFS formatted
+[setup] files seeded
+[setup] complete; rebooting

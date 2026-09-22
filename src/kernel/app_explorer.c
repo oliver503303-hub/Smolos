@@ -15,7 +15,19 @@
 
 extern void notepad_open_file(const char *name);
 extern void hexview_open_file(const char *name);
-extern int  file_looks_like_text(const fs_file_t *f);
+// Text or binary? (Hex View is a user program now; this stays here.)
+static int file_looks_like_text(const fs_file_t *f) {
+    if (!f) return 1;
+    if (f->size == 0) return 1;
+    uint32_t n = f->size > 256 ? 256 : f->size;
+    uint32_t printable = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        uint8_t c = f->data[i];
+        if (c == '\n' || c == '\r' || c == '\t') { printable++; continue; }
+        if (c >= 0x20 && c <= 0x7E)               { printable++; continue; }
+    }
+    return printable * 10 >= n * 9;
+}
 
 // Dispatch a double-click on a file: text -> Notepad, binary -> HexView.
 // Both windows are read-only enough for non-text data; Notepad just

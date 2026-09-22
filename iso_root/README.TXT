@@ -35,6 +35,7 @@ the running kernel actually picked: "SmolFS on IDE disk" vs "ramfs
 Documentation in this directory
 -------------------------------
   README.TXT     this file
+  (the desktop programs live in the app pack on the disk, not here)
   VERSION.TXT    version number + build date
   BOOT.TXT       QEMU + VirtualBox commands for both .iso and .img
   CHANGELOG.TXT  what changed in each release

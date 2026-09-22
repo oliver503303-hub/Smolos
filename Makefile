@@ -80,6 +80,7 @@ ASM_SRCS := $(wildcard $(SRC)/kernel/*.asm)
 # flavours. Excluded from the Pi-hole binary so its strings table
 # can't possibly mention Notepad / Paint / Solitaire / etc.
 DESKTOP_C := $(SRC)/kernel/wm.c \
+             $(SRC)/kernel/proc.c \
              $(SRC)/kernel/desktop.c \
              $(SRC)/kernel/startmenu.c \
              $(SRC)/kernel/contextmenu.c \
@@ -111,7 +112,58 @@ ASM_OBJS := $(patsubst $(SRC)/kernel/%.asm,$(BUILD)/%.o,$(ASM_SRCS))
 # entry.o must be FIRST so its .entry section ends up at the start of the binary.
 KERNEL_OBJS := $(BUILD)/entry.o $(filter-out $(BUILD)/entry.o,$(ASM_OBJS) $(C_OBJS))
 
-.PHONY: all run run-img run-disk clean dirs smolfs-format
+.DEFAULT_GOAL := all
+
+# --- v4.0: user-space programs (user/apps/*.c) and the app pack ---
+# Each program links user/lib (crt0 + runtime) against user/user.ld at
+# 1 GiB, is stripped, and goes into build/apps.pak (tools/mkpak.py). The
+# launcher symbol is <name>_launch unless APP_FLAGS_<name> overrides it.
+# The desktop build ships the pack; the Pi-hole build has no programs.
+USER_DIR   := user
+USER_BUILD := $(BUILD)/user
+USER_APPS  := hello crashtest breakout calculator charmap clock hexview imageviewer life maze memorymatch minesweeper notepad paint pong reversi snake solitaire tetris tictactoe wordpad dosprompt
+USER_CFLAGS := -ffreestanding -fno-stack-protector -fno-pic -fno-pie -mno-red-zone \
+               -fno-omit-frame-pointer -Wall -Wextra -Wshadow -O2 -nostdlib -fno-builtin \
+               -std=gnu11 -I$(USER_DIR)/lib -Iinclude -I$(SRC)/kernel
+USER_LDFLAGS := -nostdlib -static -T $(USER_DIR)/user.ld
+USER_LIB_SRCS := $(filter-out $(USER_DIR)/lib/appmain.c,$(wildcard $(USER_DIR)/lib/*.c))
+USER_LIB_OBJS := $(patsubst $(USER_DIR)/lib/%.c,$(USER_BUILD)/lib_%.o,$(USER_LIB_SRCS))
+USER_ELFS := $(patsubst %,$(USER_BUILD)/%.elf,$(USER_APPS))
+APP_FLAGS_notepad := -DAPP_LAUNCH_FILE=notepad_open_file
+APP_FLAGS_hexview := -DAPP_LAUNCH_FILE=hexview_open_file
+ifeq ($(PIHOLE),1)
+PAK :=
+else
+PAK := $(BUILD)/apps.pak
+endif
+
+$(USER_BUILD)/crt0.o: $(USER_DIR)/lib/crt0.S | dirs
+	@mkdir -p $(USER_BUILD)
+	$(CC) -c $< -o $@
+
+$(USER_BUILD)/lib_%.o: $(USER_DIR)/lib/%.c $(USER_DIR)/lib/kernel.h $(USER_DIR)/lib/wm.h include/smolos/abi.h | dirs
+	@mkdir -p $(USER_BUILD)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(USER_BUILD)/%.app.o: $(USER_DIR)/apps/%.c $(USER_DIR)/lib/kernel.h $(USER_DIR)/lib/wm.h include/smolos/abi.h | dirs
+	@mkdir -p $(USER_BUILD)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(USER_BUILD)/%.main.o: $(USER_DIR)/lib/appmain.c $(USER_DIR)/lib/kernel.h $(USER_DIR)/lib/wm.h | dirs
+	@mkdir -p $(USER_BUILD)
+	$(CC) $(USER_CFLAGS) $(if $(APP_FLAGS_$*),$(APP_FLAGS_$*),-DAPP_LAUNCH=$*_launch) -c $< -o $@
+
+$(USER_BUILD)/%.elf: $(USER_BUILD)/%.app.o $(USER_BUILD)/%.main.o $(USER_BUILD)/crt0.o $(USER_LIB_OBJS) $(USER_DIR)/user.ld
+	$(LD) $(USER_LDFLAGS) -o $@ $(USER_BUILD)/crt0.o $< $(USER_BUILD)/$*.main.o $(USER_LIB_OBJS)
+	cp $@ $@.dbg
+	$(OBJCOPY) --strip-all $@
+
+$(BUILD)/apps.pak: $(USER_ELFS) tools/mkpak.py
+	python3 tools/mkpak.py $@ $(foreach a,$(USER_APPS),$(a)=$(USER_BUILD)/$(a).elf)
+
+.PHONY: all run run-img run-disk clean dirs smolfs-format apps
+
+apps: $(BUILD)/apps.pak
 
 all: $(ISO) $(IMG) $(ISO_CANONICAL) $(IMG_CANONICAL)
 
@@ -172,6 +224,10 @@ $(BUILD)/kernel.bin: $(BUILD)/kernel.elf scripts/patch_kheader.py
 IMG_SECTORS := 32768
 PART1_LBA   := 2048
 PART1_LEN   := $(shell echo $$(( $(IMG_SECTORS) - $(PART1_LBA) )))
+# v4.0: the app pack sits right after the SmolFS data area (superblock
+# 2048 + 128 inodes + 16384 data blocks = LBA 18561), inside partition 1.
+# Its location is recorded in the MBR (offsets 438/442) for pak.c.
+PACK_LBA    := 18561
 
 # Generate VERSION.TXT from the same single source of truth so the
 # packaged docs always match the running kernel.
@@ -179,14 +235,20 @@ $(BUILD)/VERSION.TXT: include/smolos/version.h | dirs
 	@printf 'SmolOS v%s\nbuild date: %s\nflavour: %s\n' \
 	    "$(SMOLOS_VERSION)" "$$(date -u +%Y-%m-%d)" "$(FLAVOUR)" > $@
 
-$(IMG): $(BUILD)/boot.bin $(BUILD)/stage2.bin $(BUILD)/kernel.bin \
+$(IMG): $(BUILD)/boot.bin $(BUILD)/stage2.bin $(BUILD)/kernel.bin $(PAK) \
         $(BUILD)/VERSION.TXT iso_root/README.TXT iso_root/BOOT.TXT \
         iso_root/LICENSE.TXT iso_root/CHANGELOG.TXT tools/mkfs.smolfs
 	dd if=/dev/zero of=$@ bs=512 count=$(IMG_SECTORS) status=none
 	dd if=$(BUILD)/boot.bin   of=$@ bs=512 conv=notrunc status=none
 	dd if=$(BUILD)/stage2.bin of=$@ bs=512 seek=4  conv=notrunc status=none
 	dd if=$(BUILD)/kernel.bin of=$@ bs=512 seek=68 conv=notrunc status=none
+ifneq ($(PAK),)
+	test $$(( $$(stat -c %s $(PAK)) )) -le $$(( ($(IMG_SECTORS) - $(PACK_LBA)) * 512 )) || (echo "apps.pak does not fit the image" && false)
+	dd if=$(PAK) of=$@ bs=512 seek=$(PACK_LBA) conv=notrunc status=none
+	python3 scripts/write_mbr_part.py $@ $(PART1_LBA) $(PART1_LEN) --pack $$(( $(PACK_LBA) * 512 )) $$(stat -c %s $(PAK))
+else
 	python3 scripts/write_mbr_part.py $@ $(PART1_LBA) $(PART1_LEN)
+endif
 	# Pre-format the SmolFS region on the host and seed it with the
 	# starter file set. The first boot then mounts a populated FS
 	# instead of the kernel formatting + seeding on the fly.
@@ -233,11 +295,17 @@ smolfs-format: $(IMG) $(BUILD)/VERSION.TXT
 # the host can read README/BOOT/etc. without booting first.
 SETUP_IMG := $(BUILD)/setup.img
 
-$(SETUP_IMG): $(BUILD)/boot.bin $(BUILD)/stage2.bin $(BUILD)/kernel.bin
+$(SETUP_IMG): $(BUILD)/boot.bin $(BUILD)/stage2.bin $(BUILD)/kernel.bin $(PAK) scripts/write_pack_fields.py
 	dd if=/dev/zero of=$@ bs=2048 count=$$(( (34816 + $$(stat -c %s $(BUILD)/kernel.bin) + 2047) / 2048 )) status=none
 	dd if=$(BUILD)/boot.bin   of=$@ bs=512 conv=notrunc status=none
 	dd if=$(BUILD)/stage2.bin of=$@ bs=512 seek=4  conv=notrunc status=none
 	dd if=$(BUILD)/kernel.bin of=$@ bs=512 seek=68 conv=notrunc status=none
+ifneq ($(PAK),)
+	# v4.0: the app pack follows the kernel on the next 2048-byte boundary.
+	packoff=$$(stat -c %s $@); cat $(PAK) >> $@; \
+	python3 scripts/write_pack_fields.py $@ $$packoff $$(stat -c %s $(PAK)); \
+	truncate -s $$(( ( $$(stat -c %s $@) + 2047 ) / 2048 * 2048 )) $@
+endif
 
 $(ISO): $(SETUP_IMG) iso_root/README.TXT iso_root/BOOT.TXT iso_root/LICENSE.TXT \
         iso_root/CHANGELOG.TXT $(BUILD)/VERSION.TXT

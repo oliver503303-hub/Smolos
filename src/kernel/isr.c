@@ -72,10 +72,10 @@ void isr_dispatch(isr_frame_t *f) {
 
     int from_user = ((f->cs & 3) == 3);
 
-    // From user mode: kill the offending task. Always recoverable.
+    // From user mode: the process dies, the system does not. Always
+    // recoverable (v4.0: proc_fault_current tears the process down).
     if (from_user) {
-        kprintf("[user] task killed by exception\n");
-        task_exit();
+        proc_fault_current(name);
     }
 
     // ---- Kernel-mode triage ----
@@ -99,6 +99,13 @@ void isr_dispatch(isr_frame_t *f) {
     // because the rest of the system can't make progress without it.
     task_t *cur = task_current();
     const char *tname = cur ? task_name(cur) : "<none>";
+    // A kernel-mode fault while running a syscall for a process (a
+    // pointer that passed validation but still blew up) ends that
+    // process, not the kernel.
+    if (cur && task_get_proc(cur)) {
+        kprintf("[kernel] fault inside a syscall for '%s' — terminating the process\n", tname);
+        proc_fault_current(name);
+    }
     if (cur && !is_critical_task(tname)) {
         kprintf("[kernel] non-critical task '%s' faulted (%s) — killing it\n",
                 tname, name);

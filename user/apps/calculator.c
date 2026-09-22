@@ -221,6 +221,7 @@ static int cal_event(window_t *w, wm_msg_t *m) {
                      s->display, COL_BLACK, COL_LIGHT_GRAY, 2);
 
             for (int i = 0; i < KEYS; i++) {
+                if (!keys[i].label) continue;       // unused slot in the table
                 int x, y, ww, hh;
                 btn_rect(i, cx, cy, &x, &y, &ww, &hh);
                 int pressed = (s->pressed_key == i);
@@ -238,6 +239,7 @@ static int cal_event(window_t *w, wm_msg_t *m) {
             // matching MOUSE_UP and would otherwise fire on the next one.
             if (m->button != 1) return 0;
             for (int i = 0; i < KEYS; i++) {
+                if (!keys[i].label) continue;
                 int x, y, ww, hh;
                 btn_rect(i, cx, cy, &x, &y, &ww, &hh);
                 if (m->x >= x && m->x < x + ww &&
