@@ -1,4 +1,4 @@
-# SmolOS — Desktop Edition v3.3 (classic-XP-style)
+# SmolOS — Desktop Edition v4.0 (classic-XP-style)
 
 A small but real custom 64-bit x86 operating system that boots from
 BIOS into a graphical desktop with a working window manager, mouse,
@@ -25,8 +25,12 @@ user-space processes and a libc. v3.3 turns the ISO into a real
 installer: boot it with an empty IDE disk and Setup partitions the
 disk, writes the verified boot code and kernel, formats SmolFS and
 reboots into a first-start account screen (see
-`versions/v3.3/changes.md`). **Proxmox/QEMU-only** — see
-`versions/v3.3/proxmox.md`.
+`versions/v3.3/changes.md`). v4.0 moves the applications out of the
+kernel: twenty programs run as ring-3 processes in their own address
+spaces, loaded from an ELF app pack, drawing into shared back-buffers
+and talking to the kernel through 33 system calls; a crashing program
+is reaped and the desktop survives (see `versions/v4.0/changes.md`).
+**Proxmox/QEMU-only** — see `versions/v4.0/proxmox.md`.
 
 This started as a teal splash screen and a fake Win98 desktop. It is
 now a full(ish) toy OS:
@@ -35,6 +39,12 @@ now a full(ish) toy OS:
   IDE disk or a 2048-byte El Torito CD (boot info table, sector-size
   aware, 2048-aligned layout), VESA linear framebuffer mode set,
   identity-mapped 4 GiB long-mode entry.
+- **Processes** — `proc.c` / `vmm.c` / `syscall.c`: ELF64 programs from
+  the app pack run in ring 3 with private page tables, a brk heap, a
+  guarded stack, saved FPU state, an event queue and kernel-mapped
+  window back-buffers; faults end the process, not the system. The user
+  runtime in `user/lib/` re-implements the kernel's gfx/wm API so
+  `user/apps/*.c` are the old in-kernel apps, unchanged.
 - **Installer** — `setup.c`: blue text-mode Setup run from the CD;
   partition table, MBR/stage2/kernel written from the CRC-verified
   in-memory copies with read-back, SmolFS format + seed docs, repair
@@ -107,6 +117,12 @@ src/
     mem.c                 PMM (frame bitmap, contiguous runs)
     kheap.c / kheap.h     kernel heap (size classes, guards, leak stats)
     setup.c               installer (CD boot) + first-boot account / login check
+    proc.c                processes: ELF loader, spawn/exit/wait/kill, events, user windows
+    vmm.c                 per-process address spaces
+    syscall.c             INT 0x80 dispatcher (include/smolos/abi.h)
+    pak.c / atapi.c       app pack loader (disk or CD)
+  user/lib/               user runtime: crt0, syscalls, libsmol, ugfx, uwm
+  user/apps/              programs (former app_*.c): notepad, paint, games, ...
     asset_setupdocs.c     seed documents for Setup (generated from iso_root/)
     panic.c               blue-screen kernel panic
     gfx.c font.h          framebuffer pixels / rects / text + 8x8 font
@@ -201,7 +217,7 @@ Pick a flavour. The output filename carries the flavour so you can
 tell which binary you've got at a glance.
 
 ```bash
-make            # XP-style desktop. Output: build/smolos-3.3-xp.{iso,img} + smolos.{iso,img}
+make            # XP-style desktop. Output: build/smolos-4.0-xp.{iso,img} + smolos.{iso,img}
 make desktop    # same; force-cleans first so flavour switches are safe
 make pihole     # Pi-hole headless.  Output: build/smolos-pihole.{iso,img}
                 # (auto-cleans the build dir before linking)
@@ -214,8 +230,8 @@ Produces (desktop shown; substitute `pihole` for the Pi-hole flavour):
 | `build/boot.bin`              | 512-byte MBR                            |
 | `build/stage2.bin`            | 32 KiB stage-2 loader                   |
 | `build/kernel.bin`            | Flat 64-bit kernel binary               |
-| `build/smolos-3.3-xp.img`     | Raw bootable disk image (16 MiB, MBR-partitioned, hosts SmolFS) |
-| `build/smolos-3.3-xp.iso`     | Installer CD (El Torito, ~0.8 MiB)      |
+| `build/smolos-4.0-xp.img`     | Raw bootable disk image (16 MiB, MBR-partitioned, hosts SmolFS) |
+| `build/smolos-4.0-xp.iso`     | Installer CD (El Torito, ~0.8 MiB)      |
 | `build/smolos.img` / `.iso`   | Canonical-name copies of the two above  |
 
 The desktop build does NOT link Pi-hole code, and the Pi-hole build

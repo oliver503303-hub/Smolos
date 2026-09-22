@@ -187,3 +187,30 @@ Done at the user's request between roadmap items 1 and 2. Read
 - Test the whole thing with the three scripts in `tools/` (see
   `versions/v3.3/BUILD.md`). Part 1 boots the ISO with `--cdrom` and
   `--boot d`; parts 2 and 3 boot the disk it produced.
+
+## v4.0 addendum — programs are processes (roadmap item 2)
+
+Read `versions/v4.0/changes.md` and `STABILITY.md` ("v4.0 —
+processes"). For the next items:
+
+- **Item 3 (libc)** builds on `user/lib/`: `syscall.h` is the ABI,
+  `libsmol.c` already has strings, printf, a heap and file calls. A
+  proper libc means `<stdio.h>`/`<string.h>`/`<stdlib.h>` headers over
+  those, `open/read/write/close` on top of `SYS_FSREAD`-style calls (or
+  better, real file descriptors once item 4 gives us a VFS), `malloc`
+  aliases, and `main(argc, argv)` in `crt0`. Keep `kernel.h`/`wm.h`
+  compatibility so the ported apps keep building.
+- **Adding a program**: `user/apps/foo.c` + `USER_APPS += foo` +
+  registry entry `{"Foo", col, 0, "foo"}`; a launcher that takes the
+  argument uses `APP_FLAGS_foo := -DAPP_LAUNCH_FILE=foo_open`.
+- **Apps still in the kernel** need kernel internals (task list, PCI,
+  net, WM window list, PC speaker task). Moving them needs new syscalls,
+  not new mechanisms.
+- **Limits**: 16 processes, 8 windows per process, 64 queued events,
+  back-buffer = screen size (3 MiB per window, from the PMM), pack ≤ 8
+  MiB, program image below `0x70000000`.
+- **Debugging a user crash**: the exception line on serial has the RIP;
+  `nm -n build/user/<name>.elf.dbg` maps it. `err=0x5` with `CR2=0` is a
+  NULL read (address 0 is a present supervisor page).
+- **Never map a `kmalloc` block into a process.** Use
+  `pmm_alloc_contig` (page-aligned) with `VMM_PTE_SHARED`.

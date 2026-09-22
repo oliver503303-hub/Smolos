@@ -25,6 +25,22 @@ user_iretq_trampoline:
     mov     es, ax
     mov     fs, ax
     mov     gs, ax
+    ; v4.0: task_spawn_user parked the entry arguments in r13/r14.
+    mov     rdi, r13
+    mov     rsi, r14
+    xor     rax, rax
+    xor     rbx, rbx
+    xor     rcx, rcx
+    xor     rdx, rdx
+    xor     rbp, rbp
+    xor     r8, r8
+    xor     r9, r9
+    xor     r10, r10
+    xor     r11, r11
+    xor     r12, r12
+    xor     r13, r13
+    xor     r14, r14
+    xor     r15, r15
     iretq
 
 usermode_jump:

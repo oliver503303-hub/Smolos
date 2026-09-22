@@ -1,0 +1,28 @@
+[proc] spawned 'hello' pid=1 ppid=0 entry=0x0000000040000000 brk=0x0000000040027000 frames=103
+[proc] spawned 'crashtest' pid=2 ppid=0 entry=0x0000000040000000 brk=0x0000000040027000 frames=103
+crashtest: Write to address 0
+[exception] vec=14 (Page fault) err=0x7
+[proc] 'crashtest' pid=2 terminated: Page fault
+[proc] reaped 'crashtest' pid=2
+[proc] spawned 'crashtest' pid=3 ppid=0 entry=0x0000000040000000 brk=0x0000000040027000 frames=103
+crashtest: Divide by zero
+[exception] vec=0 (Divide-by-zero) err=0x0
+[proc] 'crashtest' pid=3 terminated: Divide-by-zero
+[proc] reaped 'crashtest' pid=3
+[proc] spawned 'crashtest' pid=4 ppid=0 entry=0x0000000040000000 brk=0x0000000040027000 frames=103
+crashtest: Overflow the stack
+[exception] vec=14 (Page fault) err=0x6
+[proc] 'crashtest' pid=4 terminated: Page fault
+[proc] reaped 'crashtest' pid=4
+[proc] spawned 'crashtest' pid=5 ppid=0 entry=0x0000000040000000 brk=0x0000000040027000 frames=103
+crashtest: Jump into the kernel
+[exception] vec=14 (Page fault) err=0x15
+[proc] 'crashtest' pid=5 terminated: Page fault
+[proc] reaped 'crashtest' pid=5
+[proc] spawned 'crashtest' pid=6 ppid=0 entry=0x0000000040000000 brk=0x0000000040027000 frames=103
+crashtest: Bad pointer to a syscall
+crashtest: the kernel rejected the pointer (good)
+crashtest: Endless loop (use End Task)
+[proc] 'crashtest' (pid 6) not responding to close — killing
+[proc] 'crashtest' pid=6 killed
+[proc] reaped 'crashtest' pid=6

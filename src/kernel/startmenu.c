@@ -93,6 +93,9 @@ static const sm_entry_t programs_menu[] = {
     {"Network",        K_APP, "Network",       &icon_network_16},
     {"Tour",           K_APP, "Tour",          &icon_help_16},
     {0,                K_SEP, 0, 0},
+    {"Hello (process)", K_APP, "Hello",        0},
+    {"Crash Test",     K_APP, "CrashTest",     0},
+    {0,                K_SEP, 0, 0},
     {"Games",          K_SUB, "games",         &icon_games_16},
 };
 #define PROGRAMS_N ((int)(sizeof(programs_menu) / sizeof(programs_menu[0])))
@@ -534,7 +537,7 @@ static void activate(int col, int idx) {
         case K_APP: {
             const wm_app_t *app = wm_app_find(e->target);
             start_menu_toggle();
-            if (app && app->launch) app->launch();
+            if (app) wm_app_launch(app);
             break;
         }
         case K_DOC:

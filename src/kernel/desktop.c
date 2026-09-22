@@ -189,7 +189,7 @@ static int icon_at(int mx, int my) {
 
 static void launch_app(const char *name) {
     const wm_app_t *a = wm_app_find(name);
-    if (a && a->launch) a->launch();
+    if (a) wm_app_launch(a);
 }
 static void cb_open_explorer(void *u) { (void)u; launch_app("Explorer"); }
 static void cb_open_paint(void *u)    { (void)u; launch_app("Paint"); }

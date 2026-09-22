@@ -18,8 +18,15 @@ import sys
 
 
 def main(argv: list[str]) -> int:
+    # v4.0: --pack <byte_offset> <bytes> also records where the app pack
+    # sits (MBR offsets 438/442; src/kernel/pak.c reads them).
+    pack = None
+    if "--pack" in argv:
+        i = argv.index("--pack")
+        pack = (int(argv[i + 1]), int(argv[i + 2]))
+        argv = argv[:i] + argv[i + 3:]
     if len(argv) < 4 or len(argv) > 5:
-        print("usage: write_mbr_part.py <image> <lba_start> <sector_count> [type_hex]",
+        print("usage: write_mbr_part.py <image> <lba_start> <sector_count> [type_hex] [--pack off bytes]",
               file=sys.stderr)
         return 2
     img = argv[1]
@@ -48,6 +55,9 @@ def main(argv: list[str]) -> int:
         # Three empty entries so a hex-dump of the table looks tidy and
         # nothing stale lands in slots 2..4.
         f.write(b"\x00" * 48)
+        if pack is not None:
+            f.seek(438)
+            f.write(struct.pack("<II", pack[0], pack[1]))
 
     return 0
 

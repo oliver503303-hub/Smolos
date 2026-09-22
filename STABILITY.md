@@ -721,3 +721,48 @@ read `setup.cfg`. `kbd_getc()` works in both polled and IRQ mode, and
 nothing in `do_login` needed the old "IRQs off" invariant. The password
 check is a salted FNV-1a hash comparison — it keeps the password out of
 the file in clear, nothing more; treat it as a convenience, not a vault.
+
+## v4.0 — processes
+
+The apps used to be handlers the window-manager task called in ring 0
+with the kernel's own address space: any bug in any app was a kernel
+bug. v4.0 puts them in ring-3 processes. The design choices that matter
+for reliability:
+
+- **Isolation by page tables, not by trust.** A process sees the kernel's
+  identity map only through supervisor-only entries (stage2's PDEs carry
+  US=0), so a jump or read into kernel memory is a page fault (the Crash
+  Test "Jump into the kernel" button: `err=0x15`, user instruction fetch
+  from a supervisor page). Its own memory is confined to [1 GiB, 3 GiB).
+- **The kernel never trusts a user pointer.** Every syscall argument is
+  checked with `proc_user_range_ok()` — a page-table walk of the
+  caller's own address space — before it is dereferenced. `SYS_WRITE`
+  with a kernel address returns -1 ("Bad pointer to a syscall"). Should a
+  pointer pass and still fault, `isr.c` ends the process, not the kernel.
+- **Faults end the process, nothing else.** `proc_fault_current()` marks
+  it dead and exits the task; the WM-task reaper closes its windows,
+  frees the back-buffers, event queue and address space. The reaper
+  never runs on the dying task, so nothing is freed underneath it.
+- **A hung program can always be ended**: Task Manager's End Task calls
+  `proc_kill`, and the window proxy treats a second click on X more than
+  2 s after the first as "not responding — end it". The victim task is
+  made a zombie from outside; it only ever blocks in event wait / wait /
+  sleep, where it holds no lock.
+- **Stacks have a guard page.** 256 KiB below `0x80000000`, unmapped
+  below that: infinite recursion is a clean page fault (`err=0x6`).
+- **FPU state is per task.** Kernel code is `-mno-sse` and never touches
+  the FPU; user tasks get `fxsave`/`fxrstor` on every switch, from a
+  clean template at spawn.
+- **Back-buffers are page-aligned PMM runs**, not heap blocks: the first
+  version mapped a `kmalloc` large block whose header lived in the first
+  page, and the process's first pixel overwrote it (caught by the v3.2
+  heap walker as "large block damaged"). Frames mapped into a process
+  carry the PTE "shared" bit so the address-space teardown leaves them to
+  their owner.
+- **The WM state has a lock.** The WM task holds `wm_lock` for its whole
+  iteration; syscalls that create/close windows or open dialogs take it
+  too. It is recursive for its owner so proxy handlers can call back in.
+- **Latent bugs surface.** Calculator's key table had an unused slot
+  with a NULL label; the kernel build read address 0 (mapped) and drew
+  garbage, ring 3 page-faulted. The runtime's text functions now treat
+  NULL as empty, and the table is skipped properly.

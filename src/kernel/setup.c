@@ -36,6 +36,7 @@
 #define LAY_KERNEL_LBA    68             // byte 34816
 #define LAY_KERNEL_MAX    (574 * 1024)
 #define LAY_PART1_LBA     2048
+#define LAY_PACK_LBA      18561          // v4.0: app pack right after the SmolFS data area
 #define LAY_MIN_SECTORS   (2177 + 16384) // SmolFS superblock + inodes + 8 MiB data
 
 // ---- where this boot left the pristine images ----
@@ -236,8 +237,25 @@ static int write_mbr(const payload_t *p, uint32_t disk_sectors, int row) {
     uint32_t lba = LAY_PART1_LBA;
     memcpy(e + 8, &lba, 4);
     memcpy(e + 12, &len, 4);
+    // v4.0: app pack location (offsets 438/442) — where write_pack() puts it.
+    uint32_t pack_bytes = 0;
+    pak_image(&pack_bytes);
+    uint32_t pack_off = pack_bytes ? LAY_PACK_LBA * 512u : 0;
+    memcpy(mbr + 438, &pack_off, 4);
+    memcpy(mbr + 442, &pack_bytes, 4);
     mbr[510] = 0x55; mbr[511] = 0xAA;
     return write_verify(LAY_STAGE1_LBA, mbr, 512, "Writing the master boot record", row);
+}
+
+// v4.0: the user programs. Written after the kernel (and in repair mode,
+// where the MBR's pack fields are refreshed too).
+static int write_pack(uint32_t disk_sectors, int row) {
+    uint32_t bytes = 0;
+    const void *img = pak_image(&bytes);
+    if (!img || !bytes) return 0;                      // no pack on this medium: nothing to do
+    uint32_t sectors = (bytes + 511) / 512;
+    if ((uint64_t)LAY_PACK_LBA + sectors > disk_sectors) return -1;
+    return write_verify(LAY_PACK_LBA, (const uint8_t *)img, bytes, "Copying the programs", row);
 }
 
 // ---- seed files ----
@@ -406,7 +424,7 @@ static const char *do_install(const payload_t *p, const disk_t *d, int repair) {
         // 446 bytes of boot code.
         uint8_t mbr[512];
         if (ata_read_sectors(0, 1, mbr) < 0) return "reading the master boot record failed";
-        memcpy(mbr, p->stage1, 446);
+        memcpy(mbr, p->stage1, 438);                 // code only; pack fields + table stay
         memset(mbr + 8, 0, 56);
         mbr[510] = 0x55; mbr[511] = 0xAA;
         if (write_verify(0, mbr, 512, "Rewriting the boot code", box) != 0)
@@ -419,6 +437,20 @@ static const char *do_install(const payload_t *p, const disk_t *d, int repair) {
     if (write_verify(LAY_KERNEL_LBA, p->kernel, p->kernel_size, "Copying the kernel", box) != 0)
         return "writing the kernel failed (or it did not read back identically)";
     kprintf("[setup] kernel written (%u bytes, crc %x)\n", (unsigned)p->kernel_size, (unsigned)p->kernel_crc);
+    if (write_pack(d->sectors, box) != 0) return "writing the app pack failed (disk too small?)";
+    if (repair) {
+        // Refresh the MBR's pack fields; the rest of the MBR was just rewritten.
+        uint8_t mbr[512];
+        if (ata_read_sectors(0, 1, mbr) < 0) return "reading the master boot record failed";
+        uint32_t pack_bytes = 0; pak_image(&pack_bytes);
+        uint32_t pack_off = pack_bytes ? LAY_PACK_LBA * 512u : 0;
+        memcpy(mbr + 438, &pack_off, 4); memcpy(mbr + 442, &pack_bytes, 4);
+        if (ata_write_sectors(0, 1, mbr) < 0) return "writing the master boot record failed";
+    }
+    {
+        uint32_t pb = 0; pak_image(&pb);
+        kprintf("[setup] app pack written (%u bytes)\n", (unsigned)pb);
+    }
     if (!repair) {
         progress_box(box, "Formatting the partition (SmolFS)", 0);
         if (sfs_mkfs() != 0) return "formatting the SmolFS partition failed";
@@ -490,8 +522,11 @@ void setup_run(const boot_info_t *bi) {
         if (!screen_license()) continue;
         if (!d.present) { fatal("Setup did not find any hard disk drive on the primary IDE channel. "
                                 "Attach a disk (IDE, primary master) and start Setup again."); return; }
-        if (d.sectors < LAY_MIN_SECTORS) {
-            fatal("The hard disk is too small. SmolOS needs at least 10 MB."); return;
+        uint32_t pack_bytes = 0; pak_image(&pack_bytes);
+        uint32_t need = LAY_MIN_SECTORS;
+        if (pack_bytes) need = LAY_PACK_LBA + (pack_bytes + 511) / 512;
+        if (d.sectors < need) {
+            fatal("The hard disk is too small. SmolOS needs at least 16 MB."); return;
         }
         int repair = mode == 2;
         if (repair && !d.has_boot) {

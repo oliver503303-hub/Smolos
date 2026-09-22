@@ -112,6 +112,9 @@ static void ata_lock(void) {
     }
 }
 static void ata_unlock(void) { g_ata_busy = 0; }
+// v4.0: atapi.c takes the same lock when its drive sits on the primary channel.
+void ata_lock_external(void)   { ata_lock(); }
+void ata_unlock_external(void) { ata_unlock(); }
 
 static int range_ok(uint32_t lba, uint32_t count) {
     if (lba >= (1u << 28) || (uint64_t)lba + count > (1u << 28)) return 0;

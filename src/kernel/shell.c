@@ -95,7 +95,6 @@ static int tokenize(char *line, char *argv[], int max) {
 // ----------------------------------------------------------------------
 // Built-in commands
 // ----------------------------------------------------------------------
-extern void usertest_run(void);
 
 // Forward decl — definition lives further down with `head` / `tail`.
 static void print_lines_range(const fs_file_t *f, uint32_t start_off,
@@ -135,7 +134,6 @@ static void cmd_help(void) {
     shell_print("  sync           flush + report SmolFS state");
     shell_print("  shutdown       power off the machine");
     shell_print("  reboot         restart the machine");
-    shell_print("  usertest       launch a ring-3 user task");
     shell_print("  panic          deliberately crash");
 }
 
@@ -702,7 +700,6 @@ static void run_command(char *line) {
     else if (!strcmp(argv[0], "pci"))     cmd_pci();
     else if (!strcmp(argv[0], "sync"))    cmd_sync();
     else if (!strcmp(argv[0], "shutdown")) cmd_shutdown();
-    else if (!strcmp(argv[0], "usertest")) usertest_run();
     else if (!strcmp(argv[0], "reboot"))  cmd_reboot();
     else if (!strcmp(argv[0], "panic"))   panic("requested by user");
     else {

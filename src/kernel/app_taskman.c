@@ -53,7 +53,13 @@ static int tm_event(window_t *w, wm_msg_t *m) {
                        m->y >= btn_y && m->y < btn_y + btn_h) {
                 window_t *win = wm_window_at(s->sel);
                 if (win == w) { wm_close(w); return 0; }   // ending ourselves: state is gone
-                if (win) wm_close(win);
+                if (win) {
+                    // v4.0: a user program's window — end the whole
+                    // process, even if it is stuck in a loop.
+                    proc_t *p = proc_window_owner(win);
+                    if (p) proc_kill(proc_pid(p));
+                    else wm_close(win);
+                }
                 wm_invalidate(w);
             } else if (m->x >= new_x && m->x < new_x + btn_w &&
                        m->y >= btn_y && m->y < btn_y + btn_h) {

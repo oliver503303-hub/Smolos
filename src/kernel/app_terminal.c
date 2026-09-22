@@ -207,7 +207,7 @@ static void t_run(term_state_t *s, char *line) {
         notepad_open_file(argv[1]);
     } else if (!strcmp(argv[0], "run") && argc >= 2) {
         const wm_app_t *app = wm_app_find(argv[1]);
-        if (app && app->launch) app->launch();
+        if (app && wm_app_launch(app) == 0) t_print(s, "started");
         else t_print(s, "unknown app");
     } else {
         char b[80];

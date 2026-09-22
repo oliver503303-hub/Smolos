@@ -4,6 +4,7 @@
 #define SMOLOS_WM_H
 
 #include "kernel.h"
+#include "smolos/abi.h"
 
 #define WM_MAX_WINDOWS 16
 #define WM_TITLE_LEN   40
@@ -75,6 +76,25 @@ window_t *wm_window_at(int idx);
 void      wm_get_content_rect(window_t *w, int *cx, int *cy, int *cw, int *ch);
 void      wm_redraw(void);
 void      wm_main_task(void *arg);
+// v4.0: the WM state is touched by the WM task and, through syscalls,
+// by process tasks. Recursive for the owner so the WM's own loop can
+// hold it while proxy handlers call back in.
+void      wm_lock(void);
+void      wm_unlock(void);
+
+// v4.0: user-process windows (proc.c). uwin_event is the proxy handler
+// the WM calls; the rest are the syscall backends.
+int  uwin_event(window_t *w, wm_msg_t *m);
+int  proc_win_create(proc_t *p, smol_win_desc_t *d);
+int  proc_win_close(proc_t *p, int id);
+int  proc_win_flush(proc_t *p, int id);
+int  proc_win_title(proc_t *p, int id, const char *title);
+int  proc_event_wait(proc_t *p, smol_event_t *out, int block);
+int  proc_prompt(proc_t *p, const char *title, const char *label, const char *initial, int token);
+int  proc_msgbox(const char *title, const char *body);
+int  proc_wait(proc_t *parent, int pid, int *status);
+void proc_window_resized(window_t *w);
+proc_t *proc_window_owner(const window_t *w);
 
 // Apps register themselves at boot with wm_register_app and become
 // available from the Start menu / desktop double-click handler.
@@ -82,9 +102,13 @@ typedef void (*app_launcher_t)(void);
 typedef struct {
     const char    *name;
     color_t        icon_color;
-    app_launcher_t launch;
+    app_launcher_t launch;         // in-kernel app: called directly (may be 0)
+    const char    *exe;            // v4.0: user program in the app pack (may be 0)
 } wm_app_t;
 void wm_register_app(const wm_app_t *app);
+// Launch an app the right way for its kind: spawn the process, or call
+// the kernel launcher. Returns 0 on success.
+int  wm_app_launch(const wm_app_t *app);
 int  wm_app_count(void);
 const wm_app_t *wm_app_at(int i);
 const wm_app_t *wm_app_find(const char *name);
