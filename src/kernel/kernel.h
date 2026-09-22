@@ -100,16 +100,32 @@ void panic_from_exception(const isr_frame_t *f, const char *file,
 
 // ----- mem.c -----
 #define PAGE_SIZE 4096
+// Physical RAM below PMM_LOW_LIMIT is identity-mapped in every address
+// space; everything above is reachable by the kernel only through the
+// physmap at PHYSMAP_BASE (PML4 entry PHYSMAP_PML4_IDX, shared).
+#define PMM_LOW_LIMIT    0x40000000ULL
+#define PHYSMAP_PML4_IDX 256
+#define PHYSMAP_BASE     0xFFFF800000000000ULL
+static inline void *pmm_p2v(uint64_t pa) {
+    return (void *)(uintptr_t)(pa < PMM_LOW_LIMIT ? pa : PHYSMAP_BASE + pa);
+}
 void     pmm_init(void);
 void     pmm_consume_e820(const mmap_entry_t *entries, uint32_t n);
+void     pmm_init_physmap(void);                // after the E820 walk; maps all RAM
+uint64_t pmm_physmap_pml4e(void);               // the PML4 entry every address space copies
+uint64_t pmm_top(void);                         // end of usable RAM
 void     pmm_reserve_range(uint64_t pa, uint64_t size);
-uint64_t pmm_alloc_frame(void);
+uint64_t pmm_alloc_frame(void);                 // kernel use: low zone, identity, zeroed
+uint64_t pmm_alloc_frame_user(void);            // process memory: high zone first, zeroed
 void     pmm_free_frame(uint64_t pa);
 uint64_t pmm_free_count_frames(void);
 uint64_t pmm_total_frames(void);
-uint64_t pmm_alloc_contig(uint64_t n);          // n contiguous frames, not zeroed
+uint64_t pmm_free_low_frames(void);
+uint64_t pmm_free_high_frames(void);
+uint64_t pmm_alloc_contig(uint64_t n);          // n contiguous low frames, not zeroed
+uint64_t pmm_alloc_contig_user(uint64_t n);     // n contiguous frames, high zone first
 void     pmm_free_contig(uint64_t pa, uint64_t n);
-int      pmm_addr_in_range(uint64_t pa);
+int      pmm_addr_in_range(uint64_t pa);        // low (identity) zone?
 
 // ----- kheap.c -----
 #include "kheap.h"

@@ -9,6 +9,11 @@
 //   PDPT[2]  2 .. 3 GiB   process stack (top at 0x80000000) and the
 //                         window back-buffers the kernel maps in
 //   PDPT[3]  3 .. 4 GiB   kernel: framebuffer / MMIO (PD3), shared
+//   PML4[256] (0xFFFF8000_00000000): the physmap, a supervisor-only
+//                         linear map of all physical RAM (mem.c), so the
+//                         kernel can reach frames above 1 GiB whatever
+//                         CR3 is loaded. Page tables themselves always
+//                         come from the low zone (identity-mapped).
 //
 // The kernel is linked at 1 MiB and runs identity-mapped, so kernel
 // code can dereference a validated user pointer directly while the
@@ -63,6 +68,7 @@ uint64_t vmm_new_address_space(void) {
     d[0] = kpdpt[0];                         // kernel 0..1 GiB (US=0 on the PDEs)
     d[3] = kpdpt[3];                         // framebuffer / MMIO 3..4 GiB
     P(pml4)[0] = pdpt | PTE_P | PTE_RW | PTE_US;
+    P(pml4)[PHYSMAP_PML4_IDX] = pmm_physmap_pml4e();   // all RAM, supervisor only
     return pml4;
 }
 

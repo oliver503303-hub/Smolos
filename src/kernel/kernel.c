@@ -264,6 +264,8 @@ void kmain(boot_info_t *bi) {
     // [PMM_BASE..PMM_LIMIT) and would otherwise be handed out to apps.
     if (!boot_text_only())
         pmm_reserve_range(gfx_fb_phys(), gfx_fb_size());
+    // v4.2: linear map of all RAM so frames above 1 GiB are usable.
+    pmm_init_physmap();
     kheap_init();
 
     // Bring up the interrupt machinery (still masked) and install a real
