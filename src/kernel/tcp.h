@@ -45,5 +45,6 @@ int  tcp_conn_count(void);
 const char *tcp_state_name(int st);
 // for netstat: fill one row (index over the table). 0 ok, -1 none.
 int  tcp_info(int idx, int *cid, int *state, uint32_t *rip, uint16_t *rport, uint16_t *lport, uint32_t *rxq, uint32_t *txq);
+int  tcp_listen_pending(int lid);                // v5.1: queued connections, -1 = dead id
 int  tcp_listen_info(int idx, uint16_t *port, int *queued);
 #endif

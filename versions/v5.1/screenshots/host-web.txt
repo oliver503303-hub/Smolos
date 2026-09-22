@@ -1,0 +1,36 @@
+$ curl -s -m 5 -o off.txt http://127.0.0.1:18080/ ; echo "curl rc=$?"
+curl rc=56
+[rc=0]
+$ curl -s -m 10 -o index.html -w "home %{http_code}\n" http://127.0.0.1:18080/
+home 200
+[rc=0]
+$ curl -s -m 10 -o cfg.txt -w "site.cfg %{http_code}\n" http://127.0.0.1:18080/site.cfg
+site.cfg 404
+[rc=0]
+$ curl -s -m 10 -w "\nmissing %{http_code}\n" http://127.0.0.1:18080/missing.html | tail -4
+</body>
+</html>
+
+missing 404
+[rc=0]
+$ curl -s -m 10 -o index2.html -w "port8080 home %{http_code}\n" http://127.0.0.1:18081/
+port8080 home 200
+[rc=0]
+$ curl -s -m 5 -o old.txt http://127.0.0.1:18080/ ; echo "old port curl rc=$?"
+old port curl rc=56
+[rc=0]
+$ curl -s -m 10 -w "\nlisting %{http_code}\n" http://127.0.0.1:18081/pics/
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>/pics/</title></head><body style="font-family:sans-serif;margin:2em"><h2>My SmolOS site: /pics/</h2><ul><li><a href="../">..</a></li><li><a href="note.txt">note.txt</a> <span style="color:#888">23 bytes</span></li></ul></body></html>
+
+listing 200
+[rc=0]
+$ curl -s -m 10 -o /dev/null -w "redirect %{http_code} -> %{redirect_url}\n" http://127.0.0.1:18081/pics
+redirect 301 -> http://127.0.0.1:18081/pics/
+[rc=0]
+$ curl -s -m 10 -w "\nnote %{http_code}\n" http://127.0.0.1:18081/pics/note.txt
+hello from a sub folder
+note 200
+[rc=0]
+$ curl -s -m 10 -o /dev/null -w "escape %{http_code}\n" --path-as-is "http://127.0.0.1:18081/../system/setup.cfg"
+escape 404
+[rc=0]

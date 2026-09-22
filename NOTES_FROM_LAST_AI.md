@@ -287,3 +287,55 @@ Read `versions/v5.0/changes.md` and `STABILITY.md` ("v5.0").
   TCP). `net_proto.c` reaches the desktop pieces through weak symbols.
 - **Focus in test scripts**: after `run <gui program>` the new window
   has the keyboard; click the Terminal before typing again.
+
+## v5.1 addendum — web hosting, SMB, SSH
+
+Read `versions/v5.1/changes.md` and `STABILITY.md` ("v5.1").
+
+- **Network daemons are user programs** in `user/daemons/<name>/`,
+  linked with `user/daemons/common/plat_smol.c` (the only file that
+  makes SmolOS system calls) and the crypto in `lib/crypto`. The same
+  sources build on Linux with `tools/daemon_host.c` in place of
+  `plat_smol.c`: develop and fuzz there first, then run in QEMU.
+  Host builds (ASan):
+  `gcc -O1 -g -fsanitize=address,undefined -DSMOL_HOST_TEST
+  -Ilib/crypto/compat -Ilib/crypto/openssh -Ilib/crypto/smol
+  -Iuser/daemons/common user/daemons/sshd/sshd.c tools/daemon_host.c
+  lib/crypto/openssh/{chacha,poly1305,smult_curve25519_ref,ed25519,hash,cipher-chachapoly}.c
+  lib/crypto/openssh/openbsd-compat/{sha2,md5}.c lib/crypto/smol/*.c
+  -o build/host_sshd` (smbd: `-Iuser/daemons/smbd user/daemons/smbd/*.c`,
+  crypto `sha2 md5 util hmac md4`). `SMOL_ROOT=dir` is the fake C:\,
+  the account is tester/secret; put `port=2222` in
+  `dir/system/ssh/sshd.cfg` or `port=4445` in `dir/system/smb/smb.cfg`.
+  Then `python3 tools/fuzz_sshd.py`, `python3 tools/fuzz_smbd.py
+  127.0.0.1 4445 tester <pw>` (it deletes and renames files on the
+  share: only point it at test data).
+- **Services start daemons** (`services.c`: `daemon_apply`,
+  `services_restart`); a daemon reports one status line with
+  `SYS_SVC_STATUS`. Adding one: program in `USER_DAEMONS`, an entry in
+  `g_daemons[]`, a row in `app_services.c`, a page like
+  `app_netshare.c`.
+- **Crypto rules**: never edit `lib/crypto/openssh/*` (they are the
+  signed release's files; `lib/crypto/README.txt` has their hashes);
+  adapt in `lib/crypto/compat/`. Run `tools/test_crypto.c` after any
+  change there.
+- **Randomness**: `rand_bytes()` (and `rand32/rand64`, now the same
+  CSPRNG) in the kernel, `smol_random()` / `arc4random_buf()` in
+  programs (`SYS_GETRANDOM`). The libc `rand()` is a plain PRNG for
+  games: never use it for keys or challenges.
+- **Killing processes**: `proc_kill` defers the kill while the target
+  is inside a non-interruptible system call. A new syscall that holds
+  no lock while it waits can be listed in `call_interruptible()`
+  (`syscall.c`); one that takes `vlock`/`wm_lock` must not be.
+- **Passwords**: `setup.c` keeps `pwhash=pbkdf2-sha256$iter$salt$key`;
+  `setup_check_network_login` is the only entry for network logins
+  (case-insensitive user, refuses accounts without a password).
+  `tools/fatput.py IMG --account U P` (or `--legacy-account`) makes
+  test images with an account.
+- **Tests added**: `tools/qemu_ssh.txt`, `qemu_share.txt`,
+  `qemu_account.txt`, `qemu_kill.txt`, `qemu_web.txt` (see the headers
+  for the `--nic` port forwards and image preparation);
+  `tools/ntpserver.py` for `qemu_net.txt`. The QEMU driver now retries
+  its QMP connection, so several VMs can run at once.
+- **Message boxes** word-wrap and size themselves; keep texts in pages
+  under ~60 characters per line anyway.

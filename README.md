@@ -1,4 +1,4 @@
-# SmolOS — Desktop Edition v5.0 (classic-XP-style)
+# SmolOS — Desktop Edition v5.1 (classic-XP-style)
 
 A small but real custom 64-bit x86 operating system that boots from
 BIOS into a graphical desktop with a working window manager, mouse,
@@ -40,8 +40,17 @@ long names, files of any size, readable by other systems) behind a VFS
 with real file descriptors, and adds **TCP/IP with sockets**, a web
 server for `C:\www`, an NTP client and a Control Panel page where every
 network service is off until switched on (see
-`versions/v5.0/changes.md`).
-**Proxmox/QEMU-only** — see `versions/v5.0/proxmox.md`.
+`versions/v5.0/changes.md`). v5.1 adds three of those services, all off
+by default: **Web Hosting** (put pages in `C:\www`, whose README.txt
+says what they need; settings in Control Panel), **File Sharing**
+(SMB 2.1 with NTLMv2 and signing: other computers open
+`\\SMOLOS-PC\C`, never `C:\system`) and **Remote Shell** (SSH to the
+Terminal's commands, with OpenSSH's own curve25519/ed25519/
+chacha20-poly1305 code copied unchanged from the signed 9.9p2 release).
+The servers are user-space programs; the kernel gains a ChaCha20
+CSPRNG, PBKDF2 account passwords and safe process kills (see
+`versions/v5.1/changes.md`).
+**Proxmox/QEMU-only** — see `versions/v5.1/proxmox.md`.
 
 This started as a teal splash screen and a fake Win98 desktop. It is
 now a full(ish) toy OS:
@@ -100,10 +109,20 @@ now a full(ish) toy OS:
 - **TCP/IP** (v5.0) — a full TCP with retransmission and sockets for
   programs, an HTTP server for `C:\www`, an NTP client; each service
   has a switch in Control Panel > Services and is off by default.
+- **Network services** (v5.1) — Web Hosting (`C:\www`, `site.cfg`,
+  request log), File Sharing (`smbd`: SMB 2.0.2/2.1, NTLMv2 only,
+  HMAC-SHA256 signing, srvsvc share list, read-only option) and Remote
+  Shell (`sshd`: curve25519-sha256, ssh-ed25519, chacha20-poly1305 with
+  strict KEX, password or key logins, the Terminal's commands). Both
+  servers are ring-3 programs in `user/daemons/` sharing a small
+  platform layer that also builds on Linux for testing
+  (`tools/daemon_host.c`).
 - **PC speaker driver** — PIT channel 2 square-wave tones for `beep`
   and the Music Box keyboard piano.
-- **Random number generator** — RDRAND when the CPU supports it,
-  xorshift LCG seeded from the RTC + PIT otherwise.
+- **Random number generator** (v5.1) — OpenBSD's arc4random design:
+  ChaCha20 with fast key erasure over a SHA-512 entropy pool fed by
+  TSC jitter at boot, interrupt timing and RDRAND; `SYS_GETRANDOM` for
+  programs.
 - **Power management** — ACPI shutdown via QEMU/Bochs/VBox vendor
   ports, plus 8042 keyboard-controller reset for restart. Wired into
   the Start menu.
@@ -298,6 +317,17 @@ You should see:
 - **Drag the bottom-right corner** — to resize.
 - **Click the X** — closes; **[]** — maximize/restore; **_** — minimize.
 - **Click a taskbar pill** — focus + restore the window.
+- **Host a web site** (v5.1) — Control Panel > Web Hosting: tick "Host
+  this web site", put your pages in `C:\www` (its README.txt says what
+  a site needs), browse to `http://<SmolOS address>/`.
+- **Share your files** (v5.1) — Control Panel > File Sharing: set a
+  sharing password, tick "Share drive C:", then on another computer
+  open `\\SMOLOS-PC\C` (Windows) or `smb://<address>/C` (macOS,
+  Linux) and log on with your user name and that password.
+- **Log in remotely** (v5.1) — Control Panel > Remote Shell: set the
+  account password, tick "Allow remote logins", then `ssh
+  <user>@<address>` from another computer; compare the host key
+  fingerprint shown on the page the first time.
 
 ## Apps & games
 

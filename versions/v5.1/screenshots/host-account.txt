@@ -1,0 +1,17 @@
+$ timeout 60 sshpass -p newpass123 ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o PubkeyAuthentication=no -p 10022 user@127.0.0.1 ver; echo "rc=$?"
+SmolOS Desktop Edition v5.1 (build Sep 22 2026)
+rc=0
+Warning: Permanently added '[127.0.0.1]:10022' (ED25519) to the list of known hosts.
+[rc=0]
+$ timeout 60 sshpass -p wrongpass ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o PubkeyAuthentication=no -p 10022 user@127.0.0.1 ver; echo "wrong: rc=$?"
+wrong: rc=5
+Warning: Permanently added '[127.0.0.1]:10022' (ED25519) to the list of known hosts.
+Permission denied, please try again.
+[rc=0]
+$ head -c 4000000 /dev/urandom > big.bin; (timeout 120 smbclient //127.0.0.1/C -p 10445 -U user%sharepass1 -c 'put big.bin big.bin' > put.log 2>&1 &) ; sleep 6; echo started
+started
+[rc=0]
+$ sleep 2; cat put.log | tail -2
+cli_push returned NT_STATUS_CONNECTION_DISCONNECTED
+NT_STATUS_CONNECTION_DISCONNECTED closing remote file \big.bin
+[rc=0]

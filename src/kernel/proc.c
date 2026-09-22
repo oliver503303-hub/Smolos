@@ -61,6 +61,9 @@ struct proc {
     uint64_t     frames;          // data frames mapped (for Task Manager)
     int          exit_code;
     int          killed;          // asynchronous kill requested; task is/will be a zombie
+    int          in_call;         // v5.1: inside a system call that may hold a kernel lock
+    int          kill_pending;    // v5.1: kill requested while in_call; done on the way out
+    char         status[96];      // v5.1: SYS_SVC_STATUS text (daemons)
     smol_event_t *evq;
     int          eq_head, eq_tail, eq_count;
     uwin_t       win[PROC_WINS];
@@ -622,22 +625,71 @@ void proc_exit(int code) {
 }
 
 // Asynchronous kill from another task (Task Manager, SYS_KILL, the
-// not-responding close). The victim's task is made a zombie; the reaper
-// finishes the job.
-int proc_kill(int pid) {
-    proc_t *p = proc_by_pid(pid);
-    if (!p || p->state != P_RUNNING) return -1;
-    if (p == proc_current()) proc_exit(-9);
-    uint64_t fl = irq_save_cli();
+// not-responding close, a network service being switched off). The
+// victim's task is made a zombie; the reaper finishes the job.
+//
+// v5.1: a task can only be dropped at a point where it holds no kernel
+// lock. Before, a process killed while its system call was in the
+// middle of a file-system or window-manager operation left that lock
+// taken for good (every later file access hung). Now a process that is
+// inside such a call is only marked: the call finishes and the process
+// ends on its way back to user mode (proc_call_end), or the reaper ends
+// it once it blocks. A process in user mode, parked in a blocking call
+// (every task_block_current() site holds no lock), or in one of the
+// calls syscall.c marks interruptible is ended at once.
+static void kill_now(proc_t *p) {
     p->killed = 1;
     p->exit_code = -9;
     p->state = P_ZOMBIE;
     if (p->task) task_kill_other(p->task);
+}
+static int kill_safe(proc_t *p) { return !p->in_call || task_is_blocked(p->task); }
+
+int proc_kill(int pid) {
+    proc_t *p = proc_by_pid(pid);
+    if (!p || p->state != P_RUNNING) return -1;
+    uint64_t fl = irq_save_cli();
+    if (p == proc_current() || !kill_safe(p)) {
+        p->kill_pending = 1;
+        irq_restore(fl);
+        kprintf("[proc] '%s' pid=%d will end when its system call returns\n", p->name, p->pid);
+        return 0;
+    }
+    kill_now(p);
     irq_restore(fl);
     kprintf("[proc] '%s' pid=%d killed\n", p->name, p->pid);
     proc_notify_parent(p);
     return 0;
 }
+
+void proc_call_begin(proc_t *p, int interruptible) { if (p) p->in_call = !interruptible; }
+void proc_call_end(proc_t *p) {
+    if (!p) return;
+    p->in_call = 0;
+    if (p->kill_pending) proc_exit(-9);
+}
+
+// v5.1: helpers for services.c (daemons are found by program name)
+int proc_find(const char *name) {
+    for (int i = 0; i < PROC_MAX; i++)
+        if (g_procs[i].state == P_RUNNING && !g_procs[i].kill_pending && !strcmp(g_procs[i].name, name)) return g_procs[i].pid;
+    return 0;
+}
+void proc_set_status(proc_t *p, const char *text) {
+    if (!p) return;
+    uint64_t fl = irq_save_cli();
+    strncpy(p->status, text, sizeof(p->status) - 1); p->status[sizeof(p->status) - 1] = 0;
+    irq_restore(fl);
+}
+int proc_status(int pid, char *out, int cap) {
+    proc_t *p = proc_by_pid(pid);
+    if (!p || p->state != P_RUNNING || cap <= 0) return -1;
+    uint64_t fl = irq_save_cli();
+    strncpy(out, p->status, (size_t)cap - 1); out[cap - 1] = 0;
+    irq_restore(fl);
+    return 0;
+}
+int proc_alive(int pid) { proc_t *p = proc_by_pid(pid); return p && p->state == P_RUNNING && !p->kill_pending; }
 
 // Tear down a zombie whose task has stopped. Runs on the WM task (the
 // reaper) or on the parent's task (SYS_WAIT); both hold no WM lock.
@@ -689,10 +741,19 @@ int proc_wait(proc_t *parent, int pid, int *status) {
     }
 }
 
-// Called from the WM loop: reap zombies nobody will wait for.
+// Called from the WM loop: reap zombies nobody will wait for, and finish
+// pending kills whose process has since reached a safe point.
 void proc_reap(void) {
     for (int i = 0; i < PROC_MAX; i++) {
         proc_t *p = &g_procs[i];
+        if (p->state == P_RUNNING && p->kill_pending) {
+            uint64_t fl = irq_save_cli();
+            int now = p->state == P_RUNNING && p != proc_current() && kill_safe(p);
+            if (now) kill_now(p);
+            irq_restore(fl);
+            if (now) { kprintf("[proc] '%s' pid=%d killed (deferred)\n", p->name, p->pid); proc_notify_parent(p); }
+            continue;
+        }
         if (p->state != P_ZOMBIE || !proc_task_stopped(p)) continue;
         proc_t *par = proc_by_pid(p->ppid);
         if (par && par->state == P_RUNNING) continue;   // the parent will wait

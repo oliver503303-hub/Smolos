@@ -86,12 +86,22 @@ class VM:
             cmd += ['-nic', self.nic_spec]
         self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
                                      stderr=open(os.path.join(self.outdir, 'qemu.err'), 'w'))
-        for _ in range(100):
+        for _ in range(600):             # up to 30 s: slow when several VMs start at once
             if os.path.exists(self.qmp_path):
                 break
             time.sleep(0.05)
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.connect(self.qmp_path)
+        # the socket file appears a moment before QEMU listens on it
+        # (seen with several VMs starting at once): retry for a while
+        for attempt in range(100):
+            self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                self.sock.connect(self.qmp_path)
+                break
+            except (ConnectionRefusedError, FileNotFoundError):
+                self.sock.close()
+                if attempt == 99:
+                    raise
+                time.sleep(0.1)
         self.sock.settimeout(30)
         self._recv()  # greeting
         self.cmd('qmp_capabilities')

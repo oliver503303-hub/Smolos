@@ -24,6 +24,10 @@ int  sock_sendto(int s, const void *buf, uint32_t n, uint32_t ip, uint16_t port)
 int  sock_recvfrom(int s, void *buf, uint32_t n, sock_addr_t *from, int block);
 int  sock_peer(int s, sock_addr_t *peer);
 int  sock_type(int s);
+#define SOCK_POLL_IN  1
+#define SOCK_POLL_OUT 4
+#define SOCK_POLL_HUP 16
+int  sock_poll(int s);                                       // v5.1: readiness bits
 
 // UDP delivery from net_proto.c (returns 1 when consumed).
 int  udp_deliver(uint32_t src_ip, uint16_t sport, uint16_t dport, const uint8_t *body, uint32_t len);

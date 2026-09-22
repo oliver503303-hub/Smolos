@@ -182,6 +182,26 @@ int sock_peer(int s, sock_addr_t *peer) {
 }
 int sock_type(int s) { sock_t *k = S(s); return k ? k->type : -1; }
 
+// v5.1 (SYS_POLL): readiness bits SOCK_POLL_IN / OUT / HUP.
+int sock_poll(int s) {
+    uint64_t irq = irq_save_cli();
+    sock_t *k = S(s);
+    int m = 0;
+    if (!k) m = SOCK_POLL_HUP;
+    else if (k->type == SOCK_DGRAM_T) m = (k->qn ? SOCK_POLL_IN : 0) | SOCK_POLL_OUT;
+    else if (k->lid >= 0) { int n = tcp_listen_pending(k->lid); m = n > 0 ? SOCK_POLL_IN : n < 0 ? SOCK_POLL_HUP : 0; }
+    else if (k->cid >= 0) {
+        int st = tcp_state(k->cid);
+        int r = tcp_readable(k->cid), w = tcp_writable(k->cid);
+        if (r > 0) m |= SOCK_POLL_IN;
+        if (w > 0) m |= SOCK_POLL_OUT;
+        if (r < 0 || st == TCPS_CLOSED || st == TCPS_CLOSE_WAIT || st == TCPS_TIME_WAIT || st == TCPS_LAST_ACK || st == TCPS_CLOSING)
+            m |= SOCK_POLL_HUP | SOCK_POLL_IN;       // recv() returns 0 / the error at once
+    }
+    irq_restore(irq);
+    return m;
+}
+
 // ---- UDP registry (called from the net task with IRQs enabled) ----
 int udp_deliver(uint32_t src_ip, uint16_t sport, uint16_t dport, const uint8_t *body, uint32_t len) {
     for (int i = 0; i < 8; i++)

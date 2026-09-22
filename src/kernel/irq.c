@@ -25,6 +25,8 @@ void irq_dispatch(isr_frame_t *f) {
     if (irq == 7 && !(pic_isr(0) & 0x80)) return;
     if (irq == 15 && !(pic_isr(1) & 0x80)) { outb(0x20, 0x20); return; }
 
+    rand_add_irq(irq);          // v5.1: interrupt timing feeds the entropy pool
+
     switch (irq) {
         case 0:                 // PIT
             pit_tick();

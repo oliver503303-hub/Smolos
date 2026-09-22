@@ -38,7 +38,7 @@ CFLAGS  := -ffreestanding -fno-stack-protector -fno-pic -mno-red-zone \
            -fno-omit-frame-pointer \
            -Wall -Wextra -Wstrict-prototypes -Wshadow \
            -O2 -nostdlib -fno-builtin -std=gnu11 \
-           -Iinclude
+           -Iinclude -Ilib/crypto/compat-kernel -Ilib/crypto/compat -Ilib/crypto/openssh -Ilib/crypto/smol
 LDFLAGS := -nostdlib -static -T $(SRC)/kernel/linker.ld
 
 # `make PIHOLE=1` switches the build onto the headless DNS-sinkhole
@@ -86,6 +86,7 @@ DESKTOP_C := $(SRC)/kernel/wm.c \
              $(SRC)/kernel/httpd.c \
              $(SRC)/kernel/ntp.c \
              $(SRC)/kernel/services.c \
+             $(SRC)/kernel/cmdshell.c \
              $(SRC)/kernel/desktop.c \
              $(SRC)/kernel/startmenu.c \
              $(SRC)/kernel/contextmenu.c \
@@ -114,8 +115,13 @@ C_SRCS := $(filter-out $(EXCLUDE_C),$(ALL_C))
 C_OBJS   := $(patsubst $(SRC)/kernel/%.c,$(BUILD)/%.o,$(C_SRCS))
 ASM_OBJS := $(patsubst $(SRC)/kernel/%.asm,$(BUILD)/%.o,$(ASM_SRCS))
 
+# v5.1: the crypto the kernel needs (SHA-512 for the entropy pool; the
+# ChaCha20 core is header-only). Vendored from OpenSSH, see lib/crypto.
+KCRYPTO_SRCS := lib/crypto/openssh/openbsd-compat/sha2.c lib/crypto/smol/util.c lib/crypto/smol/pbkdf2.c lib/crypto/smol/md4.c
+KCRYPTO_OBJS := $(patsubst %.c,$(BUILD)/kcrypto_%.o,$(notdir $(KCRYPTO_SRCS)))
+
 # entry.o must be FIRST so its .entry section ends up at the start of the binary.
-KERNEL_OBJS := $(BUILD)/entry.o $(filter-out $(BUILD)/entry.o,$(ASM_OBJS) $(C_OBJS))
+KERNEL_OBJS := $(BUILD)/entry.o $(filter-out $(BUILD)/entry.o,$(ASM_OBJS) $(C_OBJS)) $(KCRYPTO_OBJS)
 
 .DEFAULT_GOAL := all
 
@@ -132,7 +138,7 @@ KERNEL_OBJS := $(BUILD)/entry.o $(filter-out $(BUILD)/entry.o,$(ASM_OBJS) $(C_OB
 USER_DIR   := user
 USER_BUILD := $(BUILD)/user
 USER_APPS  := hello crashtest breakout calculator charmap clock hexview imageviewer life maze memorymatch minesweeper notepad paint pong reversi snake solitaire tetris tictactoe wordpad dosprompt
-USER_PROGS := hello_c cat guess primes wc libctest tcpget fetch
+USER_PROGS := hello_c cat guess primes wc libctest tcpget fetch diskstress
 USER_CFLAGS := -ffreestanding -fno-stack-protector -fno-pic -fno-pie -mno-red-zone \
                -fno-omit-frame-pointer -Wall -Wextra -Wshadow -O2 -nostdlib -fno-builtin \
                -ffunction-sections -fdata-sections \
@@ -142,7 +148,7 @@ USER_LIB_SRCS := $(filter-out $(USER_DIR)/lib/appmain.c,$(wildcard $(USER_DIR)/l
 USER_LIB_OBJS := $(patsubst $(USER_DIR)/lib/%.c,$(USER_BUILD)/lib_%.o,$(USER_LIB_SRCS))
 USER_LIBC_SRCS := $(filter-out $(USER_DIR)/libc/start.c,$(wildcard $(USER_DIR)/libc/*.c))
 USER_LIBC_OBJS := $(patsubst $(USER_DIR)/libc/%.c,$(USER_BUILD)/libc_%.o,$(USER_LIBC_SRCS))
-USER_HDRS := $(USER_DIR)/lib/kernel.h $(USER_DIR)/lib/wm.h $(USER_DIR)/lib/syscall.h include/smolos/abi.h $(wildcard $(USER_DIR)/include/*.h)
+USER_HDRS := $(USER_DIR)/lib/kernel.h $(USER_DIR)/lib/wm.h $(USER_DIR)/lib/syscall.h include/smolos/abi.h include/smolos/version.h $(wildcard $(USER_DIR)/include/*.h) $(wildcard $(USER_DIR)/include/sys/*.h)
 USER_RT_OBJS := $(USER_LIB_OBJS) $(USER_LIBC_OBJS)
 USER_ELFS := $(patsubst %,$(USER_BUILD)/%.elf,$(USER_APPS) $(USER_PROGS))
 APP_FLAGS_notepad := -DAPP_LAUNCH_FILE=notepad_open_file
@@ -191,8 +197,43 @@ $(USER_BUILD)/libc_start.o: $(USER_DIR)/libc/start.c $(USER_HDRS) | dirs
 $(foreach p,$(USER_PROGS),$(eval $(USER_BUILD)/$(p).elf: $(USER_BUILD)/$(p).prog.o $(USER_BUILD)/libc_start.o $(USER_BUILD)/crt0.o $(USER_RT_OBJS) $(USER_DIR)/user.ld ; \
 	$(LD) $(USER_LDFLAGS) -o $$@ $(USER_BUILD)/crt0.o $(USER_BUILD)/$(p).prog.o $(USER_BUILD)/libc_start.o $(USER_RT_OBJS) && cp $$@ $$@.dbg && $(OBJCOPY) --strip-all $$@))
 
+# v5.1: network daemons (user/daemons/<name>/*.c). They link the crypto
+# vendored from OpenSSH 9.9p2 (lib/crypto/openssh, unchanged files) and
+# SmolOS's own helpers (lib/crypto/smol), compiled for user space.
+USER_DAEMONS := sshd smbd
+UCRYPTO_SRCS := lib/crypto/openssh/chacha.c lib/crypto/openssh/poly1305.c \
+                lib/crypto/openssh/smult_curve25519_ref.c lib/crypto/openssh/ed25519.c \
+                lib/crypto/openssh/hash.c lib/crypto/openssh/cipher-chachapoly.c \
+                lib/crypto/openssh/openbsd-compat/sha2.c \
+                lib/crypto/openssh/openbsd-compat/md5.c lib/crypto/smol/util.c \
+                lib/crypto/smol/hmac.c lib/crypto/smol/md4.c lib/crypto/smol/pbkdf2.c
+UCRYPTO_OBJS := $(patsubst %,$(USER_BUILD)/crypto_%.o,$(basename $(notdir $(UCRYPTO_SRCS))))
+UCRYPTO_CFLAGS := $(USER_CFLAGS) -Ilib/crypto/compat -Ilib/crypto/openssh -Ilib/crypto/smol
+define UCRYPTO_RULE
+$(USER_BUILD)/crypto_$(basename $(notdir $(1))).o: $(1) | dirs
+	@mkdir -p $(USER_BUILD)
+	$$(CC) $$(UCRYPTO_CFLAGS) -Wno-shadow -Wno-sign-compare -Wno-unused-parameter -c $$< -o $$@
+endef
+$(foreach f,$(UCRYPTO_SRCS),$(eval $(call UCRYPTO_RULE,$(f))))
+DAEMON_HDRS := $(wildcard $(USER_DIR)/daemons/common/*.h) $(wildcard lib/crypto/compat/*.h) $(wildcard lib/crypto/smol/*.h)
+$(USER_BUILD)/daemon_%.o: $(USER_DIR)/daemons/common/%.c $(USER_HDRS) $(DAEMON_HDRS) | dirs
+	@mkdir -p $(USER_BUILD)
+	$(CC) $(UCRYPTO_CFLAGS) -I$(USER_DIR)/daemons/common -c $< -o $@
+DAEMON_COMMON_OBJS := $(patsubst $(USER_DIR)/daemons/common/%.c,$(USER_BUILD)/daemon_%.o,$(wildcard $(USER_DIR)/daemons/common/*.c))
+define DAEMON_RULE
+$(1)_SRCS := $$(wildcard $(USER_DIR)/daemons/$(1)/*.c)
+$(1)_OBJS := $$(patsubst $(USER_DIR)/daemons/$(1)/%.c,$(USER_BUILD)/$(1)_%.o,$$($(1)_SRCS)) $(DAEMON_COMMON_OBJS)
+$(USER_BUILD)/$(1)_%.o: $(USER_DIR)/daemons/$(1)/%.c $(USER_HDRS) $$(wildcard $(USER_DIR)/daemons/$(1)/*.h) $(DAEMON_HDRS) | dirs
+	@mkdir -p $(USER_BUILD)
+	$$(CC) $$(UCRYPTO_CFLAGS) -I$(USER_DIR)/daemons/$(1) -I$(USER_DIR)/daemons/common -c $$< -o $$@
+$(USER_BUILD)/$(1).elf: $$($(1)_OBJS) $(USER_BUILD)/libc_start.o $(USER_BUILD)/crt0.o $(USER_RT_OBJS) $(UCRYPTO_OBJS) $(USER_DIR)/user.ld
+	$$(LD) $$(USER_LDFLAGS) -o $$@ $(USER_BUILD)/crt0.o $$($(1)_OBJS) $(USER_BUILD)/libc_start.o $(USER_RT_OBJS) $(UCRYPTO_OBJS) && cp $$@ $$@.dbg && $$(OBJCOPY) --strip-all $$@
+endef
+$(foreach d,$(USER_DAEMONS),$(eval $(call DAEMON_RULE,$(d))))
+USER_ELFS += $(patsubst %,$(USER_BUILD)/%.elf,$(USER_DAEMONS))
+
 $(BUILD)/apps.pak: $(USER_ELFS) tools/mkpak.py
-	python3 tools/mkpak.py $@ $(foreach a,$(USER_APPS) $(USER_PROGS),$(a)=$(USER_BUILD)/$(a).elf)
+	python3 tools/mkpak.py $@ $(foreach a,$(USER_APPS) $(USER_PROGS) $(USER_DAEMONS),$(a)=$(USER_BUILD)/$(a).elf)
 
 .PHONY: all run run-img run-disk clean dirs apps
 
@@ -215,6 +256,16 @@ $(BUILD)/%.o: $(SRC)/kernel/%.asm | dirs
 	$(NASM) -f elf64 $< -o $@
 
 $(BUILD)/%.o: $(SRC)/kernel/%.c | dirs
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/kcrypto_sha2.o: lib/crypto/openssh/openbsd-compat/sha2.c | dirs
+	$(CC) $(CFLAGS) -DSHA2_SMALL -c $< -o $@
+
+$(BUILD)/kcrypto_util.o: lib/crypto/smol/util.c | dirs
+	$(CC) $(CFLAGS) -c $< -o $@
+$(BUILD)/kcrypto_pbkdf2.o: lib/crypto/smol/pbkdf2.c lib/crypto/smol/pbkdf2.h | dirs
+	$(CC) $(CFLAGS) -c $< -o $@
+$(BUILD)/kcrypto_md4.o: lib/crypto/smol/md4.c lib/crypto/smol/md4.h | dirs
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/kernel.elf: $(KERNEL_OBJS)
@@ -292,7 +343,6 @@ endif
 	    Docs/BOOT.TXT=iso_root/BOOT.TXT \
 	    Docs/LICENSE.TXT=iso_root/LICENSE.TXT \
 	    Docs/CHANGELOG.TXT=iso_root/CHANGELOG.TXT \
-	    www/index.html=iso_root/www/index.html \
 	    welcome.txt:"Welcome to SmolOS!\nSee Docs\\README.TXT for the layout.\n" \
 	    motd.txt:"FAT32 on IDE disk - your edits survive reboots.\n" \
 	    Documents/notes.txt:"My Documents\nSave your files here.\n"

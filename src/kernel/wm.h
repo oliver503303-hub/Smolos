@@ -133,6 +133,7 @@ void wm_msgbox(const char *title, const char *body);
 typedef void (*wm_input_done_t)(const char *text, void *user);
 void wm_prompt(const char *title, const char *prompt,
                const char *initial, wm_input_done_t done, void *user);
+void wm_prompt_password(const char *title, const char *prompt, wm_input_done_t done, void *user);   // v5.1
 
 // Right-click context menu (one global instance).
 void ctx_open(int x, int y);

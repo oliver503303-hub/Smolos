@@ -70,6 +70,7 @@ typedef struct {
     int      backlog;
     int      queue[16]; int qh, qn;
     task_t  *waiter;
+    uint32_t gen;            // v5.1: part of the listener id handed out
 } listener_t;
 
 static conn_t     g_c[TCP_MAX_CONNS];
@@ -414,6 +415,23 @@ static void park(task_t **slot) {
     *slot = 0;
 }
 
+// Listener ids carry a generation (id = gen * TCP_MAX_LISTEN + slot), so
+// an id stays dead after tcp_listen_close() even when the slot is reused
+// at once. Without it a task blocked in accept() on a closed listener
+// woke up, found the slot in use again (a restart on another port) and
+// kept serving it: every web-server restart leaked a task.
+static uint32_t g_lgen = 1;
+
+static listener_t *listener_of(int lid, int *slot) {
+    if (lid < TCP_MAX_LISTEN) return 0;
+    int i = lid % TCP_MAX_LISTEN;
+    uint32_t gen = (uint32_t)(lid / TCP_MAX_LISTEN);
+    listener_t *l = &g_l[i];
+    if (!l->used || l->gen != gen) return 0;
+    if (slot) *slot = i;
+    return l;
+}
+
 int tcp_listen(uint16_t port, int backlog) {
     if (port == 0) return -TCP_EINVAL;
     uint64_t irq = irq_save_cli();
@@ -421,22 +439,24 @@ int tcp_listen(uint16_t port, int backlog) {
     for (int i = 0; i < TCP_MAX_LISTEN; i++) if (!g_l[i].used) {
         memset(&g_l[i], 0, sizeof(g_l[i]));
         g_l[i].used = 1; g_l[i].port = port; g_l[i].backlog = backlog < 1 ? 1 : backlog > 16 ? 16 : backlog;
+        if (++g_lgen >= (1u << 20)) g_lgen = 1;
+        g_l[i].gen = g_lgen;
         irq_restore(irq);
-        return i;
+        return (int)(g_lgen * TCP_MAX_LISTEN) + i;
     }
     irq_restore(irq);
     return -TCP_ENOMEM;
 }
 
 void tcp_listen_close(int lid) {
-    if (lid < 0 || lid >= TCP_MAX_LISTEN) return;
     uint64_t irq = irq_save_cli();
-    listener_t *l = &g_l[lid];
-    if (l->used) {
+    int slot;
+    listener_t *l = listener_of(lid, &slot);
+    if (l) {
         // abort queued and half-open connections of this listener
         for (int i = 0; i < TCP_MAX_CONNS; i++) {
             conn_t *c = &g_c[i];
-            if (c->used && c->listener == lid && !c->accepted) {
+            if (c->used && c->listener == slot && !c->accepted) {
                 emit(c->rip, c->rport, c->lport, c->snd_nxt, c->rcv_nxt, F_RST | F_ACK, 0, 0, 0, 0);
                 release(c);
             }
@@ -449,15 +469,15 @@ void tcp_listen_close(int lid) {
 }
 
 int tcp_accept(int lid, int block) {
-    if (lid < 0 || lid >= TCP_MAX_LISTEN) return -TCP_EINVAL;
     uint64_t irq = irq_save_cli();
     for (;;) {
-        listener_t *l = &g_l[lid];
-        if (!l->used) { irq_restore(irq); return -TCP_EINVAL; }
+        int slot;
+        listener_t *l = listener_of(lid, &slot);
+        if (!l) { irq_restore(irq); return -TCP_EINVAL; }
         if (l->qn > 0) {
             int cid = l->queue[l->qh]; l->qh = (l->qh + 1) % 16; l->qn--;
             conn_t *c = &g_c[cid];
-            if (c->used && c->listener == lid) { c->accepted = 1; c->listener = -1; irq_restore(irq); return cid; }
+            if (c->used && c->listener == slot) { c->accepted = 1; c->listener = -1; irq_restore(irq); return cid; }
             continue;
         }
         if (!block) { irq_restore(irq); return -TCP_EAGAIN; }
@@ -581,6 +601,15 @@ int tcp_info(int idx, int *cid, int *state, uint32_t *rip, uint16_t *rport, uint
     *cid = idx; *state = c->state; *rip = c->rip; *rport = c->rport; *lport = c->lport; *rxq = c->rx_len; *txq = c->tx_len;
     return 0;
 }
+// v5.1 (SYS_POLL): connections waiting in accept(), or -1 for a dead listener id.
+int tcp_listen_pending(int lid) {
+    uint64_t irq = irq_save_cli();
+    listener_t *l = listener_of(lid, 0);
+    int n = l ? l->qn : -1;
+    irq_restore(irq);
+    return n;
+}
+
 int tcp_listen_info(int idx, uint16_t *port, int *queued) {
     if (idx < 0 || idx >= TCP_MAX_LISTEN || !g_l[idx].used) return -1;
     *port = g_l[idx].port; *queued = g_l[idx].qn;

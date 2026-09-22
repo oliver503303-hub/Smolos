@@ -860,3 +860,67 @@ them from taking the kernel down:
   (`tools/fuzz_netproto.c`): random and mutated segments, half of them
   aimed at live connections with correct sequence numbers, under ASan
   and UBSan.
+
+## v5.1 — network services that accept logins
+
+Web hosting, file sharing (SMB2) and a remote shell (SSH) are the first
+parts of SmolOS that a stranger on the network can talk to and try to
+log in to. The rules they follow:
+
+- **Everything is off until switched on.** Control Panel > Web Hosting,
+  File Sharing and Remote Shell (and Network Services) are the switches;
+  `C:\system\services.cfg` remembers them. The ping reply stays on so a
+  LAN scan still finds the PC.
+- **The servers are user processes, not kernel code.** `sshd` and `smbd`
+  (in `user/daemons/`) run in ring 3 with their own address spaces and
+  reach the kernel only through system calls. A bug in a protocol parser
+  ends that program, not SmolOS; Network Services shows it as stopped.
+  Both parse input with bounds-checked readers and were fuzzed under
+  ASan/UBSan on the host (`tools/daemon_host.c`, `tools/fuzz_sshd.py`,
+  `tools/fuzz_smbd.py`) and against SmolOS in QEMU.
+- **The cryptography is not home-made.** Key exchange, host key and
+  packet cipher of SSH are OpenSSH's own files, copied unchanged from
+  the signed 9.9p2 release (`lib/crypto/README.txt` lists every file and
+  its checksum). The few SmolOS pieces (MD4, HMAC, PBKDF2) are checked
+  against RFC test vectors (`tools/test_crypto.c`).
+- **Randomness is a real CSPRNG** (`rand.c`): OpenBSD's arc4random
+  construction (ChaCha20, re-keyed from its own output) fed by a SHA-512
+  pool of TSC jitter at boot, the timing of every interrupt, and RDRAND
+  when the CPU has it. Before v5.1 it was a seeded xorshift, which would
+  have made SSH keys and NTLM challenges guessable. The SSH host key is
+  made only once the pool reports enough input (or after a minute).
+- **Passwords are never stored in a reversible or fast form.** The
+  account password is PBKDF2-SHA256 with a random salt and 50000
+  rounds; older `setup.cfg` files are upgraded at the next logon. The
+  SMB sharing password is a separate password whose NT hash (what NTLM
+  needs) is kept in `C:\system\smb\smb.cfg`; `C:\system` is never
+  reachable over SMB (checked on every path, in any letter case, and
+  hidden from listings), and the web server serves only `C:\www`.
+- **Logins are slowed down, not just counted.** Each wrong password is
+  answered after 2 s without holding up other clients; 3 failures end a
+  connection; an address with 6 failures in 10 minutes is refused for
+  10 minutes. SSH needs an account password (or a key in
+  `authorized_keys`); an account without a password cannot log in over
+  the network at all. SMB has no guest or anonymous logon and accepts
+  only NTLMv2.
+- **Integrity on the wire.** SSH uses chacha20-poly1305 with OpenSSH's
+  "strict KEX" against the Terrapin attack. SMB signs every message
+  (HMAC-SHA256) and refuses unsigned or badly signed requests; the NTLM
+  MIC and the SPNEGO mechListMIC are verified.
+- **Remote users get the Terminal, nothing more.** SSH offers the same
+  command shell as the Terminal window (`cmdshell.c`, `SYS_SHELL`) minus
+  the commands that open desktop windows. No port forwarding, no agent
+  or X11 forwarding, no SFTP, one session per connection.
+- **A program can be ended safely in the middle of a system call.**
+  Before v5.1, `proc_kill` dropped a task wherever it was; a program
+  killed while its system call held the file-system lock (or the window
+  manager's) left that lock taken and every later file access hung.
+  Now a kill that lands inside such a call is deferred until the call
+  returns (`proc_call_begin/end` around every syscall); calls that hold
+  no lock (sleeping, waiting for the network, waiting for events) end
+  at once. `tools/qemu_kill.txt` kills a disk-bound program five times
+  and checks the file system afterwards. Switching a server off uses
+  the same path.
+- **Timeouts compare time safely.** Both servers first computed
+  `now - t` with `t` read after `now`, which wrapped around and closed
+  fresh connections as "idle for 15 minutes"; `since()` clamps it.
