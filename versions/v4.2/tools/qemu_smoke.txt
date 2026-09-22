@@ -1,0 +1,61 @@
+sleep 9
+key ret
+wait login ok 60
+sleep 4
+home
+move 714 533
+click
+sleep 1
+move 50 753
+click
+sleep 1
+move 100 458
+click
+sleep 2
+type Hello from SmolOS 3.0!
+key ret
+type Typed into Notepad on the XP-style desktop.
+sleep 1
+shot 22_notepad_typed
+move 50 753
+click
+sleep 1
+move 100 602
+click
+sleep 2
+shot 23_minesweeper
+move 50 753
+click
+sleep 1
+move 100 566
+click
+sleep 2
+move 50 753
+click
+sleep 1
+move 290 528
+click
+sleep 2
+shot 24_many_windows
+move 50 753
+click
+sleep 1
+move 300 720
+click
+sleep 2
+shot 25_turnoff_dialog
+key esc
+sleep 1
+move 50 753
+click
+sleep 1
+move 290 554
+sleep 1
+shot 26_games_submenu
+move 470 470
+sleep 1
+click
+sleep 2
+shot 27_game_opened
+sleep 45
+shot 28_after_soak

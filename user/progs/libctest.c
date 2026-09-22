@@ -88,6 +88,78 @@ static void test_stdio(void) {
     CHECK(fopen("does-not-exist.txt", "r") == 0 && errno == ENOENT);
 }
 
+#include <dirent.h>
+#include <sys/stat.h>
+#include <unistd.h>
+static void test_files2(void) {
+    // v5.0: folders, paths, big files, dirent, stat
+    struct stat st;
+    rmdir("libctest.d/sub"); remove("libctest.d/big.bin"); remove("libctest.d/renamed.txt"); remove("libctest.d/small.txt"); rmdir("libctest.d");
+    CHECK(mkdir("libctest.d", 0777) == 0);
+    CHECK(mkdir("libctest.d/sub", 0777) == 0);
+    CHECK(mkdir("libctest.d", 0777) < 0 && errno == EEXIST);
+    CHECK(stat("libctest.d", &st) == 0 && S_ISDIR(st.st_mode));
+    FILE *f = fopen("libctest.d\\small.txt", "w"); CHECK(f != 0);
+    if (f) { fputs("small file in a folder\n", f); fclose(f); }
+    CHECK(rename("libctest.d/small.txt", "libctest.d/renamed.txt") == 0);
+    CHECK(stat("libctest.d/small.txt", &st) < 0 && stat("C:\\libctest.d\\renamed.txt", &st) == 0 && st.st_size == 23);
+    // a 1 MiB file with a pattern, written in odd chunks, read back and checksummed
+    f = fopen("libctest.d/big.bin", "wb"); CHECK(f != 0);
+    unsigned long sum = 0;
+    if (f) {
+        unsigned char chunk[3001];
+        unsigned long written = 0;
+        for (int i = 0; i < 350; i++) {
+            for (int k = 0; k < 3001; k++) { chunk[k] = (unsigned char)((i * 7 + k * 13) & 0xFF); sum += chunk[k]; }
+            CHECK(fwrite(chunk, 1, 3001, f) == 3001);
+            written += 3001;
+        }
+        CHECK(fclose(f) == 0);
+        CHECK(stat("libctest.d/big.bin", &st) == 0 && st.st_size == written);
+        f = fopen("libctest.d/big.bin", "rb"); CHECK(f != 0);
+        if (f) {
+            unsigned long sum2 = 0, total = 0; unsigned char buf[4096]; size_t n;
+            while ((n = fread(buf, 1, sizeof(buf), f)) > 0) { for (size_t k = 0; k < n; k++) sum2 += buf[k]; total += n; }
+            CHECK(total == written && sum2 == sum);
+            CHECK(fseek(f, 700000, SEEK_SET) == 0 && fgetc(f) == (int)(unsigned char)(((700000 / 3001) * 7 + (700000 % 3001) * 13) & 0xFF));
+            CHECK(fseek(f, -1, SEEK_END) == 0 && ftell(f) == (long)written - 1);
+            fclose(f);
+        }
+        // overwrite in the middle with r+
+        f = fopen("libctest.d/big.bin", "r+b"); CHECK(f != 0);
+        if (f) { CHECK(fseek(f, 12345, SEEK_SET) == 0); CHECK(fwrite("HELLO", 1, 5, f) == 5); fclose(f); }
+        f = fopen("libctest.d/big.bin", "rb");
+        if (f) { char five[6] = {0}; fseek(f, 12345, SEEK_SET); CHECK(fread(five, 1, 5, f) == 5 && !strcmp(five, "HELLO")); CHECK(stat("libctest.d/big.bin", &st) == 0 && st.st_size == written); fclose(f); }
+    }
+    // dirent
+    DIR *d = opendir("libctest.d"); CHECK(d != 0);
+    int seen_sub = 0, seen_big = 0, seen_ren = 0, count = 0;
+    if (d) {
+        struct dirent *e;
+        while ((e = readdir(d))) {
+            count++;
+            if (!strcmp(e->d_name, "sub") && e->d_type == DT_DIR) seen_sub = 1;
+            if (!strcmp(e->d_name, "big.bin") && e->d_type == DT_REG && e->d_size == 350UL * 3001) seen_big = 1;
+            if (!strcmp(e->d_name, "renamed.txt")) seen_ren = 1;
+        }
+        closedir(d);
+    }
+    CHECK(count == 3 && seen_sub && seen_big && seen_ren);
+    // cwd
+    char cwd[128];
+    CHECK(getcwd(cwd, sizeof(cwd)) != 0 && !strcmp(cwd, "C:\\"));
+    CHECK(chdir("libctest.d/sub") == 0 && getcwd(cwd, sizeof(cwd)) && !strcmp(cwd, "C:\\libctest.d\\sub"));
+    f = fopen("..\\renamed.txt", "r"); CHECK(f != 0); if (f) fclose(f);
+    CHECK(chdir("C:\\") == 0);
+    CHECK(rmdir("libctest.d") < 0 && errno == ENOTEMPTY);
+    // long names survive
+    f = fopen("libctest.d/A long file name with spaces.txt", "w"); CHECK(f != 0); if (f) { fputs("lfn", f); fclose(f); }
+    CHECK(stat("libctest.d/a LONG FILE name WITH spaces.TXT", &st) == 0 && st.st_size == 3);
+    CHECK(remove("libctest.d/A long file name with spaces.txt") == 0);
+    // keep libctest.d/big.bin and renamed.txt for the host-side check; remove the rest
+    CHECK(rmdir("libctest.d/sub") == 0);
+}
+
 static void test_time(void) {
     time_t t = time(0); CHECK(t > 1600000000L);
     time_t fixed = 1700000000L;                       // 2023-11-14 22:13:20 UTC, a Tuesday
@@ -100,7 +172,7 @@ static void test_time(void) {
 int main(void) {
     printf("SmolOS libc self-test\n");
     struct { const char *name; void (*fn)(void); } groups[] = {
-        {"string/ctype", test_string}, {"stdlib/heap", test_stdlib}, {"stdio/files", test_stdio}, {"time/assert", test_time},
+        {"string/ctype", test_string}, {"stdlib/heap", test_stdlib}, {"stdio/files", test_stdio}, {"folders/big", test_files2}, {"time/assert", test_time},
     };
     for (unsigned i = 0; i < sizeof(groups) / sizeof(groups[0]); i++) {
         int before = g_fail;

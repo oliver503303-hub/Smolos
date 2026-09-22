@@ -125,3 +125,35 @@ void rtc_init(void) {
     kprintf("[rtc] %04d-%02d-%02d %02d:%02d:%02d\n",
             t.year, t.month, t.day, t.hour, t.minute, t.second);
 }
+
+// v5.0: set the CMOS clock from unix seconds (UTC). Used by the NTP
+// client. Writes in the format the RTC is running (BCD/binary, 24 h).
+static uint8_t bin_to_bcd(uint8_t v) { return (uint8_t)(((v / 10) << 4) | (v % 10)); }
+static void cmos_write(uint8_t reg, uint8_t v) { outb(CMOS_ADDR, reg & 0x7F); outb(CMOS_DATA, v); }
+void rtc_set_unix(uint64_t unix_secs) {
+    // civil from days (Howard Hinnant)
+    int64_t days = (int64_t)(unix_secs / 86400);
+    uint32_t rem = (uint32_t)(unix_secs % 86400);
+    int64_t z = days + 719468;
+    int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    uint64_t doe = (uint64_t)(z - era * 146097);
+    uint64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    int64_t y = (int64_t)yoe + era * 400;
+    uint64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    uint64_t mp = (5 * doy + 2) / 153;
+    uint32_t d = (uint32_t)(doy - (153 * mp + 2) / 5 + 1);
+    uint32_t m = (uint32_t)(mp < 10 ? mp + 3 : mp - 9);
+    if (m <= 2) y++;
+    uint8_t sec = (uint8_t)(rem % 60), min = (uint8_t)(rem / 60 % 60), hour = (uint8_t)(rem / 3600);
+    uint8_t status_b = cmos_read(0x0B);
+    int bcd = !(status_b & 0x04);
+    cmos_write(0x0B, status_b | 0x80);                       // SET: halt updates
+    cmos_write(0x00, bcd ? bin_to_bcd(sec) : sec);
+    cmos_write(0x02, bcd ? bin_to_bcd(min) : min);
+    cmos_write(0x04, bcd ? bin_to_bcd(hour) : hour);          // 24 h (bit 1 of status B forced below)
+    cmos_write(0x07, bcd ? bin_to_bcd((uint8_t)d) : (uint8_t)d);
+    cmos_write(0x08, bcd ? bin_to_bcd((uint8_t)m) : (uint8_t)m);
+    cmos_write(0x09, bcd ? bin_to_bcd((uint8_t)(y % 100)) : (uint8_t)(y % 100));
+    cmos_write(0x32, bcd ? bin_to_bcd((uint8_t)(y / 100)) : (uint8_t)(y / 100));
+    cmos_write(0x0B, (uint8_t)((status_b & ~0x80) | 0x02));  // run again, 24-hour mode
+}

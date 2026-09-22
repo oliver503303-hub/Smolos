@@ -26,6 +26,8 @@
 // with the PIT and keyboard IRQs on (kbd_getc blocks with hlt).
 
 #include "kernel.h"
+#include "vfs.h"
+#include "fat32.h"
 #include "io.h"
 #include "smolos/version.h"
 
@@ -35,8 +37,8 @@
 #define LAY_STAGE2_BYTES  (32 * 1024)
 #define LAY_KERNEL_LBA    68             // byte 34816
 #define LAY_KERNEL_MAX    (574 * 1024)
-#define LAY_PART1_LBA     2048
-#define LAY_PACK_LBA      18561          // v4.0: app pack right after the SmolFS data area
+#define LAY_PACK_LBA      2048           // v5.0: app pack (up to 2 MiB) right after the boot area
+#define LAY_PART1_LBA     6144           // v5.0: FAT32 partition from 3 MiB to the end of the disk
 #define LAY_MIN_SECTORS   (2177 + 16384) // SmolFS superblock + inodes + 8 MiB data
 
 // ---- where this boot left the pristine images ----
@@ -174,7 +176,7 @@ typedef struct {
     int      present;
     uint32_t sectors;
     char     model[41];
-    int      has_smolfs;     // superblock magic at LBA 2048
+    int      has_smolfs;     // a SmolOS volume (FAT32 boot sector labelled SMOLOS) at LAY_PART1_LBA
     int      has_boot;       // SMOLKERN header at the kernel LBA
 } disk_t;
 
@@ -186,8 +188,7 @@ static void probe_disk(disk_t *d) {
     strncpy(d->model, ata_model(), sizeof(d->model) - 1);
     uint8_t buf[512];
     if (d->sectors > LAY_PART1_LBA && ata_read_sectors(LAY_PART1_LBA, 1, buf) == 0) {
-        uint64_t magic; memcpy(&magic, buf, 8);
-        d->has_smolfs = magic == 0x5346534F4C4F4D53ULL;
+        d->has_smolfs = buf[510] == 0x55 && buf[511] == 0xAA && !memcmp(buf + 82, "FAT32   ", 8);
     }
     if (d->sectors > LAY_KERNEL_LBA && ata_read_sectors(LAY_KERNEL_LBA, 1, buf) == 0)
         d->has_boot = memcmp(buf, KH_MAGIC, 8) == 0;
@@ -233,7 +234,7 @@ static int write_mbr(const payload_t *p, uint32_t disk_sectors, int row) {
     uint8_t *e = mbr + 446;
     memset(e, 0, 64);
     e[0] = 0x00; e[1] = 0x00; e[2] = 0x02; e[3] = 0x00;
-    e[4] = 0xDA; e[5] = 0xFE; e[6] = 0xFF; e[7] = 0xFF;
+    e[4] = 0x0C; e[5] = 0xFE; e[6] = 0xFF; e[7] = 0xFF;     // 0x0C = FAT32 (LBA)
     uint32_t lba = LAY_PART1_LBA;
     memcpy(e + 8, &lba, 4);
     memcpy(e + 12, &len, 4);
@@ -265,8 +266,12 @@ typedef struct { const char *name; const char *text; } setup_doc_t;
 extern const setup_doc_t setup_docs[] __attribute__((weak));
 extern const int setup_docs_count __attribute__((weak));
 
+static int seed_write(const char *path, const void *data, uint32_t n) { return vfs_write_file(path, data, n) < 0 ? -1 : 0; }
 static int seed_files(int row) {
-    if (sfs_mount() != 0) return -1;
+    if (fat_mount(LAY_PART1_LBA, 0) != 0) return -1;
+    vfs_init();
+    if (!vfs_uses_disk()) return -1;
+    vfs_mkdir_p("/Documents"); vfs_mkdir_p("/www"); vfs_mkdir_p("/system"); vfs_mkdir_p("/Docs");
     int total = 3 + (&setup_docs_count ? setup_docs_count : 0), done = 0;
     char ver[96];
     ksnprintf(ver, sizeof(ver), "SmolOS v%s\ninstalled by Setup\nflavour: %s\n",
@@ -276,27 +281,32 @@ static int seed_files(int row) {
 #else
               "xp");
 #endif
-    if (sfs_write("VERSION.TXT", ver, (uint32_t)strlen(ver)) < 0) return -2;
+    if (seed_write("/VERSION.TXT", ver, (uint32_t)strlen(ver)) < 0) return -2;
     progress_box(row, "Copying files", ++done * 100 / total);
     const char *welcome = "Welcome to SmolOS!\nThis disk was set up by SmolOS Setup.\n"
                           "See README.TXT for the layout.\n";
-    if (sfs_write("welcome.txt", welcome, (uint32_t)strlen(welcome)) < 0) return -2;
+    if (seed_write("/welcome.txt", welcome, (uint32_t)strlen(welcome)) < 0) return -2;
     progress_box(row, "Copying files", ++done * 100 / total);
-    const char *motd = "SmolFS on IDE disk - your edits survive reboots.\n";
-    if (sfs_write("motd", motd, (uint32_t)strlen(motd)) < 0) return -2;
+    const char *motd = "FAT32 on IDE disk - your edits survive reboots.\n";
+    if (seed_write("/motd.txt", motd, (uint32_t)strlen(motd)) < 0) return -2;
+    const char *index_html = "<html><head><title>SmolOS</title></head><body style=\"font-family:sans-serif\">"
+                             "<h1>SmolOS web server</h1><p>This page is C:\\www\\index.html on the SmolOS disk. "
+                             "Edit it in the text editor.</p></body></html>\n";
+    if (seed_write("/www/index.html", index_html, (uint32_t)strlen(index_html)) < 0) return -2;
+    const char *notes = "My Documents\nSave your files here.\n";
+    if (seed_write("/Documents/notes.txt", notes, (uint32_t)strlen(notes)) < 0) return -2;
     progress_box(row, "Copying files", ++done * 100 / total);
     if (&setup_docs_count) {
         for (int i = 0; i < setup_docs_count; i++) {
-            if (sfs_write(setup_docs[i].name, setup_docs[i].text,
-                          (uint32_t)strlen(setup_docs[i].text)) < 0) return -2;
+            char path[80]; ksnprintf(path, sizeof(path), "/Docs/%s", setup_docs[i].name);
+            if (seed_write(path, setup_docs[i].text, (uint32_t)strlen(setup_docs[i].text)) < 0) return -2;
             progress_box(row, "Copying files", ++done * 100 / total);
         }
     }
     // First-boot marker: the installed system's first boot runs the
     // account screen and rewrites this file.
     const char *cfg = "firstboot=1\ncomputer=SMOLOS-PC\nuser=\npwhash=\n";
-    if (sfs_write("setup.cfg", cfg, (uint32_t)strlen(cfg)) < 0) return -2;
-    sfs_sync_clean();
+    if (seed_write("/system/setup.cfg", cfg, (uint32_t)strlen(cfg)) < 0) return -2;
     return 0;
 }
 
@@ -386,7 +396,7 @@ static int screen_disk(const disk_t *d, int repair) {
     r++;
     if (repair) {
         r = para(2, r, g_cols - 4, "Repair: Setup will rewrite the master boot record, stage2 and "
-                 "the kernel. The SmolFS partition and every file on it are left alone.", COL_TXT);
+                 "the kernel. The FAT32 partition and every file on it are left alone.", COL_TXT);
     } else if (d->has_smolfs) {
         r = para(2, r, g_cols - 4, "WARNING: this disk already contains a SmolFS file system. "
                  "Setup will create a new partition table, format the partition and "
@@ -399,8 +409,8 @@ static int screen_disk(const disk_t *d, int repair) {
         }
     } else {
         r = para(2, r, g_cols - 4, "Setup will create a partition table, write the boot code and "
-                 "kernel, and format the partition with the SmolFS file system "
-                 "(128 files, 8 MB of data).", COL_TXT);
+                 "kernel, and format the partition with the FAT32 file system "
+                 "(folders, long names, files of any size; readable by other systems).", COL_TXT);
     }
     for (;;) {
         char c = wait_key();
@@ -452,13 +462,14 @@ static const char *do_install(const payload_t *p, const disk_t *d, int repair) {
         kprintf("[setup] app pack written (%u bytes)\n", (unsigned)pb);
     }
     if (!repair) {
-        progress_box(box, "Formatting the partition (SmolFS)", 0);
-        if (sfs_mkfs() != 0) return "formatting the SmolFS partition failed";
-        progress_box(box, "Formatting the partition (SmolFS)", 100);
-        kprintf("[setup] SmolFS formatted\n");
+        progress_box(box, "Formatting the partition (FAT32)", 0);
+        if (d->sectors <= LAY_PART1_LBA + 4096 || fat_mkfs(LAY_PART1_LBA, d->sectors - LAY_PART1_LBA, "SMOLOS") != 0)
+            return "formatting the FAT32 partition failed";
+        progress_box(box, "Formatting the partition (FAT32)", 100);
+        kprintf("[setup] FAT32 formatted\n");
         progress_box(box, "Copying files", 0);
         int e = seed_files(box);
-        if (e != 0) return "copying the starter files to SmolFS failed";
+        if (e != 0) return "copying the starter files to the disk failed";
         kprintf("[setup] files seeded\n");
     }
     progress_box(box, "Done", 100);
@@ -571,7 +582,7 @@ static uint64_t parse_hex(const char *s) {
 }
 static void cfg_load(void) {
     char buf[512];
-    int n = fs_read("setup.cfg", buf, sizeof(buf) - 1);
+    int n = fs_read("/system/setup.cfg", buf, sizeof(buf) - 1);
     g_have_cfg = 0; g_firstboot = 0; g_account[0] = 0; g_pwhash = 0;
     if (n <= 0) return;
     buf[n] = 0;
@@ -604,7 +615,7 @@ static int cfg_save(void) {
     char buf[256];
     ksnprintf(buf, sizeof(buf), "firstboot=0\ncomputer=%s\nuser=%s\npwhash=%lx\n",
               g_computer, g_account, (unsigned long)g_pwhash);
-    return fs_write("setup.cfg", buf, (uint32_t)strlen(buf));
+    return fs_write("/system/setup.cfg", buf, (uint32_t)strlen(buf));
 }
 
 // Three fields, Tab/Enter to move on, Enter on the last one finishes.

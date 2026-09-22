@@ -4,11 +4,10 @@
 //   stdout / stdin  the program's console window (console.c), created
 //                   on first use so a program that never prints never
 //                   opens one;
-//   stderr          the kernel serial log (SYS_WRITE);
-//   files           SmolOS files are name-based and small (the kernel
-//                   hands us whole files), so a FILE is an in-memory
-//                   copy: "r" loads it, "w"/"a" buffer writes and the
-//                   whole thing is written back on fclose()/fflush().
+//   stderr          the kernel serial log (SYS_WRITE) and the console;
+//   files           v5.0: real descriptors on the FAT32 volume
+//                   (SYS_OPEN2/PREAD/PWRITE/LSEEK), buffered 4 KiB at a
+//                   time, any size, paths with folders.
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,20 +21,24 @@
 #define F_CONSOLE_IN  2
 #define F_SERIAL      3
 #define F_FILE        4
-#define FILE_MAX      (48 * 1024)      // SmolFS per-file cap is 50 KiB
+#define FBUF          4096
 
 struct _FILE {
     int      kind;
-    char     name[32];
-    uint8_t *buf;
-    size_t   len, cap, pos;
-    int      writable, dirty, eof, err;
+    int      fd;
+    uint8_t *buf;          // FBUF bytes
+    size_t   len;          // valid bytes in buf (read mode) / pending bytes (write mode)
+    size_t   pos;          // read cursor inside buf
+    int      writing;      // buffer holds unwritten data
+    long     fpos;         // file position of buf[0]
+    int      readable, writable, append;
+    int      eof, err;
     int      unget;
 };
 
-static FILE g_stdin  = { F_CONSOLE_IN, "", 0, 0, 0, 0, 0, 0, 0, 0, -1 };
-static FILE g_stdout = { F_CONSOLE_OUT, "", 0, 0, 0, 0, 1, 0, 0, 0, -1 };
-static FILE g_stderr = { F_SERIAL, "", 0, 0, 0, 0, 1, 0, 0, 0, -1 };
+static FILE g_stdin  = { F_CONSOLE_IN,  0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1 };
+static FILE g_stdout = { F_CONSOLE_OUT, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, -1 };
+static FILE g_stderr = { F_SERIAL,      2, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, -1 };
 FILE *stdin = &g_stdin, *stdout = &g_stdout, *stderr = &g_stderr;
 
 // console.c
@@ -178,18 +181,6 @@ int printf(const char *fmt, ...) { va_list ap; va_start(ap, fmt); int n = vfprin
 // ----------------------------------------------------------------------
 // output
 // ----------------------------------------------------------------------
-static int file_grow(FILE *f, size_t need) {
-    if (need <= f->cap) return 0;
-    size_t nc = f->cap ? f->cap * 2 : 1024;
-    while (nc < need) nc *= 2;
-    if (nc > FILE_MAX) nc = FILE_MAX;
-    if (need > nc) { errno = ENOSPC; f->err = 1; return -1; }
-    uint8_t *nb = (uint8_t *)realloc(f->buf, nc);
-    if (!nb) { errno = ENOMEM; f->err = 1; return -1; }
-    f->buf = nb; f->cap = nc;
-    return 0;
-}
-
 // stdout is line buffered: the console repaints its window when it is
 // handed text, so bytes are collected until a newline (or 1 KiB) and
 // pushed in one go. Reading stdin and exit() flush first.
@@ -212,6 +203,30 @@ static void con_put(const char *p, size_t n) {
 }
 void __libc_stdout_flush(void) { con_flush(); }
 
+static void set_errno_from(int64_t r) { errno = r < 0 ? (int)-r : 0; }
+
+// Write the pending buffer of a file stream.
+static int file_flush(FILE *f) {
+    if (!f->writing || f->len == 0) { f->writing = 0; return 0; }
+    size_t done = 0;
+    while (done < f->len) {
+        int64_t w = sys_pwrite(f->fd, f->buf + done, f->len - done);
+        if (w <= 0) { set_errno_from(w ? w : -EIO); f->err = 1; f->len = 0; f->writing = 0; return EOF; }
+        done += (size_t)w;
+    }
+    f->fpos += (long)f->len;
+    f->len = 0; f->pos = 0; f->writing = 0;
+    return 0;
+}
+// Drop a read-ahead buffer, moving the kernel position to the logical one.
+static int file_drop_read(FILE *f) {
+    if (f->writing || f->len == 0) return 0;
+    long logical = f->fpos + (long)f->pos;
+    if (sys_lseek(f->fd, logical, SEEK_SET) < 0) return -1;
+    f->fpos = logical; f->len = 0; f->pos = 0;
+    return 0;
+}
+
 size_t fwrite(const void *buf, size_t size, size_t n, FILE *f) {
     size_t bytes = size * n;
     if (!f || bytes == 0) return 0;
@@ -226,14 +241,27 @@ size_t fwrite(const void *buf, size_t size, size_t n, FILE *f) {
             con_flush();
             return n;
         }
-        case F_FILE:
+        case F_FILE: {
             if (!f->writable) { errno = EBADF; f->err = 1; return 0; }
-            if (file_grow(f, f->pos + bytes) < 0) return 0;
-            memcpy(f->buf + f->pos, buf, bytes);
-            f->pos += bytes;
-            if (f->pos > f->len) f->len = f->pos;
-            f->dirty = 1;
+            if (!f->writing && file_drop_read(f) < 0) { f->err = 1; return 0; }
+            f->writing = 1;
+            const uint8_t *p = (const uint8_t *)buf; size_t left = bytes;
+            while (left) {
+                if (f->len == FBUF && file_flush(f) < 0) return (bytes - left) / (size ? size : 1);
+                if (f->len == 0 && left >= FBUF) {
+                    // big write: straight through
+                    int64_t w = sys_pwrite(f->fd, p, left);
+                    if (w <= 0) { set_errno_from(w ? w : -EIO); f->err = 1; return (bytes - left) / (size ? size : 1); }
+                    f->fpos += (long)w; p += w; left -= (size_t)w;
+                    continue;
+                }
+                size_t c = FBUF - f->len; if (c > left) c = left;
+                memcpy(f->buf + f->len, p, c);
+                f->len += c; p += c; left -= c;
+                f->writing = 1;
+            }
             return n;
+        }
         default: errno = EBADF; return 0;
     }
 }
@@ -246,23 +274,31 @@ int puts(const char *s) { fputs(s, stdout); return fputc('\n', stdout) == '\n' ?
 int fflush(FILE *f) {
     if (!f) { fflush(stdout); return 0; }
     if (f->kind == F_CONSOLE_OUT || f->kind == F_SERIAL) { con_flush(); return 0; }
-    if (f->kind == F_FILE && f->dirty) {
-        if (sys_fswrite(f->name, f->buf ? f->buf : (const uint8_t *)"", f->len) < 0) { errno = EIO; f->err = 1; return EOF; }
-        f->dirty = 0;
-    }
+    if (f->kind == F_FILE) return file_flush(f);
     return 0;
 }
 
 // ----------------------------------------------------------------------
 // input
 // ----------------------------------------------------------------------
+static int file_fill(FILE *f) {
+    if (f->writing && file_flush(f) < 0) return -1;
+    f->fpos += (long)f->len;
+    f->len = 0; f->pos = 0;
+    int64_t r = sys_pread(f->fd, f->buf, FBUF);
+    if (r < 0) { set_errno_from(r); f->err = 1; return -1; }
+    if (r == 0) { f->eof = 1; return -1; }
+    f->len = (size_t)r;
+    return 0;
+}
 int fgetc(FILE *f) {
     if (!f) return EOF;
     if (f->unget >= 0) { int c = f->unget; f->unget = -1; return c; }
     switch (f->kind) {
         case F_CONSOLE_IN: { con_flush(); int c = console_getc(); if (c < 0) { f->eof = 1; return EOF; } return c; }
         case F_FILE:
-            if (f->pos >= f->len) { f->eof = 1; return EOF; }
+            if (!f->readable) { errno = EBADF; return EOF; }
+            if (f->writing || f->pos >= f->len) { if (file_fill(f) < 0) return EOF; }
             return f->buf[f->pos++];
         default: return EOF;
     }
@@ -288,11 +324,27 @@ size_t fread(void *buf, size_t size, size_t n, FILE *f) {
     uint8_t *p = (uint8_t *)buf;
     if (!f || bytes == 0) return 0;
     if (f->kind == F_FILE) {
-        size_t avail = f->pos < f->len ? f->len - f->pos : 0;
-        got = bytes < avail ? bytes : avail;
-        memcpy(p, f->buf + f->pos, got);
-        f->pos += got;
-        if (got < bytes) f->eof = 1;
+        if (!f->readable) { errno = EBADF; return 0; }
+        if (f->unget >= 0) { p[got++] = (uint8_t)f->unget; f->unget = -1; }
+        if (f->writing && file_flush(f) < 0) return got / (size ? size : 1);
+        while (got < bytes) {
+            if (f->pos < f->len) {
+                size_t c = f->len - f->pos; if (c > bytes - got) c = bytes - got;
+                memcpy(p + got, f->buf + f->pos, c);
+                f->pos += c; got += c;
+                continue;
+            }
+            if (bytes - got >= FBUF) {
+                // big read: straight through
+                f->fpos += (long)f->len; f->len = 0; f->pos = 0;
+                int64_t r = sys_pread(f->fd, p + got, bytes - got);
+                if (r < 0) { set_errno_from(r); f->err = 1; break; }
+                if (r == 0) { f->eof = 1; break; }
+                f->fpos += (long)r; got += (size_t)r;
+                continue;
+            }
+            if (file_fill(f) < 0) break;
+        }
     } else {
         while (got < bytes) { int c = fgetc(f); if (c == EOF) break; p[got++] = (uint8_t)c; }
     }
@@ -302,51 +354,72 @@ size_t fread(void *buf, size_t size, size_t n, FILE *f) {
 // ----------------------------------------------------------------------
 // files
 // ----------------------------------------------------------------------
-FILE *fopen(const char *name, const char *mode) {
-    if (!name || !mode) { errno = EINVAL; return 0; }
+FILE *fdopen(int fd, const char *mode) {
+    if (fd < 0 || !mode) { errno = EINVAL; return 0; }
     FILE *f = (FILE *)calloc(1, sizeof(FILE));
     if (!f) return 0;
-    f->kind = F_FILE; f->unget = -1;
-    strncpy(f->name, name, sizeof(f->name) - 1);
+    f->buf = (uint8_t *)malloc(FBUF);
+    if (!f->buf) { free(f); return 0; }
+    f->kind = F_FILE; f->fd = fd; f->unget = -1;
     int rd = mode[0] == 'r', wr = mode[0] == 'w', ap = mode[0] == 'a', plus = strchr(mode, '+') != 0;
-    f->writable = wr || ap || plus;
-    if (rd || ap || (plus && !wr)) {
-        smol_stat_t st;
-        if (sys_fsstat(name, &st) < 0) {
-            if (rd) { free(f); errno = ENOENT; return 0; }
-        } else {
-            size_t n = st.size > FILE_MAX ? FILE_MAX : st.size;
-            if (n && file_grow(f, n) < 0) { free(f); return 0; }
-            int64_t got = n ? sys_fsread(name, f->buf, n) : 0;
-            f->len = got > 0 ? (size_t)got : 0;
-        }
-    }
-    if (wr) { f->len = 0; f->dirty = 1; }
-    f->pos = ap ? f->len : 0;
+    f->readable = rd || plus; f->writable = wr || ap || plus; f->append = ap;
+    f->fpos = 0;
+    if (ap) { int64_t e = sys_lseek(fd, 0, SEEK_END); f->fpos = e > 0 ? (long)e : 0; }
+    return f;
+}
+FILE *fopen(const char *name, const char *mode) {
+    if (!name || !mode) { errno = EINVAL; return 0; }
+    int rd = mode[0] == 'r', wr = mode[0] == 'w', ap = mode[0] == 'a', plus = strchr(mode, '+') != 0;
+    if (!rd && !wr && !ap) { errno = EINVAL; return 0; }
+    int flags = plus ? SMOL_O_RDWR : rd ? SMOL_O_RDONLY : SMOL_O_WRONLY;
+    if (wr) flags |= SMOL_O_CREAT | SMOL_O_TRUNC;
+    if (ap) flags |= SMOL_O_CREAT | SMOL_O_APPEND;
+    int fd = sys_open(name, flags);
+    if (fd < 0) { set_errno_from(fd); return 0; }
+    FILE *f = fdopen(fd, mode);
+    if (!f) { sys_close(fd); return 0; }
     return f;
 }
 int fclose(FILE *f) {
     if (!f || f->kind != F_FILE) return 0;
-    int r = fflush(f);
+    int r = file_flush(f);
+    sys_close(f->fd);
     free(f->buf);
     free(f);
     return r;
 }
 int fseek(FILE *f, long off, int whence) {
     if (!f || f->kind != F_FILE) return -1;
-    long base = whence == SEEK_SET ? 0 : whence == SEEK_CUR ? (long)f->pos : (long)f->len;
-    long np = base + off;
-    if (np < 0) { errno = EINVAL; return -1; }
-    if ((size_t)np > f->len) { if (!f->writable || file_grow(f, (size_t)np) < 0) return -1; memset(f->buf + f->len, 0, (size_t)np - f->len); f->len = (size_t)np; f->dirty = 1; }
-    f->pos = (size_t)np; f->eof = 0;
+    if (f->writing && file_flush(f) < 0) return -1;
+    long logical = f->fpos + (long)f->pos;
+    long target;
+    if (whence == SEEK_SET) target = off;
+    else if (whence == SEEK_CUR) target = logical + off;
+    else { int64_t e = sys_lseek(f->fd, 0, SEEK_END); if (e < 0) { set_errno_from(e); return -1; } target = (long)e + off; }
+    if (target < 0) { errno = EINVAL; return -1; }
+    // inside the read buffer? just move the cursor
+    if (!f->writing && f->len && target >= f->fpos && target < f->fpos + (long)f->len) { f->pos = (size_t)(target - f->fpos); f->eof = 0; f->unget = -1; return 0; }
+    int64_t r = sys_lseek(f->fd, target, SEEK_SET);
+    if (r < 0) { set_errno_from(r); return -1; }
+    f->fpos = target; f->len = 0; f->pos = 0; f->eof = 0; f->unget = -1;
     return 0;
 }
-long ftell(FILE *f) { return f && f->kind == F_FILE ? (long)f->pos : -1; }
+long ftell(FILE *f) {
+    if (!f || f->kind != F_FILE) return -1;
+    return f->fpos + (long)(f->writing ? f->len : f->pos) - (f->unget >= 0 ? 1 : 0);
+}
 void rewind(FILE *f) { fseek(f, 0, SEEK_SET); }
 int feof(FILE *f) { return f ? f->eof : 1; }
 int ferror(FILE *f) { return f ? f->err : 1; }
 void clearerr(FILE *f) { if (f) { f->eof = 0; f->err = 0; } }
-int remove(const char *name) { return sys_fsunlink(name) < 0 ? -1 : 0; }
+int fileno(FILE *f) { return f ? f->fd : -1; }
+int remove(const char *name) {
+    int r = sys_unlink(name);
+    if (r == -EISDIR) r = sys_rmdir(name);
+    if (r < 0) { set_errno_from(r); return -1; }
+    return 0;
+}
+int rename(const char *from, const char *to) { int r = sys_rename(from, to); if (r < 0) { set_errno_from(r); return -1; } return 0; }
 void perror(const char *s) { fprintf(stderr, "%s%s%s\n", s ? s : "", s ? ": " : "", strerror(errno)); }
 
 // ----------------------------------------------------------------------

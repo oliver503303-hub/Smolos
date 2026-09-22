@@ -46,7 +46,7 @@ static int strlen_(const char *s) { int n = 0; while (s[n]) n++; return n; }
 
 static void load_admin_password(void) {
     char buf[64];
-    int n = sfs_read("pihole2-admin.pw", buf, sizeof(buf) - 1);
+    int n = fs_read("pihole2-admin.pw", buf, sizeof(buf) - 1);
     if (n > 0) {
         while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r' ||
                          buf[n - 1] == ' '  || buf[n - 1] == '\t')) n--;
@@ -67,8 +67,8 @@ static int save_admin_password(const char *pw) {
     if (n == 0) return -1;
     for (int i = 0; i < n; i++) g_admin_pw[i] = pw[i];
     g_admin_pw[n] = 0;
-    if (!sfs_mounted()) return 0;       // RAM-only ok
-    return sfs_write("pihole2-admin.pw", pw, (uint32_t)n);
+    if (!fs_uses_disk()) return 0;       // RAM-only ok
+    return fs_write("pihole2-admin.pw", pw, (uint32_t)n);
 }
 
 // ---- HTTP Basic auth, constant-time compare ----

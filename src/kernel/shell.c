@@ -3,6 +3,7 @@
 // and can spawn a ring-3 user program to demonstrate the syscall path.
 
 #include "kernel.h"
+#include "vfs.h"
 #include "smolos/version.h"
 
 #define CON_X        16
@@ -577,15 +578,9 @@ static void cmd_disk(void) {
     } else {
         shell_print("ata: <none>");
     }
-    if (sfs_mounted()) {
-        ksnprintf(b, sizeof(b),
-                  "smolfs: %u/%u inodes  %u/%u blocks  mount #%u",
-                  sfs_used_inodes(), sfs_inode_count(),
-                  sfs_used_blocks(), sfs_total_blocks(), sfs_mount_count());
-        shell_print(b);
-    } else {
-        shell_print("smolfs: not mounted (running ramfs fallback)");
-    }
+    ksnprintf(b, sizeof(b), "fs: %s  %lu MiB free of %lu MiB", vfs_volume_name(),
+              (unsigned long)(vfs_free_bytes() >> 20), (unsigned long)(vfs_total_bytes() >> 20));
+    shell_print(b);
 }
 
 static void cmd_pci(void) {
@@ -605,14 +600,7 @@ static void cmd_pci(void) {
 }
 
 static void cmd_sync(void) {
-    if (sfs_mounted()) {
-        char b[80];
-        ksnprintf(b, sizeof(b), "smolfs synced: %u/%u blocks",
-                  sfs_used_blocks(), sfs_total_blocks());
-        shell_print(b);
-    } else {
-        shell_print("no disk fs mounted");
-    }
+    shell_print(vfs_uses_disk() ? "FAT32 writes are write-through; nothing to sync" : "no disk fs mounted");
 }
 
 static void cmd_shutdown(void) {

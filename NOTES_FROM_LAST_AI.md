@@ -248,3 +248,42 @@ Read `versions/v4.1/changes.md` and `STABILITY.md` ("v4.1 — the libc").
 - **Do not pump per byte.** The first version repainted the console on
   every character (`fputc` per char through `fwrite`); it was 100×
   slower than the sieve it printed. Buffer, then flush on newline.
+
+## v4.2 / v5.0 addendum — memory, FAT32, TCP (roadmap items 4 and 5)
+
+Read `versions/v5.0/changes.md` and `STABILITY.md` ("v5.0").
+
+- **Memory**: `pmm_alloc_frame()` is low zone / identity (page tables,
+  heap); `pmm_alloc_frame_user()` and `pmm_alloc_contig_user()` are for
+  process memory and may return frames above 1 GiB: touch those only
+  through `pmm_p2v()`. Never cast a high frame to a pointer.
+- **Files**: kernel code uses `vfs_*` with canonical `/a/b` paths
+  (`vfs_normalize` first); `fs_*` is legacy. FAT internals: `fat_ent_t`
+  is the handle (first cluster, size, entry slot, chain cursor); after
+  a write `ent_sync` rewrites the directory entry. `tools/fat32.py`
+  is the reference; if the kernel and the host disagree, the host is
+  right. Layout constants live in the Makefile (`PACK_LBA`, `PART1_LBA`)
+  and `setup.c` (`LAY_*`): keep them equal.
+- **Adding a syscall**: number in `include/smolos/abi.h`, stub in
+  `user/lib/syscall.h`, case in `syscall.c` (validate every pointer
+  with `uok`/`ustr_ok`), libc wrapper. fds: values `>= SOCK_FD_BASE` in
+  the process table are sockets.
+- **Network**: `tcp_rx` runs on the net task; API calls run on the
+  caller's task; both take `irq_save_cli()` for their whole body. Do
+  not call anything that sleeps inside. `park()` is the only place a
+  TCP call blocks. Kernel UDP listeners use `udp_register`; user
+  datagram sockets share the registry.
+- **A new service**: implement `x_set_enabled(int)` + `x_status()`, add
+  a key to `services.c` (`parse`, `services_save`, `apply`,
+  `services_available`) and a row in `app_services.c`. Off by default.
+- **Tests**: `tools/qemu_fs.txt`, `tools/qemu_net.txt` (needs a host
+  `python3 -m http.server 8000` in a folder with `hello.txt` and
+  `big.bin`, an SNTP server on UDP 1123, and `--nic
+  "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:18080-:80"`), the
+  driver's `host <cmd>` script command runs curl during the run. Check
+  images afterwards with `tools/fatls.py IMG 6144 --check`.
+- **Pi-hole flavour** builds with `-Os` (size limit); it does not link
+  `tcp.c`/`socket.c`/`httpd.c`/`ntp.c`/`services.c` (it has its own
+  TCP). `net_proto.c` reaches the desktop pieces through weak symbols.
+- **Focus in test scripts**: after `run <gui program>` the new window
+  has the keyboard; click the Terminal before typing again.

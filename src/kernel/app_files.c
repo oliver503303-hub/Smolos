@@ -3,6 +3,7 @@
 // total disk usage at the bottom. Lets you delete a selected file.
 
 #include "kernel.h"
+#include "vfs.h"
 #include "wm.h"
 
 typedef struct {
@@ -103,15 +104,13 @@ static int fb_event(window_t *w, wm_msg_t *m) {
                 ksnprintf(sz, sizeof(sz), "%u B", files[i]->size);
                 gfx_text(cx + 220, row_y + 2, sz, fg, bg, 1);
 
-                if (fs_uses_disk()) {
-                    sfs_stat_t st;
-                    if (sfs_stat(files[i]->name, &st) == 0) {
+                {
+                    vfs_stat_t st; char canon[VFS_PATH_MAX];
+                    if (vfs_normalize("/", files[i]->name, canon, sizeof(canon)) == 0 && vfs_stat(canon, &st) == 0) {
                         char mt[40];
                         format_mtime(st.mtime, mt, sizeof(mt));
-                        gfx_text(cx + 320, row_y + 2, mt, fg, bg, 1);
+                        gfx_text(cx + 320, row_y + 2, files[i]->is_dir ? "<folder>" : mt, fg, bg, 1);
                     }
-                } else {
-                    gfx_text(cx + 320, row_y + 2, "(ramfs)", fg, bg, 1);
                 }
             }
 
@@ -121,9 +120,8 @@ static int fb_event(window_t *w, wm_msg_t *m) {
             char status[96];
             if (fs_uses_disk()) {
                 ksnprintf(status, sizeof(status),
-                          " %d files | %u/%u blocks used | mount #%u",
-                          n, sfs_used_blocks(), sfs_total_blocks(),
-                          sfs_mount_count());
+                          " %d items | %lu MiB free of %lu MiB | FAT32",
+                          n, (unsigned long)(vfs_free_bytes() >> 20), (unsigned long)(vfs_total_bytes() >> 20));
             } else {
                 ksnprintf(status, sizeof(status),
                           " %d files | RAM-only | reboots wipe", n);

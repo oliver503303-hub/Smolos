@@ -22,6 +22,7 @@ script lines:
     move <x> <y>                 move the tracked PS/2 cursor to absolute screen coords
     click [left|right]
     dblclick
+    host <cmd>                   run a host shell command in the outdir (output in host.log)
     shot <name>                  screenshot -> OUTDIR/<name>.png
     regs                         dump registers
 """
@@ -50,7 +51,7 @@ def ppm_to_png(ppm, png):
 
 
 class VM:
-    def __init__(self, img, outdir, mem=1024, nic=True, extra=None):
+    def __init__(self, img, outdir, mem=1024, nic=True, extra=None, nic_spec=None):
         self.img = img
         self.outdir = outdir
         os.makedirs(outdir, exist_ok=True)
@@ -58,6 +59,7 @@ class VM:
         self.serial_path = os.path.join(outdir, 'serial.log')
         self.mem = mem
         self.nic = nic
+        self.nic_spec = nic_spec or 'user,model=virtio-net-pci'
         self.extra = extra or []
         self.proc = None
         self.sock = None
@@ -81,7 +83,7 @@ class VM:
                '-no-reboot',
                ] + self.extra
         if self.nic:
-            cmd += ['-nic', 'user,model=virtio-net-pci']
+            cmd += ['-nic', self.nic_spec]
         self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
                                      stderr=open(os.path.join(self.outdir, 'qemu.err'), 'w'))
         for _ in range(100):
@@ -273,17 +275,25 @@ def run_script(vm, lines):
             print('  ->', vm.shot(rest))
         elif op == 'regs':
             print(vm.regs())
+        elif op == 'host':
+            # run a host shell command while the VM runs (cwd = outdir);
+            # its output goes to <outdir>/host.log
+            r = subprocess.run(rest, shell=True, cwd=vm.outdir, capture_output=True, text=True)
+            with open(os.path.join(vm.outdir, 'host.log'), 'a') as f:
+                f.write('$ %s\n%s%s[rc=%d]\n' % (rest, r.stdout, r.stderr, r.returncode))
+            print('  -> rc=%d %s' % (r.returncode, r.stdout.strip()[:200]))
         else:
             raise ValueError(op)
 
 
 if __name__ == '__main__':
-    # qemu_drive.py IMG OUTDIR SCRIPT [--cdrom ISO] [--boot d] [--extra "args"] [--mem MiB]
+    # qemu_drive.py IMG OUTDIR SCRIPT [--cdrom ISO] [--boot d] [--extra "args"] [--mem MiB] [--nic "qemu nic spec"]
     # IMG is always attached as the IDE disk; --cdrom adds an installer CD
     # and --boot d boots from it (the v3.3 Setup test path).
     args = sys.argv[1:]
     extra = []
     mem = 1024
+    nic_spec = None
     while len(args) > 3:
         if args[-2] == '--cdrom':
             extra += ['-cdrom', args[-1]]; args = args[:-2]
@@ -293,10 +303,12 @@ if __name__ == '__main__':
             extra += args[-1].split(); args = args[:-2]
         elif args[-2] == '--mem':
             mem = int(args[-1]); args = args[:-2]
+        elif args[-2] == '--nic':
+            nic_spec = args[-1]; args = args[:-2]
         else:
             raise SystemExit('unknown option ' + args[-2])
     img, outdir, script = args[:3]
-    vm = VM(img, outdir, mem=mem, extra=extra)
+    vm = VM(img, outdir, mem=mem, extra=extra, nic_spec=nic_spec)
     vm.start()
     try:
         with open(script) as f:

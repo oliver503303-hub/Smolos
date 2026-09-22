@@ -163,6 +163,7 @@ void help_launch(void) {
               460, 300, COL_LIGHT_GRAY, hl_event, s)) kfree(s);   // 17th window: no slot
 }
 
+extern void services_launch(void);
 // ----------- Control Panel -----------
 typedef struct { int dummy; } cp_state_t;
 typedef struct {
@@ -182,6 +183,7 @@ static int cp_event(window_t *w, wm_msg_t *m) {
         {"Keyboard",       COL_LIGHT_GRAY, 0},
         {"Mouse",          COL_GRAY,    0},
         {"Network",        COL_GREEN,   network_launch},
+        {"Services",       0x2E8B57,    services_launch},
         {"System",         COL_RED,     about_launch},
         {"Add/Remove",     COL_LIGHT_GRAY, 0},
         {"Date/Time",      COL_ELECTRIC, clock_launch},

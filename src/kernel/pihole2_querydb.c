@@ -60,7 +60,7 @@ uint64_t pihole2_querydb_total_logged(void) { return g_total_logged; }
 // noise so a NIC-only / RAM-only boot doesn't spam the serial.
 int pihole2_querydb_flush(void) {
     if (!g_inited) return -1;
-    if (!sfs_mounted()) return -1;
+    if (!fs_uses_disk()) return -1;
 
     static char buf[64 * 1024];     // 64 KiB scratch — must NOT live on the stack.
     int p = 0;
@@ -84,7 +84,7 @@ int pihole2_querydb_flush(void) {
             e.name[0]   ? e.name   : "-");
     }
     if (p == 0) return 0;
-    return sfs_write("qdb.log", buf, (uint32_t)p);
+    return fs_write("qdb.log", buf, (uint32_t)p);
 }
 
 // Background flush is driven by pihole2_audit_task() which sweeps

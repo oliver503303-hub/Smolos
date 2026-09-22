@@ -19,6 +19,13 @@
 
 #include "kernel.h"
 #include "net.h"
+
+// v5.0: provided by socket.c / tcp.c / services.c in the desktop flavour;
+// weak so the Pi-hole kernel (which has its own TCP) links without them.
+int  udp_deliver(uint32_t src_ip, uint16_t sport, uint16_t dport, const uint8_t *body, uint32_t len) __attribute__((weak));
+void tcp_tick(void) __attribute__((weak));
+int  services_icmp_enabled(void) __attribute__((weak));
+
 #ifndef HOST_FUZZ
 #include "io.h"          // irq_save_cli / irq_restore
 #endif
@@ -332,6 +339,7 @@ static void handle_icmp(const ip_hdr_t *ip, const uint8_t *payload, uint32_t ple
     // are the classic amplification / reflection patterns.
     if (icmp->type == 8 && (src_ip == 0 || src_ip == 0xFFFFFFFF ||
                             (src_ip >> 28) >= 0xE || src_ip == g_ip)) return;
+    if (icmp->type == 8 && services_icmp_enabled && !services_icmp_enabled()) return;   // v5.0: switched off in Network Services
     if (icmp->type == 8) {
         // Reply to ping.
         uint8_t buf[14 + 20 + 1500];
@@ -820,6 +828,8 @@ static void handle_udp(const ip_hdr_t *ip, const uint8_t *upayload, uint32_t ple
     if (g_udp_hook && g_udp_hook(ntohl(ip->src), sport, dport, body, blen)) {
         return;
     }
+    // v5.0: datagram sockets and kernel UDP listeners (desktop flavour).
+    if (udp_deliver && dport != 68 && udp_deliver(ntohl(ip->src), sport, dport, body, blen)) return;
 
     if (dport == 68) {
         handle_dhcp_reply(body, blen);
@@ -933,6 +943,7 @@ void net_proto_init(void) {
 
 void net_proto_tick(void) {
     if (!net_present()) return;
+    if (tcp_tick) tcp_tick();                 // v5.0: retransmits, TIME_WAIT (desktop flavour)
 
     int link = net_link_up();
     // Carrier transition handling. Two cases:

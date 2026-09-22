@@ -1,0 +1,441 @@
+// SmolOS — virtual file system (v5.0, roadmap item 4). See vfs.h.
+//
+// One volume, two possible backends (FAT32 on the disk, ramfs in
+// memory). Paths are normalised to "/a/b" before they reach a backend.
+// All operations run under one task lock: the backends keep no locks of
+// their own, and every call here is short (no blocking on anything but
+// the disk).
+
+#include "kernel.h"
+#include "io.h"
+#include "vfs.h"
+#include "fat32.h"
+#include "ramfs.h"
+
+#define MAX_HANDLES 64
+
+typedef struct {
+    int       used;
+    int       refs;
+    int       flags;
+    uint64_t  pos;
+    int       on_disk;      // 1 = fat_ent_t, 0 = ramfs node
+    fat_ent_t fe;
+    rfs_node_t *rn;
+    char      canon[VFS_PATH_MAX];
+} handle_t;
+
+static handle_t g_h[MAX_HANDLES];
+static int g_uses_disk;
+static uint32_t g_part_lba, g_part_len;
+
+// ---- lock: a plain task mutex (the disk driver polls, so no cli) ----
+static volatile int g_locked;
+static void vlock(void) {
+    for (;;) {
+        uint64_t fl = irq_save_cli();
+        if (!g_locked) { g_locked = 1; irq_restore(fl); return; }
+        irq_restore(fl);
+        sched_yield();
+    }
+}
+static void vunlock(void) { g_locked = 0; }
+
+// ---- mount ----
+static int read_partition(uint32_t *lba, uint32_t *len) {
+    uint8_t mbr[512];
+    if (!ata_present() || ata_read_sectors(0, 1, mbr) < 0) return -1;
+    if (mbr[510] != 0x55 || mbr[511] != 0xAA) return -1;
+    const uint8_t *e = mbr + 446;
+    uint32_t l, n; memcpy(&l, e + 8, 4); memcpy(&n, e + 12, 4);
+    if (e[4] == 0 || l == 0 || n == 0) return -1;
+    *lba = l; *len = n;
+    return 0;
+}
+
+void vfs_init(void) {
+    memset(g_h, 0, sizeof(g_h));
+    g_uses_disk = 0;
+    rfs_init();
+    if (read_partition(&g_part_lba, &g_part_len) == 0 && fat_mount(g_part_lba, g_part_len) == 0) {
+        g_uses_disk = 1;
+        kprintf("[vfs] C: is FAT32 on the IDE disk (%lu MiB, %lu MiB free)\n",
+                (unsigned long)(fat_total_bytes() >> 20), (unsigned long)(fat_free_bytes() >> 20));
+    } else {
+        kprintf("[vfs] no FAT32 volume: C: is a RAM disk (changes are lost at power off)\n");
+    }
+}
+
+int vfs_uses_disk(void) { return g_uses_disk; }
+const char *vfs_volume_name(void) { return g_uses_disk ? "FAT32 on IDE disk" : "RAM disk (no disk found)"; }
+uint64_t vfs_total_bytes(void) { return g_uses_disk ? fat_total_bytes() : rfs_total_bytes(); }
+uint64_t vfs_free_bytes(void)  { return g_uses_disk ? fat_free_bytes()  : rfs_free_bytes(); }
+
+// ---- paths ----
+int vfs_normalize(const char *cwd, const char *path, char *out, int cap) {
+    if (!path || cap < 2) return -VFS_EINVAL;
+    char tmp[VFS_PATH_MAX * 2];
+    const char *p = path;
+    // drive letter
+    if ((p[0] == 'C' || p[0] == 'c') && p[1] == ':') p += 2;
+    else if (((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':') return -VFS_ENOENT;   // no such drive
+    int n = 0;
+    if (p[0] == '/' || p[0] == '\\') { tmp[n++] = '/'; }
+    else {
+        const char *c = cwd ? cwd : "/";
+        if ((c[0] == 'C' || c[0] == 'c') && c[1] == ':') c += 2;
+        while (*c && n < (int)sizeof(tmp) - 2) tmp[n++] = (*c == '\\') ? '/' : *c, c++;
+        if (n == 0 || tmp[n - 1] != '/') tmp[n++] = '/';
+    }
+    while (*p && n < (int)sizeof(tmp) - 2) { tmp[n++] = (*p == '\\') ? '/' : *p; p++; }
+    if (*p) return -VFS_ENAMETOOLONG;
+    tmp[n] = 0;
+    // resolve . and ..
+    char comps[64][VFS_NAME_MAX + 1]; int nc = 0;
+    const char *q = tmp;
+    while (*q) {
+        while (*q == '/') q++;
+        if (!*q) break;
+        int l = 0; char c[VFS_NAME_MAX + 1];
+        while (*q && *q != '/') { if (l >= VFS_NAME_MAX) return -VFS_ENAMETOOLONG; c[l++] = *q++; }
+        c[l] = 0;
+        while (l > 0 && c[l - 1] == ' ') c[--l] = 0;            // trailing spaces are not part of a name
+        if (l == 0 || !strcmp(c, ".")) continue;
+        if (!strcmp(c, "..")) { if (nc > 0) nc--; continue; }
+        if (nc >= 64) return -VFS_ENAMETOOLONG;
+        strcpy(comps[nc++], c);
+    }
+    int o = 0;
+    out[o++] = '/';
+    for (int i = 0; i < nc; i++) {
+        int l = (int)strlen(comps[i]);
+        if (o + l + 1 >= cap) return -VFS_ENAMETOOLONG;
+        if (i > 0) out[o++] = '/';
+        memcpy(out + o, comps[i], (size_t)l); o += l;
+    }
+    out[o] = 0;
+    return 0;
+}
+
+void vfs_display(const char *canon, char *out, int cap) {
+    int o = 0;
+    if (cap < 4) { if (cap) out[0] = 0; return; }
+    out[o++] = 'C'; out[o++] = ':';
+    for (const char *p = canon; *p && o < cap - 1; p++) out[o++] = (*p == '/') ? '\\' : *p;
+    if (o == 2 && cap > 3) out[o++] = '\\';
+    out[o] = 0;
+}
+
+// ---- handles ----
+static int handle_alloc(void) {
+    for (int i = 0; i < MAX_HANDLES; i++) if (!g_h[i].used) { memset(&g_h[i], 0, sizeof(g_h[i])); g_h[i].used = 1; g_h[i].refs = 1; return i; }
+    return -1;
+}
+static handle_t *H(int h) { return (h >= 0 && h < MAX_HANDLES && g_h[h].used) ? &g_h[h] : 0; }
+
+// After a write through one handle, other handles on the same file must
+// see the new size / first cluster.
+static void sync_siblings(handle_t *src) {
+    for (int i = 0; i < MAX_HANDLES; i++) {
+        handle_t *o = &g_h[i];
+        if (!o->used || o == src || o->on_disk != src->on_disk) continue;
+        if (src->on_disk) {
+            if (o->fe.dir_first == src->fe.dir_first && o->fe.slot == src->fe.slot) {
+                o->fe.size = src->fe.size; o->fe.first = src->fe.first; o->fe.mtime = src->fe.mtime;
+                o->fe.cur_clus = 0; o->fe.cur_idx = 0;
+            }
+        }
+    }
+}
+
+int vfs_open(const char *canon, int flags) {
+    vlock();
+    int h = handle_alloc();
+    if (h < 0) { vunlock(); return -VFS_EMFILE; }
+    handle_t *x = &g_h[h];
+    x->flags = flags; x->on_disk = g_uses_disk;
+    strncpy(x->canon, canon, VFS_PATH_MAX - 1);
+    int rc = 0;
+    if (g_uses_disk) {
+        int r = fat_lookup(canon, &x->fe);
+        if (r < 0) {
+            if (!(flags & VFS_O_CREAT)) rc = -VFS_ENOENT;
+            else {
+                r = fat_create(canon, 0, &x->fe);
+                if (r < 0) rc = -VFS_ENOSPC;
+            }
+        } else if ((flags & VFS_O_CREAT) && (flags & VFS_O_EXCL)) rc = -VFS_EEXIST;
+        if (rc == 0) {
+            int is_dir = (x->fe.attr & 0x10) != 0;
+            if ((flags & VFS_O_DIRECTORY) && !is_dir) rc = -VFS_ENOTDIR;
+            else if (is_dir && (flags & (VFS_O_WRONLY | VFS_O_RDWR))) rc = -VFS_EISDIR;
+            else if ((flags & VFS_O_TRUNC) && !is_dir && x->fe.size) { if (fat_truncate(&x->fe, 0) < 0) rc = -VFS_EIO; else sync_siblings(x); }
+        }
+    } else {
+        rfs_node_t *n = rfs_lookup(canon);
+        if (!n) {
+            if (!(flags & VFS_O_CREAT)) rc = -VFS_ENOENT;
+            else { n = rfs_create(canon, 0); if (!n) rc = -VFS_ENOSPC; }
+        } else if ((flags & VFS_O_CREAT) && (flags & VFS_O_EXCL)) rc = -VFS_EEXIST;
+        if (rc == 0) {
+            if ((flags & VFS_O_DIRECTORY) && !n->is_dir) rc = -VFS_ENOTDIR;
+            else if (n->is_dir && (flags & (VFS_O_WRONLY | VFS_O_RDWR))) rc = -VFS_EISDIR;
+            else if ((flags & VFS_O_TRUNC) && !n->is_dir) rfs_truncate(n, 0);
+        }
+        x->rn = n;
+    }
+    if (rc < 0) { x->used = 0; vunlock(); return rc; }
+    if (flags & VFS_O_APPEND) x->pos = g_uses_disk ? x->fe.size : x->rn->size;
+    vunlock();
+    return h;
+}
+
+int vfs_dup(int h) { vlock(); handle_t *x = H(h); if (x) x->refs++; vunlock(); return x ? 0 : -VFS_EBADF; }
+
+int vfs_close(int h) {
+    vlock();
+    handle_t *x = H(h);
+    if (!x) { vunlock(); return -VFS_EBADF; }
+    if (--x->refs <= 0) x->used = 0;
+    vunlock();
+    return 0;
+}
+
+int64_t vfs_read(int h, void *buf, uint64_t n) {
+    vlock();
+    handle_t *x = H(h);
+    if (!x) { vunlock(); return -VFS_EBADF; }
+    if ((x->flags & 3) == VFS_O_WRONLY) { vunlock(); return -VFS_EBADF; }
+    int64_t r;
+    if (n > 0x7FFFFFFF) n = 0x7FFFFFFF;
+    if (x->on_disk) r = fat_read(&x->fe, x->pos, buf, (uint32_t)n);
+    else r = rfs_read(x->rn, x->pos, buf, n);
+    if (r > 0) x->pos += (uint64_t)r;
+    vunlock();
+    return r < 0 ? -VFS_EIO : r;
+}
+
+int64_t vfs_write(int h, const void *buf, uint64_t n) {
+    vlock();
+    handle_t *x = H(h);
+    if (!x) { vunlock(); return -VFS_EBADF; }
+    if ((x->flags & 3) == VFS_O_RDONLY) { vunlock(); return -VFS_EBADF; }
+    if (n == 0) { vunlock(); return 0; }
+    if (n > 0x7FFFFFFF) n = 0x7FFFFFFF;
+    if (x->flags & VFS_O_APPEND) x->pos = x->on_disk ? x->fe.size : x->rn->size;
+    int64_t r;
+    if (x->on_disk) r = fat_write(&x->fe, x->pos, buf, (uint32_t)n);
+    else r = rfs_write(x->rn, x->pos, buf, n);
+    if (r > 0) { x->pos += (uint64_t)r; sync_siblings(x); }
+    vunlock();
+    return r < 0 ? -VFS_ENOSPC : r;
+}
+
+int64_t vfs_lseek(int h, int64_t off, int whence) {
+    vlock();
+    handle_t *x = H(h);
+    if (!x) { vunlock(); return -VFS_EBADF; }
+    uint64_t size = x->on_disk ? x->fe.size : x->rn->size;
+    int64_t np;
+    if (whence == VFS_SEEK_SET) np = off;
+    else if (whence == VFS_SEEK_CUR) np = (int64_t)x->pos + off;
+    else if (whence == VFS_SEEK_END) np = (int64_t)size + off;
+    else { vunlock(); return -VFS_EINVAL; }
+    if (np < 0) { vunlock(); return -VFS_EINVAL; }
+    x->pos = (uint64_t)np;
+    vunlock();
+    return np;
+}
+
+int vfs_fstat(int h, vfs_stat_t *st) {
+    vlock();
+    handle_t *x = H(h);
+    if (!x) { vunlock(); return -VFS_EBADF; }
+    memset(st, 0, sizeof(*st));
+    if (x->on_disk) { st->size = x->fe.size; st->mtime = x->fe.mtime; st->is_dir = (x->fe.attr & 0x10) != 0; st->readonly = (x->fe.attr & 1) != 0; }
+    else { st->size = x->rn->size; st->mtime = x->rn->mtime; st->is_dir = x->rn->is_dir; }
+    vunlock();
+    return 0;
+}
+
+int vfs_ftruncate(int h, uint64_t size) {
+    vlock();
+    handle_t *x = H(h);
+    if (!x) { vunlock(); return -VFS_EBADF; }
+    int r;
+    if (x->on_disk) { r = fat_truncate(&x->fe, size); if (r == 0) sync_siblings(x); }
+    else r = rfs_truncate(x->rn, size);
+    vunlock();
+    return r < 0 ? -VFS_EIO : 0;
+}
+
+// ---- path operations ----
+int vfs_stat(const char *canon, vfs_stat_t *st) {
+    vlock();
+    memset(st, 0, sizeof(*st));
+    int rc = 0;
+    if (g_uses_disk) {
+        fat_ent_t e;
+        if (fat_lookup(canon, &e) < 0) rc = -VFS_ENOENT;
+        else { st->size = e.size; st->mtime = e.mtime; st->is_dir = (e.attr & 0x10) != 0; st->readonly = (e.attr & 1) != 0; }
+    } else {
+        rfs_node_t *n = rfs_lookup(canon);
+        if (!n) rc = -VFS_ENOENT;
+        else { st->size = n->size; st->mtime = n->mtime; st->is_dir = n->is_dir; }
+    }
+    vunlock();
+    return rc;
+}
+
+int vfs_mkdir(const char *canon) {
+    vlock();
+    int rc;
+    if (g_uses_disk) { int r = fat_create(canon, 1, 0); rc = r == 0 ? 0 : r == 1 ? -VFS_EEXIST : -VFS_ENOENT; }
+    else { rc = rfs_lookup(canon) ? -VFS_EEXIST : (rfs_create(canon, 1) ? 0 : -VFS_ENOENT); }
+    vunlock();
+    return rc;
+}
+
+static int is_open(const char *canon) {
+    for (int i = 0; i < MAX_HANDLES; i++) if (g_h[i].used && !strcmp(g_h[i].canon, canon)) return 1;
+    return 0;
+}
+
+int vfs_unlink(const char *canon) {
+    vlock();
+    int rc = 0;
+    if (!strcmp(canon, "/")) rc = -VFS_EPERM;
+    else if (is_open(canon)) rc = -VFS_EACCES;
+    else if (g_uses_disk) {
+        fat_ent_t e;
+        if (fat_lookup(canon, &e) < 0) rc = -VFS_ENOENT;
+        else if (e.attr & 0x10) rc = -VFS_EISDIR;
+        else rc = fat_unlink(canon) == 0 ? 0 : -VFS_EIO;
+    } else {
+        rfs_node_t *n = rfs_lookup(canon);
+        if (!n) rc = -VFS_ENOENT; else if (n->is_dir) rc = -VFS_EISDIR; else rc = rfs_remove(canon) == 0 ? 0 : -VFS_EIO;
+    }
+    vunlock();
+    return rc;
+}
+
+int vfs_rmdir(const char *canon) {
+    vlock();
+    int rc = 0;
+    if (!strcmp(canon, "/")) rc = -VFS_EPERM;
+    else if (g_uses_disk) {
+        fat_ent_t e;
+        if (fat_lookup(canon, &e) < 0) rc = -VFS_ENOENT;
+        else if (!(e.attr & 0x10)) rc = -VFS_ENOTDIR;
+        else { int r = fat_unlink(canon); rc = r == 0 ? 0 : r == -2 ? -VFS_ENOTEMPTY : -VFS_EIO; }
+    } else {
+        rfs_node_t *n = rfs_lookup(canon);
+        if (!n) rc = -VFS_ENOENT; else if (!n->is_dir) rc = -VFS_ENOTDIR;
+        else if (n->children) rc = -VFS_ENOTEMPTY; else rc = rfs_remove(canon) == 0 ? 0 : -VFS_EIO;
+    }
+    vunlock();
+    return rc;
+}
+
+int vfs_rename(const char *from, const char *to) {
+    vlock();
+    int rc = 0;
+    if (!strcmp(from, "/") || !strcmp(to, "/")) rc = -VFS_EPERM;
+    else if (is_open(from)) rc = -VFS_EACCES;
+    else if (g_uses_disk) rc = fat_rename(from, to) == 0 ? 0 : -VFS_EINVAL;
+    else rc = rfs_rename(from, to) == 0 ? 0 : -VFS_EINVAL;
+    vunlock();
+    return rc;
+}
+
+int vfs_readdir(const char *canon, uint32_t index, vfs_dirent_t *out) {
+    vlock();
+    int rc;
+    memset(out, 0, sizeof(*out));
+    if (g_uses_disk) {
+        fat_dirent_t d;
+        int r = fat_readdir(canon, index, &d);
+        if (r == 0) { strncpy(out->name, d.name, 255); out->size = d.size; out->mtime = d.mtime; out->is_dir = d.is_dir; }
+        rc = r == 0 ? 0 : r == 1 ? 1 : -VFS_ENOENT;
+    } else {
+        rfs_node_t *n = rfs_lookup(canon);
+        if (!n || !n->is_dir) rc = -VFS_ENOENT;
+        else {
+            rfs_node_t *c = n->children; uint32_t i = 0;
+            while (c && i < index) { c = c->next; i++; }
+            if (!c) rc = 1;
+            else { strncpy(out->name, c->name, 255); out->size = c->size; out->mtime = c->mtime; out->is_dir = c->is_dir; rc = 0; }
+        }
+    }
+    vunlock();
+    return rc;
+}
+
+// ---- helpers ----
+int64_t vfs_read_file(const char *path, void *buf, uint64_t cap) {
+    char canon[VFS_PATH_MAX];
+    int r = vfs_normalize("/", path, canon, sizeof(canon));
+    if (r < 0) return r;
+    int h = vfs_open(canon, VFS_O_RDONLY);
+    if (h < 0) return h;
+    int64_t total = 0;
+    while ((uint64_t)total < cap) {
+        int64_t n = vfs_read(h, (uint8_t *)buf + total, cap - (uint64_t)total);
+        if (n <= 0) { if (n < 0 && total == 0) total = n; break; }
+        total += n;
+    }
+    vfs_close(h);
+    return total;
+}
+
+int vfs_write_file(const char *path, const void *buf, uint64_t n) {
+    char canon[VFS_PATH_MAX];
+    int r = vfs_normalize("/", path, canon, sizeof(canon));
+    if (r < 0) return r;
+    int h = vfs_open(canon, VFS_O_WRONLY | VFS_O_CREAT | VFS_O_TRUNC);
+    if (h < 0) return h;
+    uint64_t done = 0; int rc = 0;
+    while (done < n) {
+        int64_t w = vfs_write(h, (const uint8_t *)buf + done, n - done);
+        if (w <= 0) { rc = w < 0 ? (int)w : -VFS_EIO; break; }
+        done += (uint64_t)w;
+    }
+    vfs_close(h);
+    return rc;
+}
+
+int vfs_mkdir_p(const char *path) {
+    char canon[VFS_PATH_MAX];
+    int r = vfs_normalize("/", path, canon, sizeof(canon));
+    if (r < 0) return r;
+    char part[VFS_PATH_MAX]; int n = 0;
+    for (const char *p = canon; ; p++) {
+        if (*p == '/' || *p == 0) {
+            if (n > 1) { part[n] = 0; int m = vfs_mkdir(part); if (m < 0 && m != -VFS_EEXIST) return m; }
+            if (*p == 0) break;
+        }
+        part[n++] = *p;
+    }
+    return 0;
+}
+
+const char *vfs_strerror(int err) {
+    switch (err < 0 ? -err : err) {
+        case 0: return "ok";
+        case VFS_EPERM: return "operation not permitted";
+        case VFS_ENOENT: return "no such file or directory";
+        case VFS_EIO: return "disk error";
+        case VFS_EBADF: return "bad file handle";
+        case VFS_ENOMEM: return "out of memory";
+        case VFS_EACCES: return "file is in use";
+        case VFS_EEXIST: return "already exists";
+        case VFS_ENOTDIR: return "not a directory";
+        case VFS_EISDIR: return "is a directory";
+        case VFS_EINVAL: return "invalid argument";
+        case VFS_EMFILE: return "too many open files";
+        case VFS_ENOSPC: return "disk full";
+        case VFS_ENOTEMPTY: return "directory not empty";
+        case VFS_ENAMETOOLONG: return "name too long";
+        default: return "error";
+    }
+}

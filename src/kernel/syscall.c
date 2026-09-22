@@ -18,6 +18,10 @@
 
 #include "kernel.h"
 #include "smolos/abi.h"
+#include "vfs.h"
+#include "socket.h"
+#include "tcp.h"
+#include "net.h"
 
 #ifdef PIHOLE_BUILD
 // The headless flavour runs no user programs: INT 0x80 only knows how
@@ -71,12 +75,12 @@ static int64_t sys_read(int fd, char *buf, uint64_t n) {
 }
 
 static int64_t sys_fsread(const char *name, char *buf, uint64_t cap) {
-    if (!ustr_ok(name, FS_MAX_NAME) || !uok(buf, cap)) return -1;
+    if (!ustr_ok(name, SMOL_PATH_MAX) || !uok(buf, cap)) return -1;
     return fs_read(name, buf, (uint32_t)cap);
 }
 
 static int64_t sys_fswrite(const char *name, const char *buf, uint64_t n) {
-    if (!ustr_ok(name, FS_MAX_NAME) || !uok(buf, n)) return -1;
+    if (!ustr_ok(name, SMOL_PATH_MAX) || !uok(buf, n)) return -1;
     return fs_write(name, buf, (uint32_t)n);
 }
 
@@ -95,19 +99,18 @@ static int64_t sys_fslist(char *buf, uint64_t cap) {
 }
 
 static int64_t sys_fsunlink(const char *name) {
-    if (!ustr_ok(name, FS_MAX_NAME)) return -1;
+    if (!ustr_ok(name, SMOL_PATH_MAX)) return -1;
     return fs_unlink(name);
 }
 
 static int64_t sys_fsstat(const char *name, smol_stat_t *st) {
-    if (!ustr_ok(name, FS_MAX_NAME) || !uok(st, sizeof(*st))) return -1;
-    fs_file_t *f = fs_find(name);
-    if (!f) return -1;
-    st->size = f->size;
-    st->readonly = f->readonly;
-    st->mtime = 0;
-    sfs_stat_t ss;
-    if (sfs_stat(name, &ss) == 0) { st->size = ss.size; st->mtime = ss.mtime; }
+    if (!ustr_ok(name, SMOL_PATH_MAX) || !uok(st, sizeof(*st))) return -1;
+    char canon[VFS_PATH_MAX]; vfs_stat_t vs;
+    if (vfs_normalize("/", name, canon, sizeof(canon)) < 0 || vfs_stat(canon, &vs) < 0) return -1;
+    st->size = (uint32_t)vs.size;
+    st->readonly = vs.readonly;
+    st->mtime = vs.mtime;
+    st->is_dir = vs.is_dir;
     return 0;
 }
 
@@ -121,8 +124,8 @@ static int64_t sys_disk_info(uint32_t *out) {
     if (!uok(out, 4 * sizeof(uint32_t))) return -1;
     out[0] = ata_present();
     out[1] = ata_total_sectors();
-    out[2] = sfs_used_blocks();
-    out[3] = sfs_total_blocks();
+    out[2] = (uint32_t)((vfs_total_bytes() - vfs_free_bytes()) >> 10);   // KiB used
+    out[3] = (uint32_t)(vfs_total_bytes() >> 10);                        // KiB total
     return 0;
 }
 
@@ -214,6 +217,186 @@ static int64_t sys_prompt(const char *title, const char *label, const char *init
     return proc_prompt(g_p, t, l, in, token);
 }
 
+// ---- v5.0: real files ----------------------------------------------
+static int upath(const char *path, char *canon) {
+    if (!ustr_ok(path, SMOL_PATH_MAX)) return -VFS_EINVAL;
+    return vfs_normalize(proc_cwd(g_p), path, canon, VFS_PATH_MAX);
+}
+static int64_t sys_open2(const char *path, int flags) {
+    char canon[VFS_PATH_MAX];
+    int r = upath(path, canon);
+    if (r < 0) return r;
+    int h = vfs_open(canon, flags);
+    if (h < 0) return h;
+    int fd = proc_fd_alloc(g_p, h);
+    if (fd < 0) { vfs_close(h); return -VFS_EMFILE; }
+    return fd;
+}
+static int64_t sys_close(int fd) {
+    int h = proc_fd_handle(g_p, fd);
+    if (h < 0) return -VFS_EBADF;
+    proc_fd_free(g_p, fd);
+    if (h >= SOCK_FD_BASE) return sock_close(h - SOCK_FD_BASE);
+    return vfs_close(h);
+}
+static int64_t sys_pread(int fd, void *buf, uint64_t n) {
+    int h = proc_fd_handle(g_p, fd);
+    if (h < 0) return -VFS_EBADF;
+    if (n > 0 && !uok(buf, n)) return -VFS_EINVAL;
+    if (h >= SOCK_FD_BASE) return sock_recv(h - SOCK_FD_BASE, buf, (uint32_t)(n > 0x7FFFFFFF ? 0x7FFFFFFF : n), 1);
+    return vfs_read(h, buf, n);
+}
+static int64_t sys_pwrite(int fd, const void *buf, uint64_t n) {
+    if (fd == 1 || fd == 2) return sys_write(fd, (const char *)buf, n);
+    int h = proc_fd_handle(g_p, fd);
+    if (h < 0) return -VFS_EBADF;
+    if (n > 0 && !uok(buf, n)) return -VFS_EINVAL;
+    if (h >= SOCK_FD_BASE) return sock_send(h - SOCK_FD_BASE, buf, (uint32_t)(n > 0x7FFFFFFF ? 0x7FFFFFFF : n), 1);
+    return vfs_write(h, buf, n);
+}
+
+// ---- v5.0: sockets ----
+static int sockfd(int fd) {
+    int h = proc_fd_handle(g_p, fd);
+    return h >= SOCK_FD_BASE ? h - SOCK_FD_BASE : -1;
+}
+static int64_t sys_socket(int type) {
+    int s = sock_create(type);
+    if (s < 0) return s;
+    int fd = proc_fd_alloc(g_p, SOCK_FD_BASE + s);
+    if (fd < 0) { sock_close(s); return -VFS_EMFILE; }
+    return fd;
+}
+static int64_t sys_accept(int fd, smol_sockaddr_t *peer, int flags) {
+    int s = sockfd(fd);
+    if (s < 0) return -VFS_EBADF;
+    if (peer && !uok(peer, sizeof(*peer))) return -VFS_EINVAL;
+    sock_addr_t a;
+    int ns = sock_accept(s, &a, !(flags & SMOL_MSG_DONTWAIT));
+    if (ns < 0) return ns;
+    int nfd = proc_fd_alloc(g_p, SOCK_FD_BASE + ns);
+    if (nfd < 0) { sock_close(ns); return -VFS_EMFILE; }
+    if (peer) { peer->ip = a.ip; peer->port = a.port; peer->pad = 0; }
+    return nfd;
+}
+static int64_t sys_sendto(int fd, const void *buf, uint64_t n, const smol_sockaddr_t *to) {
+    int s = sockfd(fd);
+    if (s < 0) return -VFS_EBADF;
+    if (!uok(buf, n) || !uok(to, sizeof(*to))) return -VFS_EINVAL;
+    return sock_sendto(s, buf, (uint32_t)n, to->ip, to->port);
+}
+static int64_t sys_recvfrom(int fd, void *buf, uint64_t n, smol_sockaddr_t *from, int flags) {
+    int s = sockfd(fd);
+    if (s < 0) return -VFS_EBADF;
+    if (!uok(buf, n) || (from && !uok(from, sizeof(*from)))) return -VFS_EINVAL;
+    sock_addr_t a;
+    int r = sock_recvfrom(s, buf, (uint32_t)n, &a, !(flags & SMOL_MSG_DONTWAIT));
+    if (r >= 0 && from) { from->ip = a.ip; from->port = a.port; from->pad = 0; }
+    return r;
+}
+static int64_t sys_resolve(const char *host, uint32_t *ip) {
+    if (!ustr_ok(host, 128) || !uok(ip, sizeof(*ip))) return -VFS_EINVAL;
+    char h[128]; strncpy(h, host, sizeof(h) - 1); h[sizeof(h) - 1] = 0;
+    uint64_t deadline = pit_ticks() + 500;
+    for (;;) {
+        uint32_t out = 0;
+        int r = net_resolve(h, &out);
+        if (r == 1) { *ip = out; return 0; }
+        if (r == -1) return -2;                 // ENOENT: no such host
+        if (pit_ticks() > deadline) return -TCP_ETIMEDOUT;
+        task_sleep_ms(50);
+    }
+}
+static int64_t sys_netinfo(smol_netinfo_t *ni) {
+    if (!uok(ni, sizeof(*ni))) return -VFS_EINVAL;
+    memset(ni, 0, sizeof(*ni));
+    ni->present = net_present(); ni->link_up = net_present() ? net_link_up() : 0;
+    ni->ip = net_local_ip(); ni->mask = net_subnet(); ni->gateway = net_gateway_ip(); ni->dns = net_dns_ip();
+    memcpy(ni->mac, net_mac(), 6);
+    return 0;
+}
+static int64_t sys_lseek(int fd, int64_t off, int whence) {
+    int h = proc_fd_handle(g_p, fd);
+    if (h < 0) return -VFS_EBADF;
+    return vfs_lseek(h, off, whence);
+}
+static void stat_out(smol_stat_t *st, const vfs_stat_t *vs) {
+    st->size = vs->size > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)vs->size;
+    st->mtime = vs->mtime; st->readonly = vs->readonly; st->is_dir = vs->is_dir;
+}
+static int64_t sys_stat(const char *path, smol_stat_t *st) {
+    char canon[VFS_PATH_MAX]; vfs_stat_t vs;
+    int r = upath(path, canon);
+    if (r < 0) return r;
+    if (!uok(st, sizeof(*st))) return -VFS_EINVAL;
+    r = vfs_stat(canon, &vs);
+    if (r < 0) return r;
+    stat_out(st, &vs);
+    return 0;
+}
+static int64_t sys_fstat(int fd, smol_stat_t *st) {
+    int h = proc_fd_handle(g_p, fd);
+    if (h < 0) return -VFS_EBADF;
+    if (!uok(st, sizeof(*st))) return -VFS_EINVAL;
+    vfs_stat_t vs;
+    int r = vfs_fstat(h, &vs);
+    if (r < 0) return r;
+    stat_out(st, &vs);
+    return 0;
+}
+static int64_t sys_path1(int what, const char *path) {
+    char canon[VFS_PATH_MAX];
+    int r = upath(path, canon);
+    if (r < 0) return r;
+    switch (what) {
+        case SYS_MKDIR:  return vfs_mkdir(canon);
+        case SYS_RMDIR:  return vfs_rmdir(canon);
+        case SYS_UNLINK: return vfs_unlink(canon);
+        case SYS_CHDIR: {
+            vfs_stat_t vs;
+            r = vfs_stat(canon, &vs);
+            if (r < 0) return r;
+            if (!vs.is_dir) return -VFS_ENOTDIR;
+            proc_set_cwd(g_p, canon);
+            return 0;
+        }
+    }
+    return -VFS_EINVAL;
+}
+static int64_t sys_rename(const char *a, const char *b) {
+    char ca[VFS_PATH_MAX], cb[VFS_PATH_MAX];
+    int r = upath(a, ca); if (r < 0) return r;
+    r = upath(b, cb); if (r < 0) return r;
+    return vfs_rename(ca, cb);
+}
+static int64_t sys_readdir(const char *path, uint32_t index, smol_dirent_t *d) {
+    char canon[VFS_PATH_MAX]; vfs_dirent_t vd;
+    int r = upath(path, canon);
+    if (r < 0) return r;
+    if (!uok(d, sizeof(*d))) return -VFS_EINVAL;
+    r = vfs_readdir(canon, index, &vd);
+    if (r != 0) return r;
+    memset(d, 0, sizeof(*d));
+    strncpy(d->name, vd.name, 255);
+    d->size_lo = (uint32_t)vd.size; d->size_hi = (uint32_t)(vd.size >> 32);
+    d->mtime = vd.mtime; d->is_dir = vd.is_dir;
+    return 0;
+}
+static int64_t sys_getcwd(char *buf, uint64_t cap) {
+    if (cap == 0 || !uok(buf, cap)) return -VFS_EINVAL;
+    char disp[VFS_PATH_MAX + 4];
+    vfs_display(proc_cwd(g_p), disp, sizeof(disp));
+    uint64_t n = strlen(disp);
+    if (n + 1 > cap) return -VFS_ENAMETOOLONG;
+    memcpy(buf, disp, n + 1);
+    return (int64_t)n;
+}
+static int64_t sys_ftruncate(int fd, uint64_t size) {
+    int h = proc_fd_handle(g_p, fd);
+    if (h < 0) return -VFS_EBADF;
+    return vfs_ftruncate(h, size);
+}
+
 void syscall_dispatch(isr_frame_t *f) {
     int64_t ret = -1;
     uint64_t a0 = f->rdi, a1 = f->rsi, a2 = f->rdx, a3 = f->r10;
@@ -251,6 +434,30 @@ void syscall_dispatch(isr_frame_t *f) {
         case SYS_FSUNLINK:  ret = sys_fsunlink((const char *)a0); break;
         case SYS_FSSTAT:    ret = sys_fsstat((const char *)a0, (smol_stat_t *)a1); break;
         case SYS_SYSINFO:   ret = sys_sysinfo((smol_sysinfo_t *)a0); break;
+        case SYS_OPEN2:     ret = g_p ? sys_open2((const char *)a0, (int)a1) : -1; break;
+        case SYS_CLOSE:     ret = g_p ? sys_close((int)(int64_t)a0) : -1; break;
+        case SYS_PREAD:     ret = g_p ? sys_pread((int)(int64_t)a0, (void *)a1, a2) : -1; break;
+        case SYS_PWRITE:    ret = g_p ? sys_pwrite((int)(int64_t)a0, (const void *)a1, a2) : -1; break;
+        case SYS_LSEEK:     ret = g_p ? sys_lseek((int)(int64_t)a0, (int64_t)a1, (int)a2) : -1; break;
+        case SYS_STAT:      ret = g_p ? sys_stat((const char *)a0, (smol_stat_t *)a1) : -1; break;
+        case SYS_FSTAT:     ret = g_p ? sys_fstat((int)(int64_t)a0, (smol_stat_t *)a1) : -1; break;
+        case SYS_MKDIR: case SYS_RMDIR: case SYS_UNLINK: case SYS_CHDIR:
+                            ret = g_p ? sys_path1((int)f->rax, (const char *)a0) : -1; break;
+        case SYS_RENAME:    ret = g_p ? sys_rename((const char *)a0, (const char *)a1) : -1; break;
+        case SYS_READDIR:   ret = g_p ? sys_readdir((const char *)a0, (uint32_t)a1, (smol_dirent_t *)a2) : -1; break;
+        case SYS_GETCWD:    ret = g_p ? sys_getcwd((char *)a0, a1) : -1; break;
+        case SYS_FTRUNCATE: ret = g_p ? sys_ftruncate((int)(int64_t)a0, a1) : -1; break;
+        case SYS_SOCKET:    ret = g_p ? sys_socket((int)a0) : -1; break;
+        case SYS_BIND:      ret = g_p ? (sockfd((int)a0) < 0 ? -VFS_EBADF : sock_bind(sockfd((int)a0), (uint16_t)a1)) : -1; break;
+        case SYS_LISTEN:    ret = g_p ? (sockfd((int)a0) < 0 ? -VFS_EBADF : sock_listen(sockfd((int)a0), (int)a1)) : -1; break;
+        case SYS_ACCEPT:    ret = g_p ? sys_accept((int)a0, (smol_sockaddr_t *)a1, (int)a2) : -1; break;
+        case SYS_CONNECT:   ret = g_p ? (sockfd((int)a0) < 0 ? -VFS_EBADF : sock_connect(sockfd((int)a0), (uint32_t)a1, (uint16_t)a2)) : -1; break;
+        case SYS_SEND:      ret = g_p ? (sockfd((int)a0) < 0 ? -VFS_EBADF : !uok((void *)a1, a2) ? -VFS_EINVAL : sock_send(sockfd((int)a0), (const void *)a1, (uint32_t)a2, !(a3 & SMOL_MSG_DONTWAIT))) : -1; break;
+        case SYS_RECV:      ret = g_p ? (sockfd((int)a0) < 0 ? -VFS_EBADF : !uok((void *)a1, a2) ? -VFS_EINVAL : sock_recv(sockfd((int)a0), (void *)a1, (uint32_t)a2, !(a3 & SMOL_MSG_DONTWAIT))) : -1; break;
+        case SYS_SENDTO:    ret = g_p ? sys_sendto((int)a0, (const void *)a1, a2, (const smol_sockaddr_t *)a3) : -1; break;
+        case SYS_RECVFROM:  ret = g_p ? sys_recvfrom((int)a0, (void *)a1, a2, (smol_sockaddr_t *)a3, (int)f->r8) : -1; break;
+        case SYS_RESOLVE:   ret = g_p ? sys_resolve((const char *)a0, (uint32_t *)a1) : -1; break;
+        case SYS_NETINFO:   ret = g_p ? sys_netinfo((smol_netinfo_t *)a0) : -1; break;
         default:
             kprintf("[syscall] unknown nr=%lu from rip=%p (%s)\n",
                     f->rax, (void *)f->rip, g_p ? proc_name(g_p) : "kernel task");

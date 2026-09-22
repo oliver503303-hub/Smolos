@@ -49,5 +49,33 @@ static inline int      sys_msgbox(const char *t, const char *b)  { return (int)s
 static inline int      sys_prompt(const char *t, const char *l, const char *init, int token) { return (int)sys_call4(SYS_PROMPT, t, l, init, token); }
 static inline int      sys_rtc_read(smol_rtc_t *out)             { return (int)sys_call1(SYS_RTC_READ, out); }
 static inline int      sys_sysinfo(smol_sysinfo_t *out)          { return (int)sys_call1(SYS_SYSINFO, out); }
+// v5.0 files
+static inline int      sys_open(const char *path, int flags)     { return (int)sys_call2(SYS_OPEN2, path, flags); }
+static inline int      sys_close(int fd)                         { return (int)sys_call1(SYS_CLOSE, fd); }
+static inline int64_t  sys_pread(int fd, void *b, uint64_t n)    { return sys_call3(SYS_PREAD, fd, b, n); }
+static inline int64_t  sys_pwrite(int fd, const void *b, uint64_t n) { return sys_call3(SYS_PWRITE, fd, b, n); }
+static inline int64_t  sys_lseek(int fd, int64_t off, int whence) { return sys_call3(SYS_LSEEK, fd, off, whence); }
+static inline int      sys_stat(const char *path, smol_stat_t *st) { return (int)sys_call2(SYS_STAT, path, st); }
+static inline int      sys_fstat(int fd, smol_stat_t *st)        { return (int)sys_call2(SYS_FSTAT, fd, st); }
+static inline int      sys_mkdir(const char *path)               { return (int)sys_call1(SYS_MKDIR, path); }
+static inline int      sys_rmdir(const char *path)               { return (int)sys_call1(SYS_RMDIR, path); }
+static inline int      sys_unlink(const char *path)              { return (int)sys_call1(SYS_UNLINK, path); }
+static inline int      sys_rename(const char *a, const char *b)  { return (int)sys_call2(SYS_RENAME, a, b); }
+static inline int      sys_readdir(const char *path, uint32_t idx, smol_dirent_t *d) { return (int)sys_call3(SYS_READDIR, path, idx, d); }
+static inline int      sys_chdir(const char *path)               { return (int)sys_call1(SYS_CHDIR, path); }
+static inline int      sys_getcwd(char *buf, uint64_t cap)       { return (int)sys_call2(SYS_GETCWD, buf, cap); }
+static inline int      sys_ftruncate(int fd, uint64_t size)      { return (int)sys_call2(SYS_FTRUNCATE, fd, size); }
+// v5.0 sockets
+static inline int      sys_socket(int type)                      { return (int)sys_call1(SYS_SOCKET, type); }
+static inline int      sys_bind(int fd, uint16_t port)           { return (int)sys_call2(SYS_BIND, fd, port); }
+static inline int      sys_listen(int fd, int backlog)           { return (int)sys_call2(SYS_LISTEN, fd, backlog); }
+static inline int      sys_accept(int fd, smol_sockaddr_t *peer, int flags) { return (int)sys_call3(SYS_ACCEPT, fd, peer, flags); }
+static inline int      sys_connect(int fd, uint32_t ip, uint16_t port) { return (int)sys_call3(SYS_CONNECT, fd, ip, port); }
+static inline int64_t  sys_send(int fd, const void *b, uint64_t n, int flags) { return sys_call4(SYS_SEND, fd, b, n, flags); }
+static inline int64_t  sys_recv(int fd, void *b, uint64_t n, int flags) { return sys_call4(SYS_RECV, fd, b, n, flags); }
+static inline int64_t  sys_sendto(int fd, const void *b, uint64_t n, const smol_sockaddr_t *to) { return sys_call4(SYS_SENDTO, fd, b, n, to); }
+static inline int64_t  sys_recvfrom(int fd, void *b, uint64_t n, smol_sockaddr_t *from, int flags) { return sys_call5(SYS_RECVFROM, (uint64_t)fd, (uint64_t)b, n, (uint64_t)from, (uint64_t)flags); }
+static inline int      sys_resolve(const char *host, uint32_t *ip) { return (int)sys_call2(SYS_RESOLVE, host, ip); }
+static inline int      sys_netinfo(smol_netinfo_t *ni)           { return (int)sys_call1(SYS_NETINFO, ni); }
 
 #endif

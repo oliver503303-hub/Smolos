@@ -1,0 +1,61 @@
+
+=== SmolOS Desktop Edition v5.0 booting (build Sep 22 2026) ===
+[boot] fb=0x00000000fd000000 1024x768 24bpp flags=0x0
+[pmm] init: low zone [0x400000..0x40000000) reserved until the E820 walk
+[pmm] e820[0] 0x0000000000000000..0x000000000009fc00 len=639 KiB type=1 (usable)
+[pmm] e820[1] 0x000000000009fc00..0x00000000000a0000 len=1 KiB type=2 (reserved)
+[pmm] e820[2] 0x00000000000f0000..0x0000000000100000 len=64 KiB type=2 (reserved)
+[pmm] e820[3] 0x0000000000100000..0x000000003ffe0000 len=1047424 KiB type=1 (usable)
+[pmm] e820[4] 0x000000003ffe0000..0x0000000040000000 len=128 KiB type=2 (reserved)
+[pmm] e820[5] 0x00000000fffc0000..0x0000000100000000 len=256 KiB type=2 (reserved)
+[pmm] e820[6] 0x000000fd00000000..0x0000010000000000 len=12582912 KiB type=2 (reserved)
+[pmm] RAM: 1023 MiB total, 1019 MiB low (identity) + 0 MiB high (physmap) usable
+[pmm] physmap: 1 GiB at 0xffff800000000000 (8 KiB of tables)
+[kheap] init: 16 size classes (16..4096 B) in 64 KiB arenas, large blocks direct from PMM, guards + poison on
+[gdt] loaded; rsp0=0x00000000001ad420
+[idt] 256 vectors installed (#DF on IST1)
+[pic] remapped IRQ0..15 -> vec 32..47
+[pit] 100 Hz (divisor 11931)
+[cpu] vendor='AuthenticAMD' brand='QEMU Virtual CPU version 2.5+'
+[cpu] prot: WP=on NXE=on SMEP=n/a SMAP=n/a
+[rtc] 2026-09-22 10:07:35
+[rand] seeded (rdrand=0)
+[pcspk] PIT ch2 ready
+[pci] enumerated 6 devices
+[ata] primary master: 'QEMU HARDDISK', 32768 sectors (16 MiB)
+[atapi] secondary channel master: 'QEMU DVD-ROM'
+[pak] 30 programs, 767 KiB, from disk
+[syscall] INT 0x80 ready (59 calls)
+[fat32] mounted 'SMOLOS' at LBA 6144: 26182 clusters of 512 B, 26624 sectors, root cluster 2
+[vfs] C: is FAT32 on the IDE disk (12 MiB, 12 MiB free)
+[boot] login ok, user='user'
+[mouse] enabled at 512,384
+[net] virtio-net at 0:3.0  iobase=0xc000 irq=11
+[net] up. MAC=52:54:00:12:34:56 link=up
+[tcp] ready: 32 connections, 8 listeners, MSS 1380, buffers 8192 B
+[sched] initialised; kernel pml4=0x0000000000001000; FPU/SSE enabled for user tasks
+[sched] spawn 'idle' id=1
+[sched] spawn 'kwd' id=2
+[services] icmp=1 http=0 ntp=0 (server pool.ntp.org) smb=0 ssh=0 [defaults: no services.cfg]
+[sched] spawn 'wm' id=3
+[sched] spawn 'net' id=4
+[net] DHCP bound: ip=10.0.2.15 gw=10.0.2.2 dns=10.0.2.3 lease=86400s
+[desktop] wallpaper 512x384 -> 1024x738 cached (2952 KiB)
+[sched] spawn 'httpd' id=5
+[httpd] listening on port 80, root C:\www
+[httpd] GET / -> 200 (405 B)
+[httpd] GET /nothere.html -> 404
+[httpd] HEAD /index.html -> 200 (405 B)
+[sched] spawn user 'p:tcpget' id=6 entry=0x0000000040000000 pml4=0x00000000004e4000
+[proc] spawned 'tcpget' pid=1 ppid=0 entry=0x0000000040000000 brk=0x000000004000b000 frames=75
+[tcpget] 588 bytes received from 10.0.2.2:8000/hello.txt
+[kwd] kernel alive: uptime=30s heap=3735K/3860K live=4 faults=0
+[sched] spawn user 'p:fetch' id=7 entry=0x0000000040000000 pml4=0x0000000000954000
+[proc] spawned 'fetch' pid=2 ppid=0 entry=0x0000000040000000 brk=0x000000004000e000 frames=78
+[fetch] saved 2097152 bytes to Documents\big.bin in 6170 ms (339 KB/s)
+[kwd] kernel alive: uptime=60s heap=3743K/3868K live=5 faults=0
+[sched] spawn 'ntp' id=8
+[ntp] clock set from 10.0.2.2 (10.0.2.2): unix 1790071726 -> 2026-09-22 10:08:46
+[httpd] stopped
+[sched] task 'httpd' exited
+[ntp] clock set from 10.0.2.2 (10.0.2.2): unix 1790071733 -> 2026-09-22 10:08:53

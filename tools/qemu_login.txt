@@ -1,7 +1,7 @@
 # Installer CD test, part 3: second boot of the installed disk; the login
 # screen must reject a wrong password and accept the one chosen in Setup.
 #   python3 tools/qemu_drive.py <installed.img> <outdir> tools/qemu_login.txt
-wait SmolFS on IDE disk 60
+wait FAT32 on the IDE disk 60
 sleep 3
 shot 38_login_account
 type wrong

@@ -1,6 +1,33 @@
                        SmolOS — changelog
                        ==================
 
+v5.0 — a real file system and a real network
+---------------------------------------------
+  * FAT32 on the disk (roadmap item 4): folders, long file names, files
+    of any size, readable by every other operating system. The
+    installer partitions and formats it; Explorer browses folders
+    (New Folder, Rename, Delete); the Terminal has cd, mkdir, rmdir,
+    mv, cp, df; programs use fopen/opendir/stat/chdir on paths like
+    C:\Documents\notes.txt. No disk: C: is a RAM disk.
+  * TCP/IP (roadmap item 5): a full TCP with sockets for programs
+    (socket/connect/listen/accept/send/recv, DNS via gethostbyname),
+    a web server that serves C:\www on port 80, and an NTP client that
+    sets the clock. Try "run tcpget", "run fetch <url> <file>".
+  * Control Panel > Network Services: every service has a switch and
+    is OFF by default (only the ping reply is on, so LAN scans see the
+    PC). Saved in C:\system\services.cfg. SMB and SSH are listed for
+    later versions.
+  * Any amount of memory (v4.2): RAM above 1 GiB is used by programs.
+
+v4.2 — any amount of memory
+---------------------------
+  * The kernel maps every byte of RAM the BIOS reports (up to 64 GiB):
+    programs, heaps and window buffers use memory above 1 GiB, the
+    kernel heap stays below it. Tested from 32 MiB to 8 GiB.
+  * Window back-buffers are the size of the window, not the screen.
+  * Fixed: a program's first memory request could return garbage when
+    another task made a system call at the same moment.
+
 v4.1 — a C library for programs
 --------------------------------
   * user/libc + user/include: <stdio.h>, <stdlib.h>, <string.h>,
