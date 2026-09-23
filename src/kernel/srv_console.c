@@ -165,13 +165,18 @@ void srv_console_task(void *arg) {
     (void)arg;
     int text = boot_text_only();
     if (!text) draw_frame();
-    int n = 0;
-    while (!g_stop) {
-        g_drawing = 1;
-        if (!g_stop) { if (text) { if (n % 5 == 0) draw_text(); } else draw_gfx(n == 0); }
-        g_drawing = 0;
-        n++;
-        task_sleep_ms(1000);
+    int n = 0;                            // seconds
+    for (int q = 0; !g_stop; q++) {
+        if (q % 4 == 0) {
+            g_drawing = 1;
+            if (!g_stop) { if (text) { if (n % 5 == 0) draw_text(); } else draw_gfx(n == 0); }
+            g_drawing = 0;
+            n++;
+        }
+        // v5.5: without the desktop nobody else reaps ended programs (their
+        // sockets stay open until then; see proc_reap)
+        proc_reap();
+        task_sleep_ms(250);
     }
 }
 

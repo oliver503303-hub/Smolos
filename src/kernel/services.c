@@ -116,7 +116,14 @@ static void apply(void) {
 void services_restart(const char *name) {
     daemon_t *d = daemon_of(name);
     if (!d || services_get(name) != 1 || !users_caller_is_admin()) return;
+    int old = d->pid;
     daemon_apply(d, 0);
+    // v5.5: the old program's sockets close when it is reaped: reap it
+    // here, so the new one gets its port at once (else it retries its
+    // listen() until the reaper came by). Not when a program restarts
+    // itself: it ends only when this system call returns.
+    if (old > 0 && old != proc_current_pid())
+        for (int i = 0; i < 30 && proc_exists(old); i++) { proc_reap(); if (proc_exists(old)) task_sleep_ms(100); }
     daemon_apply(d, 1);
 }
 

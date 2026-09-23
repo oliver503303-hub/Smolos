@@ -58,6 +58,7 @@ struct proc {
     char         name[PROC_NAME];
     uint64_t     pml4;
     task_t      *task;
+    int          task_tid;        // v5.5: task's id at spawn (the slot is reused once the task is gone)
     uint64_t     brk, brk_start;
     uint64_t     frames;          // data frames mapped (for Task Manager)
     int          exit_code;
@@ -160,7 +161,7 @@ static void evq_push(proc_t *p, const smol_event_t *ev) {
     p->eq_tail = (p->eq_tail + 1) % SMOL_EVQ_CAP;
     p->eq_count++;
     irq_restore(fl);
-    if (p->task) task_wake(p->task);
+    if (p->task && task_id(p->task) == p->task_tid) task_wake(p->task);   // (not a reused slot)
 }
 
 static void ev_fill_window(smol_event_t *ev, const uwin_t *u) {
@@ -605,6 +606,7 @@ int proc_spawn_as(const char *exe, const char *arg, int ppid, uint32_t uid, cons
     // v5.4: the task's user is set before it can run (task_spawn_user)
     p->task = task_spawn_user(tname, entry, p->pml4, rsp, argva, argva + 256, uid);
     if (!p->task) { proc_free_slot(p); return -1; }
+    p->task_tid = task_id(p->task);
     task_set_proc(p->task, p);
     kprintf("[proc] spawned '%s' pid=%d ppid=%d uid=%u entry=%p brk=%p frames=%lu\n",
             p->name, p->pid, p->ppid, (unsigned)uid, (void *)entry, (void *)p->brk, (unsigned long)p->frames);
@@ -744,8 +746,13 @@ static void proc_reap_one(proc_t *p) {
     proc_free_slot(p);
 }
 
+// v5.5: a dead task's slot goes back to the scheduler at its next pass and
+// the next spawn may take it: a restart (kill, then spawn) could give the
+// new program the old one's slot, and then the old process never looked
+// stopped, was never reaped, and kept its sockets (its port) for good.
+// The task is gone when its slot holds another task.
 static int proc_task_stopped(proc_t *p) {
-    return !p->task || task_is_dead(p->task);
+    return !p->task || task_is_dead(p->task) || task_id(p->task) != p->task_tid;
 }
 
 // SYS_WAIT: block until a child exits, reap it, return its pid.
@@ -776,9 +783,22 @@ int proc_wait(proc_t *parent, int pid, int *status) {
     }
 }
 
-// Called from the WM loop: reap zombies nobody will wait for, and finish
-// pending kills whose process has since reached a safe point.
+// v5.5: the process slot is in use (running, or a zombie not reaped yet)
+int proc_exists(int pid) { return proc_by_pid(pid) != 0; }
+int proc_current_pid(void) { proc_t *p = proc_current(); return p ? p->pid : 0; }
+
+// Called from the WM loop (and, v5.5, the Server edition's screen task and
+// services_restart): reap zombies nobody will wait for, and finish
+// pending kills whose process has since reached a safe point. A zombie
+// keeps its files and sockets until it is reaped: before v5.5 the
+// headless Server edition never reaped, so a restarted service found its
+// port still taken for good. One reaper at a time.
 void proc_reap(void) {
+    static volatile int busy;
+    uint64_t fl0 = irq_save_cli();
+    if (busy) { irq_restore(fl0); return; }
+    busy = 1;
+    irq_restore(fl0);
     for (int i = 0; i < PROC_MAX; i++) {
         proc_t *p = &g_procs[i];
         if (p->state == P_RUNNING && p->kill_pending) {
@@ -794,6 +814,7 @@ void proc_reap(void) {
         if (par && par->state == P_RUNNING) continue;   // the parent will wait
         proc_reap_one(p);
     }
+    busy = 0;
 }
 
 // The exception path: a user task faulted, or a kernel fault happened

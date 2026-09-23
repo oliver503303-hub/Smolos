@@ -347,11 +347,13 @@ def serial_boot(img, out):
     shutil.copy(img, simg)
     # Oliver: an Administrator; Bob: a standard user; Nopw: an Administrator without a password
     subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fatput.py'), simg,
-                    '--users', 'Oliver:secret:admin,Bob:bobpw:standard,Nopw::admin'], check=True,
+                    '--users', 'Oliver:secret:admin,Bob:bobpw:standard,Nopw::admin',
+                    'system/services.cfg:"icmp=1\\nwebadmin=1\\nssh=1\\n"'], check=True,
                    stdout=subprocess.DEVNULL)
     d = tempfile.mkdtemp(prefix='ss')
     sock = os.path.join(d, 'ttyS0.sock')
-    vm = VM(simg, os.path.join(out, 'serial'), serial_sock=sock)
+    vm = VM(simg, os.path.join(out, 'serial'), serial_sock=sock,
+            nic_spec='user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:15522-:22,hostfwd=tcp:127.0.0.1:15523-:5000')
     vm.start()
     try:
         t = Tty(sock)
@@ -403,17 +405,49 @@ def serial_boot(img, out):
         t.send('xyz\x15ver\r')
         got = t.expect(P)
         ok('SmolOS' in got and 'not found' not in got.lower(), 'Ctrl-U erases the line', got)
+        # a restarted service must get its port back (before v5.5 the
+        # headless server never reaped the old program: its socket stayed)
+        def banner(timeout):
+            end = time.time() + timeout
+            while time.time() < end:
+                try:
+                    with socket.create_connection(('127.0.0.1', 15522), timeout=3) as c:
+                        c.settimeout(3)
+                        if c.recv(64).startswith(b'SSH-2.0-'):
+                            return True
+                except OSError:
+                    pass
+                time.sleep(0.5)
+            return False
+        def webadmin(timeout):
+            import urllib.request
+            end = time.time() + timeout
+            while time.time() < end:
+                try:
+                    if urllib.request.urlopen('http://127.0.0.1:15523/webapi/state', timeout=3).status == 200:
+                        return True
+                except Exception:
+                    pass
+                time.sleep(0.5)
+            return False
+        ok(banner(90), 'SSH answers (switched on in services.cfg)')
+        t.send('services restart ssh\r')
+        got = t.expect(P, 20)
+        t0 = time.time()
+        ok('restarted' in got and banner(15), 'services restart ssh: SSH answers again (%.0f s)' % (time.time() - t0), got[-200:])
         # restarting the web admin logs lines ([services], [proc]...): they
         # must not run through the session, but be kept in memory
         t.send('services restart webadmin\r')
         got = t.expect(P, 20)
         ok('restarted' in got, 'services restart webadmin (as an Administrator)', got)
+        t0 = time.time()
+        ok(webadmin(15), 'the web admin answers again after its restart (%.0f s)' % (time.time() - t0))
         time.sleep(3)
         sl = vm.serial()
         i = sl.rfind('Type \'help\'')
         ok(i > 0 and '[services]' not in sl[i:] and '[proc]' not in sl[i:],
            'no kernel log lines on the port during the session', sl[i:][-400:])
-        t.send('log\r')
+        t.send('log 200\r')
         got = t.expect(P, 20)
         ok('Oliver signed in on the serial console' in got and "failed sign-in for 'Bob'" in got
            and 'webadmind' in got, 'the sign-ins and the restart are in the kernel log', got[-600:])

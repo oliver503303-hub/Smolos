@@ -330,6 +330,8 @@ void        proc_call_begin(proc_t *p, int interruptible);   // v5.1: syscall.c 
 void        proc_call_end(proc_t *p);                        // ends the process if a kill is pending
 int         proc_find(const char *name);                     // pid of a running process by name, or 0
 int         proc_alive(int pid);
+int         proc_exists(int pid);          // v5.5: running or a zombie not reaped yet
+int         proc_current_pid(void);        // v5.5: 0 on a kernel task
 void        proc_set_status(proc_t *p, const char *text);    // v5.1: SYS_SVC_STATUS
 int         proc_status(int pid, char *out, int cap);
 struct smol_event; struct smol_win_desc;
