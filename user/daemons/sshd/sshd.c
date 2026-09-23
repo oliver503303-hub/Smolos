@@ -64,6 +64,7 @@ int crypto_scalarmult_curve25519(unsigned char *, const unsigned char *, const u
 #define OUR_WINDOW     (64 * 1024)
 #define OUR_MAXPKT     32768
 #define LOGIN_GRACE_MS 60000
+#define PREAUTH_PER_IP 3               // v5.4: connections from one address still logging in
 #define FAIL_DELAY_MS  2000
 #define MAX_TRIES      3
 #define PENALTY_FAILS  6
@@ -1270,6 +1271,18 @@ static void accept_new(int lfd) {
         int fd = plat_accept(lfd, &ip, &port);
         if (fd < 0) return;
         uint64_t now = plat_ms();
+        // v5.4: one computer keeps at most PREAUTH_PER_IP connections that
+        // have not logged in yet (so it cannot hold every slot for the login
+        // time): a new one replaces its oldest
+        int waiting = 0;
+        conn_t *oldest = 0;
+        for (int i = 0; i < MAX_CONN; i++) {
+            conn_t *o = &g_c[i];
+            if (!o->used || o->closing || o->ip != ip || o->auth_ok) continue;
+            waiting++;
+            if (!oldest || o->start < oldest->start) oldest = o;
+        }
+        if (waiting >= PREAUTH_PER_IP && oldest && !penalized(ip, now)) { logf_(ip, "a newer connection from this address replaces one still logging in"); conn_free(oldest); }
         int active = 0;
         conn_t *c = 0;
         for (int i = 0; i < MAX_CONN; i++) { if (g_c[i].used) active++; else if (!c) c = &g_c[i]; }
@@ -1325,8 +1338,9 @@ int main(void) {
         }
         plat_poll(pf, np, 250);
         now = plat_ms();
+        int want_accept = 0;
         for (int k = 0; k < np; k++) {
-            if (!who[k]) { if (pf[k].revents & PLAT_IN) accept_new(lfd); continue; }
+            if (!who[k]) { if (pf[k].revents & PLAT_IN) want_accept = 1; continue; }   // after this loop: accept_new() may free a connection who[] still lists
             conn_t *c = who[k];
             // a peer that hung up while its buffer is full: nothing more will come
             if (!c->closing && (pf[k].revents & PLAT_HUP) && c->in_n >= IN_CAP) conn_close(c, "client closed the connection");
@@ -1339,6 +1353,7 @@ int main(void) {
                 }
             }
         }
+        if (want_accept) accept_new(lfd);             // hang-ups seen above are closing already: they do not count
         for (int i = 0; i < MAX_CONN; i++) {
             conn_t *c = &g_c[i];
             if (!c->used) continue;

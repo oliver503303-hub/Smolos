@@ -172,6 +172,27 @@ static void unit(void) {
         CHECK(!strcmp(out, fx[i].want), "fixup(\"%s\") = \"%s\", want \"%s\"", fx[i].in, out, fx[i].want);
     }
     url_t u;
+    {   // v5.4: "always trust" is a pin for one host in the user's folder, never a new authority
+        char dir[] = "/tmp/pinsXXXXXX";
+        if (mkdtemp(dir)) {
+            setenv("BROWSER_PINS", dir, 1);
+            static const uint8_t der[] = { 0x30, 0x03, 0x02, 0x01, 0x05 };
+            CHECK(tls_trust_cert(der, sizeof(der), "server.lan") == 0, "pin saved");
+            char path[600], text[300] = "";
+            snprintf(path, sizeof(path), "%s/server.lan.pin", dir);
+            FILE *f = fopen(path, "rb");
+            if (f) { size_t n = fread(text, 1, sizeof(text) - 1, f); text[n] = 0; fclose(f); }
+            const char *want = "host=server.lan\nsha256=";
+            CHECK(!strncmp(text, want, strlen(want)) && strlen(text) == strlen(want) + 64 + 1, "pin file: %s", text);
+            CHECK(tls_trust_cert(der, sizeof(der), "../../evil") == 0, "odd host name pinned");
+            snprintf(path, sizeof(path), "%s/.._.._evil.pin", dir);
+            f = fopen(path, "rb");
+            CHECK(f != 0, "a host name cannot leave the pins folder");
+            if (f) fclose(f);
+            CHECK(tls_roots_extra() == 0, "a pin is not a trust anchor");
+            unsetenv("BROWSER_PINS");
+        }
+    }
     CHECK(url_parse("http://[::1]/", &u) < 0, "IPv6 literal rejected");
     CHECK(url_parse("http://ho st/", &u) < 0, "space in host rejected");
     CHECK(url_parse("http://h:99999/", &u) < 0, "bad port rejected");

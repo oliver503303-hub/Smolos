@@ -253,8 +253,23 @@ static void page_certs(buf_t *b) {
     }
     if (!n) buf_puts(b, "<li><i>none</i></li>");
     buf_puts(b, "</ul><p>To trust your own server or company authority, copy its certificate (PEM or DER: .pem, .crt, .cer) "
-                "into C:\\system\\certs. To stop trusting one, delete its file. A certificate you chose to \"always trust\" "
-                "from a warning page is saved there too.</p><p><a href=\"about:home\">Home</a></p></body></html>");
+                "into C:\\system\\certs (Administrators). To stop trusting one, delete its file.</p>");
+    // v5.4: "always trust" pins: one certificate for one host name, this user only
+    buf_puts(b, "<p>Certificates you chose to \"always trust\" from a warning page (each only for the site it came from):</p><ul>");
+    n = 0;
+    if (bp_pins_dir() && (d = opendir(bp_pins_dir()))) {
+        struct dirent *e;
+        while ((e = readdir(d))) {
+            size_t l = strlen(e->d_name);
+            if (e->d_type == DT_DIR || l < 5 || strcmp(e->d_name + l - 4, ".pin")) continue;
+            buf_puts(b, "<li><tt>"); html_esc(b, e->d_name); buf_puts(b, "</tt></li>");
+            n++;
+        }
+        closedir(d);
+    }
+    if (!n) buf_puts(b, "<li><i>none</i></li>");
+    buf_puts(b, "</ul><p>They are kept in your own folder (C:\\Users\\&lt;name&gt;\\.browser); delete a .pin file there to "
+                "stop trusting that certificate.</p><p><a href=\"about:home\">Home</a></p></body></html>");
     tls_reload_roots();
 }
 
@@ -310,8 +325,8 @@ static void show_cert_error(const char *url) {
         buf_printf(&b, "<li><a href=\"about:cert-continue?t=%08x\">Continue to ", g_cert_token);
         html_esc(&b, u.host);
         buf_printf(&b, " this time</a> (the padlock stays red until you close the browser)</li>"
-                       "<li><a href=\"about:cert-trust?t=%08x\">Always trust this certificate</a> "
-                       "(saved in C:\\system\\certs; delete the file there to undo)</li>", g_cert_token);
+                       "<li><a href=\"about:cert-trust?t=%08x\">Always trust this certificate for this site</a> "
+                       "(only you, only this site; see about:certificates to undo)</li>", g_cert_token);
     }
     buf_puts(&b, "</ul></body></html>");
     doc_t *d = html_parse((char *)b.p, b.len, url, 0, 0);
@@ -335,7 +350,7 @@ static int about_page(const char *url, int flags) {
         if (!g_cert_token || tok != g_cert_token || !g_cert_url[0]) { status("That link only works on the certificate warning page."); return 1; }
         g_cert_token = 0;
         if (p[5] == 't') {
-            if (!g_cert_der || tls_trust_cert(g_cert_der, g_cert_len, g_cert_host) != 0) { wm_msgbox("Certificate", "Could not save the certificate in C:\\system\\certs."); return 1; }
+            if (!g_cert_der || tls_trust_cert(g_cert_der, g_cert_len, g_cert_host) != 0) { wm_msgbox("Certificate", "Could not save the certificate in your .browser folder."); return 1; }
             status("The certificate of %s is now trusted.", g_cert_host);
         } else tls_untrusted_allow(g_cert_host, g_cert_fp);
         http_drop_idle();

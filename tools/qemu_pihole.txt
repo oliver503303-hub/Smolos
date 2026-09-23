@@ -1,0 +1,7 @@
+# Pi-hole edition (headless): the admin web UI. Run with
+#   --nic "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:18088-:80,hostfwd=udp:127.0.0.1:15353-:53"
+# on build-pihole/smolos-*-pihole.img. tools/pihole_check.sh does the checks.
+wait admin password (user admin) 120
+sleep 3
+host bash ${SMOLOS_TOP:-/home/user/Smolos}/tools/pihole_check.sh . 18088 > checks.txt 2>&1; tail -1 checks.txt
+sleep 1

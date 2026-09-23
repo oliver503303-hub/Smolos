@@ -72,6 +72,17 @@ void bp_random(void *buf, size_t n) { smol_random(buf, n); }
 uint64_t bp_unix_time(void) { return sys_rtc_now(); }
 uint64_t bp_ms(void) { return smol_ticks_ms(); }
 const char *bp_certs_dir(void) { return "C:/system/certs"; }
+// v5.4: "always trust" pins, per user (C:\Users\<name>\.browser)
+const char *bp_pins_dir(void) {
+    static char dir[96];
+    if (!dir[0]) {
+        smol_userinfo_t u;
+        memset(&u, 0, sizeof(u));
+        if (sys_userinfo(0, -1, &u) == 0 && u.name[0]) snprintf(dir, sizeof(dir), "C:/Users/%s/.browser", u.name);
+        else return 0;
+    }
+    return dir;
+}
 // v5.4: the user's own Downloads folder (C:\Users\<name>\Downloads)
 const char *bp_downloads_dir(void) {
     static char dir[96];

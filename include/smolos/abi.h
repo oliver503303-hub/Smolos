@@ -166,7 +166,7 @@ typedef struct {
 #define SMOL_O_APPEND    0x0400
 #define SMOL_O_DIRECTORY 0x10000
 #define SMOL_PATH_MAX    260
-#define SMOL_FD_MAX      32
+#define SMOL_FD_MAX      128             // v5.4: 32 before; a busy file server needs more
 
 typedef struct {
     char     name[256];
