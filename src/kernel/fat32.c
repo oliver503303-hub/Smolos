@@ -592,7 +592,7 @@ int fat_create(const char *path, int is_dir, fat_ent_t *out) {
     uint32_t first = 0;
     if (is_dir) {
         first = alloc_cluster(0);
-        if (!first) return -1;
+        if (!first) { kprintf("[fat32] create '%s': no free cluster\n", path); return -1; }
         // "." and ".."
         uint8_t dots[64]; memset(dots, 0, 64);
         dirent_raw_t *d1 = (dirent_raw_t *)dots, *d2 = (dirent_raw_t *)(dots + 32);
@@ -609,7 +609,11 @@ int fat_create(const char *path, int is_dir, fat_ent_t *out) {
         if (wr_sec(lba, p) < 0) { free_chain(first); return -1; }
     }
     fat_ent_t e;
-    if (dir_add(&parent, last, is_dir ? ATTR_DIR : ATTR_ARCH, first, 0, &e) < 0) { if (first) free_chain(first); return -1; }
+    if (dir_add(&parent, last, is_dir ? ATTR_DIR : ATTR_ARCH, first, 0, &e) < 0) {
+        kprintf("[fat32] create '%s': cannot add the folder entry\n", path);
+        if (first) free_chain(first);
+        return -1;
+    }
     if (out) *out = e;
     return 0;
 }

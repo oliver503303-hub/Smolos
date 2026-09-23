@@ -1,0 +1,99 @@
+# v5.2: secure web hosting (httpsd). Run with
+#   cp build/smolos.img /tmp/https.img
+#   python3 tools/qemu_drive.py /tmp/https.img OUT tools/qemu_https.txt \
+#       --nic "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:18080-:80,hostfwd=tcp:127.0.0.1:10443-:443"
+# Host tools: curl, openssl, python3 (tools/fuzz_httpsd.py).
+sleep 9
+key ret
+wait login ok 60
+sleep 4
+home
+move 714 533
+click
+sleep 1
+move 50 753
+click
+sleep 1
+move 100 422
+click
+sleep 2
+host curl -sk -m 5 -o off.txt https://127.0.0.1:10443/ ; echo "https while off: curl rc=$?"
+type services https on
+key ret
+wait listening on port 443 120
+sleep 2
+type services
+key ret
+sleep 1
+shot 130_https_services
+host curl -sk -m 20 -D head.txt -o home.html -w "home %{http_code} %{ssl_verify_result}\n" https://127.0.0.1:10443/
+host echo | openssl s_client -connect 127.0.0.1:10443 -tls1_2 2>/dev/null | openssl x509 -noout -fingerprint -sha256 -ext subjectAltName
+host echo | timeout 10 openssl s_client -connect 127.0.0.1:10443 -tls1_2 2>/dev/null | grep -E "Protocol|Cipher is"
+host echo | timeout 10 openssl s_client -connect 127.0.0.1:10443 -tls1_1 2>&1 | grep -cE "Cipher is \(NONE\)|no protocols"
+host curl -sk -m 10 -o /dev/null -w "site.cfg %{http_code}\n" https://127.0.0.1:10443/site.cfg
+host curl -sk -m 10 -o /dev/null -w "dotdot %{http_code}\n" --path-as-is "https://127.0.0.1:10443/../system/setup.cfg"
+host curl -sk -m 10 -o /dev/null -w "keep-alive connects %{num_connects}\n" https://127.0.0.1:10443/ -o /dev/null https://127.0.0.1:10443/index.html -o /dev/null https://127.0.0.1:10443/404.html
+type run WebHosting
+key ret
+sleep 3
+shot 131_webhosting_https
+mark
+move 666 542
+click
+sleep 2
+shot 131b_new_certificate_asked
+key ret
+waitmark new certificate, SHA-256 60
+sleep 3
+shot 131c_new_certificate
+host echo | openssl s_client -connect 127.0.0.1:10443 -tls1_2 2>/dev/null | openssl x509 -noout -fingerprint -sha256
+move 286 502
+click
+sleep 3
+shot 131d_https_unticked
+host curl -sk -m 5 -o off3.txt https://127.0.0.1:10443/ ; echo "https after untick: curl rc=$?"
+mark
+move 286 502
+click
+waitmark listening on port 443 60
+sleep 2
+shot 131e_https_ticked_again
+move 747 167
+click
+sleep 1
+move 400 320
+click
+type services http on
+key ret
+sleep 2
+type run browser http://localhost/
+key ret
+sleep 10
+shot 132_browser_localhost_http
+move 500 96
+click
+type https://localhost/
+key ret
+sleep 12
+shot 132b_browser_localhost_https_warning
+key tab
+key tab
+key ret
+sleep 10
+shot 132c_browser_localhost_https
+move 925 65
+click
+sleep 2
+host timeout 600 python3 /home/user/Smolos/tools/fuzz_httpsd.py 127.0.0.1 10443 60 > fuzz.txt 2>&1; tail -3 fuzz.txt
+sleep 2
+move 400 320
+click
+type services
+key ret
+sleep 1
+shot 133_after_fuzz
+type services https off
+key ret
+sleep 3
+host curl -sk -m 5 -o off2.txt https://127.0.0.1:10443/ ; echo "https after off: curl rc=$?"
+shot 134_https_off

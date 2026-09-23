@@ -4,6 +4,7 @@
 //
 //   SMOL_ROOT   folder that stands for C:\ (default ./hostroot)
 //   SMOL_NOPW   set: the "account" has no password (SYS_AUTH returns -2)
+//   SMOL_SLOW_SEND  bytes: sends are slow (see plat_send)
 //
 // The account is user "tester", password "secret". The fake shell knows
 // echo, cd, pwd, big (20000 bytes of output), clear; everything else is
@@ -61,6 +62,11 @@ long plat_recv(int fd, void *buf, size_t n) {
     return r;
 }
 long plat_send(int fd, const void *buf, size_t n) {
+    // SMOL_SLOW_SEND=bytes: a slow network (at most that much per call,
+    // and every other call "would block"), as under QEMU's user networking
+    static long slow = -1; static int flip;
+    if (slow < 0) { const char *e = getenv("SMOL_SLOW_SEND"); slow = e ? atol(e) : 0; }
+    if (slow > 0) { if ((flip ^= 1)) return -PLAT_EAGAIN; if (n > (size_t)slow) n = (size_t)slow; }
     long r = send(fd, buf, n, MSG_DONTWAIT | MSG_NOSIGNAL);
     if (r < 0) return errno == EAGAIN || errno == EWOULDBLOCK ? -PLAT_EAGAIN : -errno;
     return r;

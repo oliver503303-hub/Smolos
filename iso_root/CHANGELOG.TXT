@@ -1,6 +1,26 @@
                        SmolOS — changelog
                        ==================
 
+v5.3 — copy files over SSH (sftp and scp)
+-----------------------------------------
+  * With Remote Shell on (Control Panel > Remote Shell), other
+    computers can copy files to and from this one: "sftp you@pc"
+    browses and copies (put, get, ls, mkdir, rename, rm, resume with
+    reput / reget, df), "scp file you@pc:/Documents/" copies in one
+    go, "scp -r" whole folders. Old scp clients ("scp -O") work too.
+    Same logins as the remote shell: the account password or a key in
+    C:\system\ssh\authorized_keys.
+  * Paths start at C:\ ("/Documents" is C:\Documents). C:\system
+    (passwords, keys, settings) is never shown and cannot be read or
+    changed this way, the same as with file sharing.
+  * Fixed: a fast download could outrun a slow network and end the
+    connection; transfers now wait for the network.
+  * Fixed: about once in twenty starts, switching a network service on
+    could lose the folder it had just made (SSH then reported "cannot
+    save the host key"). Asking for the free disk space right after
+    start-up could scramble the disk cache of another program that was
+    writing at that moment; it now waits its turn.
+
 v5.2 — a web browser, and secure (HTTPS) web hosting
 -----------------------------------------------------
   * Web Browser (Start menu, desktop): opens web sites over http and

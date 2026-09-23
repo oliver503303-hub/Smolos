@@ -1,0 +1,85 @@
+# v4.0: user-space processes. Boot the pre-installed image, open the
+# Terminal, start Hello (a ring-3 process), then Crash Test and make it
+# fault in several ways; the desktop must survive every one.
+sleep 9
+key ret
+wait login ok 60
+sleep 4
+home
+move 714 533
+click
+sleep 1
+move 50 753
+click
+sleep 1
+move 100 422
+click
+sleep 2
+type run Hello
+key ret
+sleep 3
+shot 50_hello_process
+move 370 466
+click
+sleep 1
+move 300 560
+click
+sleep 1
+type run CrashTest
+key ret
+sleep 3
+shot 51_crashtest_open
+move 502 342
+click
+wait terminated 20
+sleep 2
+shot 52_after_null_write
+move 300 560
+click
+type run CrashTest
+key ret
+sleep 3
+move 502 374
+click
+wait terminated 20
+sleep 2
+move 300 560
+click
+type run CrashTest
+key ret
+sleep 3
+move 502 406
+click
+wait terminated 20
+sleep 2
+move 300 560
+click
+type run CrashTest
+key ret
+sleep 3
+move 502 438
+click
+wait terminated 20
+sleep 2
+move 300 560
+click
+type run CrashTest
+key ret
+sleep 3
+move 502 470
+click
+sleep 2
+shot 53_bad_pointer_rejected
+move 502 502
+click
+sleep 3
+move 645 255
+click
+sleep 3
+move 645 255
+click
+wait killed 20
+sleep 2
+shot 54_after_end_task
+sleep 20
+shot 55_after_soak

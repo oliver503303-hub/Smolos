@@ -393,3 +393,26 @@ Read `versions/v5.2/changes.md` and `STABILITY.md` ("v5.2").
   adding a pinned item moves every item (scripts click Terminal at
   100,422), so v5.2 replaced Solitaire (still under Games) with the
   browser instead of adding a row.
+
+## v5.3 addendum — SFTP and scp (roadmap item 3 of the v5.2 list)
+
+Read `versions/v5.3/changes.md` and `STABILITY.md` ("v5.3").
+
+- **Where**: `user/daemons/sshd/sftp.c` (SFTP v3 subsystem + the shared
+  path check `xfer_path()`), `scp.c` (classic scp `-t`/`-f`),
+  `sftp.h` (their interface). `sshd.c` only glues them to the channel:
+  `xfer_start()` grows the window to `XFER_IN_MAX`, `xfer_pump()` runs
+  them while there is room and reopens the window as input is used.
+  Their output goes through `xfer_out()` (raw, no CR/LF translation).
+- **Tests**: `bash tools/test_sftp.sh` (host, ASan, real OpenSSH
+  clients, 64 checks, uses a key login because `sftp -b` refuses
+  passwords); `tools/fuzz_xfer.c` (in-process fuzzer, build line at
+  its top); QEMU suite `sftp` in `tools/run_regression.sh`
+  (`tools/qemu_sftp.txt`, checks the copied files on the disk image).
+  `tools/daemon_host.c` has `SMOL_SLOW_SEND=bytes` for a slow network.
+- **Version strings**: sshd now takes its version from
+  `include/smolos/version.h` (the host build needs `-Iinclude`).
+- **Still to do**: items 4 (user accounts + permissions) and 5
+  (drivers: sound, USB, AHCI) — see `HANDOFF.md` at the top of the
+  repository.
+

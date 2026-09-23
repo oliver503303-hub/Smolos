@@ -1,4 +1,4 @@
-# SmolOS — Desktop Edition v5.2 (classic-XP-style)
+# SmolOS — Desktop Edition v5.3 (classic-XP-style)
 
 A small but real custom 64-bit x86 operating system that boots from
 BIOS into a graphical desktop with a working window manager, mouse,
@@ -56,8 +56,11 @@ certificate against Mozilla's root list, and **HTTPS web hosting**
 (Web Hosting > "Also serve it securely": the same `C:\www` over TLS,
 with a certificate SmolOS makes itself or one you provide); the network
 stack gains a loopback path so the browser can open `http://localhost/`
-(see `versions/v5.2/changes.md`).
-**Proxmox/QEMU-only** — see `versions/v5.2/proxmox.md`.
+(see `versions/v5.2/changes.md`). v5.3 adds **file transfer over SSH**:
+`sftp` and `scp` (also the classic `scp -O`) copy files to and from
+SmolOS with the Remote Shell login, never reaching `C:\system` (see
+`versions/v5.3/changes.md`).
+**Proxmox/QEMU-only** — see `versions/v5.3/proxmox.md`.
 
 This started as a teal splash screen and a fake Win98 desktop. It is
 now a full(ish) toy OS:
@@ -120,7 +123,8 @@ now a full(ish) toy OS:
   request log), File Sharing (`smbd`: SMB 2.0.2/2.1, NTLMv2 only,
   HMAC-SHA256 signing, srvsvc share list, read-only option) and Remote
   Shell (`sshd`: curve25519-sha256, ssh-ed25519, chacha20-poly1305 with
-  strict KEX, password or key logins, the Terminal's commands). Both
+  strict KEX, password or key logins, the Terminal's commands; since
+  v5.3 also SFTP and scp file transfer). Both
   servers are ring-3 programs in `user/daemons/` sharing a small
   platform layer that also builds on Linux for testing
   (`tools/daemon_host.c`).
@@ -346,6 +350,9 @@ You should see:
   account password, tick "Allow remote logins", then `ssh
   <user>@<address>` from another computer; compare the host key
   fingerprint shown on the page the first time.
+- **Copy files over SSH** (v5.3) — with Remote Shell on: `sftp
+  <user>@<address>` (put, get, ls, mkdir, rename, rm, reput/reget) or
+  `scp file <user>@<address>:/Documents/`; `/` is `C:\`.
 - **Browse the web** (v5.2) — Start > Web Browser (or the desktop
   icon): type an address, a file such as `C:\www\index.html`, or words
   to search for. The padlock is green on a verified https site; click

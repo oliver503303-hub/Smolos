@@ -17,9 +17,11 @@
 //
 // What a client can do: log in with the account password from Setup, or
 // with an ed25519 key listed in C:\system\ssh\authorized_keys; open one
-// session with a shell ("ssh pc") or one command ("ssh pc dir"). There is
-// no port forwarding, agent forwarding, X11 or SFTP: every other request
-// is refused. Wrong passwords are answered after 2 s, a connection gets
+// session with a shell ("ssh pc"), one command ("ssh pc dir"), or file
+// transfer: the "sftp" subsystem (sftp, and scp since OpenSSH 9.0;
+// sftp.c) or classic "scp -t" / "scp -f" (scp -O; scp.c). File transfer
+// never reaches C:\system. There is no port forwarding, agent
+// forwarding or X11: every other request is refused. Wrong passwords are answered after 2 s, a connection gets
 // 3 tries, and an address with 6 failures in 10 minutes is refused for
 // 10 minutes. Unauthenticated connections are dropped after 60 s.
 //
@@ -36,10 +38,12 @@
 #include "crypto_api.h"
 #include "cipher-chachapoly.h"
 #include "sshbuf.h"
+#include "sftp.h"
+#include "smolos/version.h"
 
 int crypto_scalarmult_curve25519(unsigned char *, const unsigned char *, const unsigned char *);
 
-#define SSHD_VERSION   "SSH-2.0-SmolOS_5.1"
+#define SSHD_VERSION   "SSH-2.0-SmolOS_" SMOLOS_VERSION_STR
 #define KEY_DIR        "/system/ssh"
 #define CFG_PATH       KEY_DIR "/sshd.cfg"
 #define HOSTKEY_PATH   KEY_DIR "/ssh_host_ed25519_key"
@@ -300,6 +304,9 @@ typedef struct {
     int       ch_open; uint32_t ch_peer, ch_peer_win, ch_peer_max, ch_our_win;
     int       ch_pty, ch_started, ch_exit_pending, ch_exit_code, ch_close_sent, ch_close_rcvd, ch_eof_sent;
     wr_t      pend;                    // channel output waiting for window
+    int       ch_eof_rcvd;
+    sftp_t   *sftp;                    // the session is the "sftp" subsystem
+    scp_t    *scp;                     // the session runs "scp -t" / "scp -f"
     char      line[256]; int line_n, esc;
     char      cwd[260];
 } conn_t;
@@ -311,6 +318,8 @@ static void ch_flush(conn_t *c);
 
 static void conn_free(conn_t *c) {
     if (c->fd >= 0) plat_close(c->fd);
+    if (c->sftp) { sftp_free(c->sftp); c->sftp = 0; }
+    if (c->scp) { scp_free(c->scp); c->scp = 0; }
     if (c->rx_cc) chachapoly_free(c->rx_cc);
     if (c->tx_cc) chachapoly_free(c->tx_cc);
     if (c->next_rx) chachapoly_free(c->next_rx);
@@ -641,6 +650,66 @@ static void ch_finish(conn_t *c, int code) {
     ch_flush(c);
 }
 
+// ------------------------------------------------------------------ file transfer (sftp.c, scp.c)
+// Their output goes to the channel byte for byte. They only run while
+// the channel buffer has room for their largest reply, and it is kept
+// under PEND_MAX / 2 so that process_input() keeps reading (the client's
+// WINDOW_ADJUST is what drains it). Their input is limited by the
+// window we give out, which only grows again as they consume it.
+// They also wait while the encrypted output for the network is large:
+// the client's window (2 MiB for OpenSSH) can be far more than a slow
+// network drains, and OUT_MAX would end the connection.
+#define XFER_PEND_LIMIT (PEND_MAX / 2)
+#define XFER_OUT_LIMIT  (OUT_MAX / 4)
+
+static void xfer_out(void *ctx, const void *p, size_t n) {
+    conn_t *c = (conn_t *)ctx;
+    if (!c->ch_open || c->ch_close_sent) return;
+    wr_raw(&c->pend, p, n);
+    if (c->pend.bad) { conn_close(c, "out of memory"); return; }
+    ch_flush(c);
+}
+static void xfer_log(void *ctx, const char *msg) { conn_t *c = (conn_t *)ctx; logf_(c->ip, "%s", msg); }
+
+static void xfer_io(conn_t *c, xfer_io_t *io) {
+    io->out = xfer_out; io->log = xfer_log; io->ctx = c; io->user = g_id.user;
+}
+
+static void xfer_start(conn_t *c) {
+    // grow the window from OUR_WINDOW to XFER_IN_MAX: one SFTP request
+    // (up to 64 KiB) must always be able to arrive whole
+    wr_t p = { 0 };
+    wr_u8(&p, MSG_CHANNEL_WINDOW_ADJUST); wr_u32(&p, c->ch_peer); wr_u32(&p, XFER_IN_MAX - OUR_WINDOW);
+    send_packet(c, p.d, (uint32_t)p.n);
+    wr_free(&p);
+    c->ch_our_win += XFER_IN_MAX - OUR_WINDOW;
+}
+
+static void xfer_pump(conn_t *c) {
+    if ((!c->sftp && !c->scp) || !c->ch_open || c->ch_exit_pending || c->closing) return;
+    size_t room = c->pend.n < XFER_PEND_LIMIT ? XFER_PEND_LIMIT - c->pend.n : 0;
+    if (c->out.n > XFER_OUT_LIMIT) room = 0;
+    size_t buffered;
+    if (c->sftp) {
+        if (sftp_run(c->sftp, room) < 0) { logf_(c->ip, "sftp: bad request from the client"); ch_finish(c, 1); return; }
+        buffered = sftp_buffered(c->sftp);
+        if (c->ch_eof_rcvd && buffered == 0) { ch_finish(c, 0); return; }
+    } else {
+        if (scp_run(c->scp, room)) { ch_finish(c, scp_exit_code(c->scp)); return; }
+        buffered = scp_buffered(c->scp);
+    }
+    if (c->closing || !c->ch_open) return;
+    // give back the window for what was consumed
+    size_t avail = XFER_IN_MAX - buffered;
+    if (avail > c->ch_our_win && avail - c->ch_our_win >= XFER_IN_MAX / 4) {
+        wr_t p = { 0 };
+        wr_u8(&p, MSG_CHANNEL_WINDOW_ADJUST); wr_u32(&p, c->ch_peer); wr_u32(&p, (uint32_t)(avail - c->ch_our_win));
+        send_packet(c, p.d, (uint32_t)p.n);
+        wr_free(&p);
+        c->ch_our_win = (uint32_t)avail;
+    }
+}
+
 // ------------------------------------------------------------------ shell
 static void prompt(conn_t *c) {
     char p[300];
@@ -705,7 +774,7 @@ static void shell_input(conn_t *c, const uint8_t *d, uint32_t n) {
 
 static void start_shell(conn_t *c) {
     char b[200];
-    snprintf(b, sizeof(b), "SmolOS 5.1 remote shell on %s. Type 'help' for commands, 'exit' to leave.\n", g_id.computer);
+    snprintf(b, sizeof(b), "SmolOS " SMOLOS_VERSION_STR " remote shell on %s. Type 'help' for commands, 'exit' to leave.\n", g_id.computer);
     ch_print(c, b);
     prompt(c);
 }
@@ -888,12 +957,35 @@ static void on_channel_request(conn_t *c, rd_t *r) {
         c->ch_started = 1;
         channel_reply(c, want, 1);
         logf_(c->ip, "'%s' ran: %s", c->user, cmd);
+        if (!strncmp(cmd, "scp ", 4)) {
+            xfer_io_t io; xfer_io(c, &io);
+            c->scp = scp_new(&io, cmd);
+            if (!c->scp) { ch_print(c, "scp: this server does not understand that command\n"); ch_finish(c, 1); return; }
+            xfer_start(c);
+            xfer_pump(c);
+            return;
+        }
         if (!is_exit(cmd) && cmd[0]) run_command(c, cmd);
         ch_finish(c, 0);
+    } else if (!strcmp(type, "subsystem")) {
+        char name[32];
+        rd_cstr(r, name, sizeof(name));
+        if (r->bad || c->ch_started || strcmp(name, "sftp")) {
+            channel_reply(c, want, 0);
+            if (!r->bad && strcmp(name, "sftp")) logf_(c->ip, "refused subsystem '%s'", name);
+            return;
+        }
+        xfer_io_t io; xfer_io(c, &io);
+        c->sftp = sftp_new(&io);
+        if (!c->sftp) { channel_reply(c, want, 0); return; }
+        c->ch_started = 1;
+        channel_reply(c, want, 1);
+        logf_(c->ip, "'%s' started sftp", c->user);
+        xfer_start(c);
     } else if (!strcmp(type, "window-change") || !strcmp(type, "env")) {
         channel_reply(c, want, !strcmp(type, "window-change"));
     } else {
-        // subsystem (sftp), x11-req, auth-agent-req, signal, break, ...
+        // x11-req, auth-agent-req, signal, break, ...
         channel_reply(c, want, 0);
     }
 }
@@ -958,12 +1050,23 @@ static void handle(conn_t *c, const uint8_t *pl, uint32_t n) {
                 uint64_t w = (uint64_t)c->ch_peer_win + add;
                 c->ch_peer_win = w > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)w;
                 ch_flush(c);
+                xfer_pump(c);
                 return;
             }
             case MSG_CHANNEL_DATA: {
                 uint32_t ch = rd_u32(&r), dn;
                 const uint8_t *d = rd_str(&r, &dn);
                 if (r.bad || ch != 0 || !c->ch_open) return;
+                if (c->sftp || c->scp) {
+                    // file transfer: the window reopens as the data is used (xfer_pump)
+                    if (dn > c->ch_our_win) { disconnect(c, DISC_PROTOCOL_ERROR, "channel window exceeded"); return; }
+                    c->ch_our_win -= dn;
+                    if (c->ch_exit_pending) return;
+                    int e = c->sftp ? sftp_input(c->sftp, d, dn) : scp_input(c->scp, d, dn);
+                    if (e < 0) { disconnect(c, DISC_PROTOCOL_ERROR, "channel window exceeded"); return; }
+                    xfer_pump(c);
+                    return;
+                }
                 c->ch_our_win = dn > c->ch_our_win ? 0 : c->ch_our_win - dn;
                 if (c->ch_our_win < OUR_WINDOW / 2) {
                     wr_t p = { 0 };
@@ -977,6 +1080,9 @@ static void handle(conn_t *c, const uint8_t *pl, uint32_t n) {
             }
             case MSG_CHANNEL_EXTENDED_DATA: return;
             case MSG_CHANNEL_EOF:
+                c->ch_eof_rcvd = 1;
+                if (c->scp) { scp_eof(c->scp); xfer_pump(c); return; }
+                if (c->sftp) { xfer_pump(c); return; }
                 if (c->ch_open && c->ch_started && !c->ch_exit_pending) ch_finish(c, 0);
                 return;
             case MSG_CHANNEL_CLOSE:
@@ -990,6 +1096,8 @@ static void handle(conn_t *c, const uint8_t *pl, uint32_t n) {
                 }
                 c->ch_open = 0;
                 wr_free(&c->pend);
+                if (c->sftp) { sftp_free(c->sftp); c->sftp = 0; }
+                if (c->scp) { scp_free(c->scp); c->scp = 0; }
                 return;
             case MSG_CHANNEL_SUCCESS: case MSG_CHANNEL_FAILURE: case MSG_REQUEST_SUCCESS: case MSG_REQUEST_FAILURE:
                 return;
@@ -1154,7 +1262,7 @@ static void accept_new(int lfd) {
         conn_t *c = 0;
         for (int i = 0; i < MAX_CONN; i++) { if (g_c[i].used) active++; else if (!c) c = &g_c[i]; }
         if (penalized(ip, now) || active >= g_cfg.max_sessions || !c) {
-            const char *m = active >= g_cfg.max_sessions ? "SSH-2.0-SmolOS_5.1 too many connections\r\n" : "";
+            const char *m = active >= g_cfg.max_sessions ? SSHD_VERSION " too many connections\r\n" : "";
             if (*m) plat_send(fd, m, strlen(m));
             plat_close(fd);
             static uint64_t last_note;
@@ -1177,7 +1285,8 @@ int main(void) {
     for (int i = 0; i < MAX_CONN; i++) g_c[i].fd = -1;
     plat_identity(&g_id);
     plat_mkdir("/system");
-    plat_mkdir(KEY_DIR);
+    int mk = plat_mkdir(KEY_DIR);
+    if (mk < 0) plat_log("cannot make C:\\system\\ssh (%d)", mk);
     load_config();
     if (load_or_make_host_key() < 0) { plat_status("cannot save the host key"); return 1; }
     int lfd = -1;
@@ -1226,9 +1335,12 @@ int main(void) {
                 if (!c->closing) send_auth_failure(c, c->hold_partial);
             }
             if (!c->closing) process_input(c);
+            if (!c->closing) xfer_pump(c);
             if (!c->closing && !c->auth_ok && since(now, c->start) > LOGIN_GRACE_MS) disconnect(c, DISC_BY_APPLICATION, "login time exceeded");
             if (c->ch_close_sent && !c->ch_open && !c->closing) conn_close(c, "session ended");
             flush_out(c);
+            // file transfer: what just went out makes room for more
+            if (!c->closing && (c->sftp || c->scp)) { xfer_pump(c); flush_out(c); }
             if (c->closing && (c->out.n == 0 || since(now, c->closing_since) > 3000)) conn_free(c);
         }
     }

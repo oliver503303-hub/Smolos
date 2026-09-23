@@ -998,3 +998,55 @@ records. The HTTPS server is the second login-free service. The rules:
   the new in-kernel loopback queue (`net_rx_loopback()`), which only
   our own sends can fill. 127.x is mapped to our own address at
   `connect()`.
+
+## v5.3 — file transfer over SSH
+
+`sftp`, `scp` and `scp -O` reach the disk through the SSH server now,
+so the SSH login is also a file-access login. The rules:
+
+- **Same login, same limits as file sharing.** Only an authenticated
+  SSH session can start the `sftp` subsystem or run `scp -t` / `scp -f`
+  (the only exec commands handled outside the shell). Every path goes
+  through one function, `xfer_path()` (`user/daemons/sshd/sftp.c`):
+  `\` and `/` separators, `.` / `..` resolved by name and clamped at
+  `C:\` (no way above it), `C:` prefixes accepted, control characters,
+  `"*?<>|:` and trailing dots/spaces refused (FAT would read
+  `system.` as `system`). The result is refused if it lies in
+  `C:\system` (case-insensitive). Listings of `C:\` leave `system`
+  out; scp names sent by the client may not contain `/`, `\` or `..`.
+  There are no symbolic links to follow on SmolOS.
+- **Bounded by the SSH window, never by trust.** The subsystem's input
+  is limited to the channel window we hand out (128 KiB); the window
+  only reopens as requests are consumed. Replies are produced only
+  while there is room for the largest one (40 KiB) below half the
+  channel buffer and while the encrypted network buffer is under
+  256 KiB. The v5.3 QEMU test found the case this closes: OpenSSH's
+  2 MiB window let downloads outrun QEMU's network until the
+  connection was dropped for "not reading"; `SMOL_SLOW_SEND` in
+  `tools/daemon_host.c` reproduces a slow network on the host and
+  `tools/test_sftp.sh` checks it.
+- **Tested against the real clients and fuzzed.** `tools/test_sftp.sh`
+  runs OpenSSH 9.6 sftp / scp / scp -O against the host build (ASan +
+  UBSan): 64 checks including 5 MB transfers by SHA-256, resume,
+  recursive copies, wildcards, and 15 attempts to reach `C:\system`
+  or climb out. `tools/fuzz_xfer.c` feeds `sftp.c` and `scp.c` random
+  and mutated requests (paths from a list of tricks, handles from
+  earlier replies, random output room): 2 000 000 iterations without a
+  report, 99 % line coverage of `sftp.c`, and `C:\system\canary.txt`
+  never read, listed or changed. `tools/fuzz_sshd.py` still passes.
+- **Every file-system entry point takes the lock — including "how much
+  space is free".** The full v5.3 regression failed once in the ssh
+  suite: sshd could not save its host key because `C:\system\ssh`,
+  which it had just made, was gone again, with its clusters unallocated.
+  Reproduced about 1 boot in 20 with six VMs at once. Cause:
+  `vfs_free_bytes()` / `vfs_total_bytes()` called FAT32 without the VFS
+  lock; the first free-space query after boot reads the whole FAT
+  through the 128-line sector cache, and a task that was halfway through
+  a read-modify-write of a cached sector (the ATA driver yields while it
+  polls) then wrote a different sector's contents back. The query comes
+  from every new program (libsmol's `fs_uses_disk()` asks for the disk
+  size), so a service starting while the Terminal saved
+  `services.cfg` could hit it. Both functions now lock; 42 boots of
+  the reproduction then passed. Rule: nothing outside `vfs.c` touches
+  `fat_*`, and nothing in `vfs.c` calls `fat_*` without `vlock()`.
+

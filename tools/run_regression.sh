@@ -3,7 +3,7 @@
 #
 #   bash tools/run_regression.sh OUTDIR [suite...]
 #
-# Suites: smoke libc proc fs kill mem8g install net web https ssh share
+# Suites: smoke libc proc fs kill mem8g install net web https ssh sftp share
 # account browser browser2 (default: all). Each suite gets OUTDIR/<suite>/
 # with screenshots, serial.log, driver.log and host.log; OUTDIR/summary.txt
 # lists PASS / FAIL with the reason. A suite fails when the driver stops
@@ -20,7 +20,7 @@ OUT=${1:?usage: run_regression.sh OUTDIR [suite...]}
 shift
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
-ALL="smoke libc proc fs kill mem8g install net web https ssh share account browser browser2"
+ALL="smoke libc proc fs kill mem8g install net web https ssh sftp share account browser browser2"
 SUITES=${*:-$ALL}
 IMG=$top/build/smolos.img
 ISO=$top/build/smolos.iso
@@ -89,6 +89,30 @@ suite_ssh() {
     run ssh "$OUT/ssh.img" "$top/tools/qemu_ssh.txt" --nic "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:10022-:22"
     check ssh $?
 }
+suite_sftp() {
+    cp "$IMG" "$OUT/sftp.img"; python3 "$top/tools/fatput.py" "$OUT/sftp.img" --account Oliver secret > /dev/null
+    run sftp "$OUT/sftp.img" "$top/tools/qemu_sftp.txt" --nic "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:10022-:22"
+    check sftp $? sftp_checks
+}
+sftp_checks() {
+    local d=$OUT/sftp
+    wantn sftp "round trip OK" host.log 3 && want sftp "scp -O system refused OK" host.log && want sftp "leaked files: 0" host.log &&
+    [ "$(grep -c 'rc=1' "$d/host.log")" -ge 5 ] &&
+    python3 - "$top/tools" "$OUT/sftp.img" "$d" <<'PY'
+import hashlib, sys
+sys.path.insert(0, sys.argv[1])
+from fat32 import Fat32
+fs = Fat32(open(sys.argv[2], 'rb'), 6144)
+d = sys.argv[3]
+big = open(d + '/big.bin', 'rb').read(); b = open(d + '/tree/sub/b.bin', 'rb').read()
+ok = (fs.read_file('/incoming/big.bin') == big and fs.read_file('/incoming/scp.bin') == big and
+      fs.read_file('/incoming/o.bin') == big and fs.read_file('/incoming/tree/sub/b.bin') == b and
+      fs.read_file('/incoming/otree/sub/b.bin') == b and fs.read_file('/incoming/renamed.bin') == open(d + '/one.bin', 'rb').read() and
+      fs.read_file('/incoming/empty.bin') == b'')
+print('files on the disk', 'match' if ok else 'DIFFER')
+sys.exit(0 if ok else 1)
+PY
+}
 suite_share() {
     cp "$IMG" "$OUT/share.img"; python3 "$top/tools/fatput.py" "$OUT/share.img" --account Oliver secret > /dev/null
     cp "$top/tools/fuzz_smbd.py" "$OUT/"
@@ -144,7 +168,7 @@ suite_browser2() {
 }
 
 # port groups: suites in one group run one after another
-declare -A GROUP=( [net]=p80 [web]=p80 [https]=p80 [ssh]=p22 [share]=p22 [account]=p22 [browser]=ts [browser2]=ts )
+declare -A GROUP=( [net]=p80 [web]=p80 [https]=p80 [ssh]=p22 [sftp]=p22 [share]=p22 [account]=p22 [browser]=ts [browser2]=ts )
 declare -A QUEUE
 for s in $SUITES; do
     g=${GROUP[$s]:-$s}

@@ -153,7 +153,7 @@ static int rs_event(window_t *w, wm_msg_t *m) {
             int on = services_get("ssh") == 1;
             draw_check(cx + 14, cy + 14, on);
             gfx_text_bold(cx + 34, cy + 14, "Allow remote logins (SSH server on)", COL_BLACK, 1);
-            gfx_text_t(cx + 34, cy + 28, "Use this computer's command shell from another computer.", 0x404040, 1);
+            gfx_text_t(cx + 34, cy + 28, "Shell and file copies (sftp, scp) from another computer.", 0x404040, 1);
             char b[200];
             ksnprintf(b, sizeof(b), "Status: %s", services_status("ssh"));
             gfx_text_t(cx + 34, cy + 44, b, 0x104080, 1);
