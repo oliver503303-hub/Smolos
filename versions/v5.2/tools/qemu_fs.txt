@@ -1,0 +1,71 @@
+# v5.0: the FAT32 file system. Boot the pre-installed image, use the
+# Terminal to make folders and files, run the libc self-test (folders,
+# a 1 MiB file, dirent, cwd), then look at it all in Explorer.
+sleep 9
+key ret
+wait login ok 60
+sleep 4
+home
+move 714 533
+click
+sleep 1
+move 50 753
+click
+sleep 1
+move 100 422
+click
+sleep 2
+type ls
+key ret
+sleep 1
+type mkdir Projects
+key ret
+type cd Projects
+key ret
+type write hello.txt Hello from the SmolOS Terminal
+key ret
+type mkdir "Long Folder Name"
+key ret
+type cp hello.txt "Long Folder Name"
+key ret
+type ls
+key ret
+type cd ..
+key ret
+type cat Documents\notes.txt
+key ret
+type df
+key ret
+sleep 1
+shot 90_terminal_fs
+type run libctest
+key ret
+wait libctest] 60
+sleep 2
+shot 91_libctest_fs
+move 645 255
+click
+sleep 1
+move 300 560
+click
+type run cat -n Docs\VERSION.TXT
+key ret
+sleep 3
+shot 92_cat_docs
+move 645 255
+click
+sleep 1
+move 57 30
+dblclick
+sleep 3
+shot 93_explorer_root
+move 400 371
+dblclick
+sleep 2
+shot 94_explorer_folder
+move 400 267
+dblclick
+sleep 3
+shot 95_notepad_from_explorer
+sleep 3
+shot 96_end
