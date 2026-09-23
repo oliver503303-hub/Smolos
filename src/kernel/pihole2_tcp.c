@@ -23,7 +23,9 @@
 #include "net.h"
 
 #define MAX_CONNS 4
-#define MAX_MSS   1400
+#define MAX_MSS   1380          // v5.4 (was 1400): data per segment; with the 20-byte header a segment
+                                // must fit net_send_ip_proto()'s 1400 bytes, or every full chunk was
+                                // refused and replies over 1380 bytes (the web UI's page) never went out
 
 typedef enum {
     TS_CLOSED = 0,

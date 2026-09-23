@@ -3,8 +3,8 @@
 #
 #   bash tools/run_regression.sh OUTDIR [suite...]
 #
-# Suites: smoke libc proc fs kill mem8g install net web https webpages ssh
-# sftp share account browser browser2 (default: all). Each suite gets OUTDIR/<suite>/
+# Suites: smoke libc proc fs kill mem8g install net web https webpages
+# pihole ssh sftp share account browser browser2 (default: all). Each suite gets OUTDIR/<suite>/
 # with screenshots, serial.log, driver.log and host.log; OUTDIR/summary.txt
 # lists PASS / FAIL with the reason. A suite fails when the driver stops
 # on an error (a "wait" that never matched, QMP trouble), when the serial
@@ -21,7 +21,7 @@ OUT=${1:?usage: run_regression.sh OUTDIR [suite...]}
 shift
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
-ALL="smoke libc proc fs kill mem8g install net web https webpages ssh sftp share account browser browser2"
+ALL="smoke libc proc fs kill mem8g install net web https webpages pihole ssh sftp share account browser browser2"
 SUITES=${*:-$ALL}
 IMG=$top/build/smolos.img
 ISO=$top/build/smolos.iso
@@ -89,6 +89,14 @@ suite_webpages() {
     python3 "$top/tools/fatput.py" "$OUT/webpages.img" "${args[@]}" > /dev/null
     run webpages "$OUT/webpages.img" "$top/tools/qemu_webpages.txt" --nic "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:18080-:80,hostfwd=tcp:127.0.0.1:10443-:443"
     check webpages $? want webpages "web_pages_check: [0-9]* passed, 0 failed" pages.txt
+}
+suite_pihole() {
+    # the Pi-hole edition (make BUILD=build-pihole PIHOLE=1): its admin web UI
+    local pimg; pimg=$(ls "$top"/build-pihole/smolos-*-pihole.img 2>/dev/null | head -1)
+    if [ -z "$pimg" ]; then result pihole FAIL "build-pihole/*.img missing (make BUILD=build-pihole PIHOLE=1)"; return; fi
+    cp "$pimg" "$OUT/pihole.img"
+    run pihole "$OUT/pihole.img" "$top/tools/qemu_pihole.txt" --nic "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:18088-:80,hostfwd=udp:127.0.0.1:15353-:53"
+    check pihole $? want pihole "pihole_check: [0-9]* passed, 0 failed" checks.txt
 }
 suite_https() {
     cp "$IMG" "$OUT/https.img"

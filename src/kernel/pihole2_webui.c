@@ -30,9 +30,7 @@
 #include "net.h"
 #include "smolos/version.h"
 
-#define ADMIN_PW_DEFAULT "pihole"
-
-static char g_admin_pw[64] = ADMIN_PW_DEFAULT;
+static char g_admin_pw[64];                 // v5.4: set by load_admin_password (random at first start)
 static int  g_inited;
 
 static int  g_total_requests;
@@ -44,6 +42,7 @@ static char g_page[16384];
 
 static int strlen_(const char *s) { int n = 0; while (s[n]) n++; return n; }
 
+static int save_admin_password(const char *pw);
 static void load_admin_password(void) {
     char buf[64];
     int n = fs_read("pihole2-admin.pw", buf, sizeof(buf) - 1);
@@ -58,8 +57,15 @@ static void load_admin_password(void) {
             return;
         }
     }
-    kprintf("[pihole2/webui] using default admin password — POST "
-            "/admin/password from the UI to override\n");
+    // v5.4: no fixed default any more ("pihole" let every device on the
+    // LAN reconfigure this box, DHCP server included): a random password,
+    // shown on this console, kept until the admin changes it in the UI.
+    static const char alpha[] = "abcdefghjkmnpqrstuvwxyz23456789";
+    char pw[13];
+    for (int i = 0; i < 12; i++) pw[i] = alpha[rand32() % (sizeof(alpha) - 1)];
+    pw[12] = 0;
+    save_admin_password(pw);
+    kprintf("[pihole2/webui] admin password (user admin): %s  - change it in the web UI\n", pw);
 }
 
 static int save_admin_password(const char *pw) {
@@ -134,7 +140,7 @@ static int authenticate(const char *header_line) {
                   ? (dlen - colon - 1) : (int)sizeof(pass) - 1;
     for (int i = 0; i < pn; i++) pass[i] = (char)dec[colon + 1 + i];
     pass[pn] = 0;
-    if (!ct_eq(user, "admin")) return 0;
+    if (!ct_eq(user, "admin") || !g_admin_pw[0]) return 0;
     return ct_eq(pass, g_admin_pw);
 }
 
@@ -199,6 +205,62 @@ static int form_get(const char *body, int blen, const char *key,
     return 0;
 }
 
+// ---- v5.4: where a request comes from ----
+
+// The value of header `name` (any case) in the request head [0, hl), or 0.
+static int header_value(const char *req, int hl, const char *name, char *out, int cap) {
+    int nl = strlen_(name);
+    for (int i = 0; i + nl + 3 < hl; i++) {
+        if (req[i] != '\n') continue;
+        int k = 0;
+        while (k < nl && (req[i + 1 + k] | 0x20) == name[k]) k++;
+        if (k < nl || req[i + 1 + nl] != ':') continue;
+        int v = i + 2 + nl, o = 0;
+        while (v < hl && (req[v] == ' ' || req[v] == '\t')) v++;
+        while (v < hl && req[v] != '\r' && req[v] != '\n' && o < cap - 1) out[o++] = req[v++];
+        out[o] = 0;
+        return 1;
+    }
+    return 0;
+}
+static int ieq_tail(const char *s, int n, const char *t) {
+    int k = strlen_(t);
+    if (n <= k) return 0;
+    for (int i = 0; i < k; i++) if ((s[n - k + i] | 0x20) != t[i]) return 0;
+    return 1;
+}
+// DNS rebinding: a hostile site's own name made to point at this box, so
+// its pages count as "same site" in the visitor's browser. The Host
+// header then carries that name: only an IP address or a local name
+// (one word, or .local .lan .home.arpa .internal) is accepted.
+static int host_allowed(const char *req, int hl) {
+    char host[96];
+    uint32_t ip;
+    if (!header_value(req, hl, "host", host, sizeof(host))) return 1;     // HTTP/1.0 without Host
+    int n = 0;
+    while (host[n] && host[n] != ':') n++;
+    host[n] = 0;
+    if (net_parse_ip(host, &ip)) return 1;
+    int dot = 0;
+    for (int i = 0; i < n; i++) if (host[i] == '.') dot = 1;
+    return !dot || ieq_tail(host, n, ".local") || ieq_tail(host, n, ".lan") || ieq_tail(host, n, ".home.arpa") ||
+           ieq_tail(host, n, ".internal");
+}
+// Cross-site request forgery: browsers send the saved Basic password with
+// a form any web page posts here. A POST must come from this page: the
+// Origin (else Referer) a browser sends must be http://<Host>. Clients
+// that send neither (curl, scripts) still need the password.
+static int same_origin(const char *req, int hl) {
+    char o[160], host[96];
+    if (!header_value(req, hl, "origin", o, sizeof(o)) && !header_value(req, hl, "referer", o, sizeof(o))) return 1;
+    if (!header_value(req, hl, "host", host, sizeof(host))) return 0;
+    const char *pre = "http://";
+    for (int i = 0; i < 7; i++) if ((o[i] | 0x20) != pre[i]) return 0;
+    int k = strlen_(host);
+    for (int i = 0; i < k; i++) if ((o[7 + i] | 0x20) != (host[i] | 0x20)) return 0;
+    return o[7 + k] == 0 || o[7 + k] == '/';
+}
+
 // ---- request dispatch ----
 
 typedef struct {
@@ -237,6 +299,7 @@ static int respond(pihole2_tcp_conn_t *c, int status, const char *content_type,
         status == 200 ? "OK"
             : status == 303 ? "See Other"
             : status == 401 ? "Unauthorized"
+            : status == 403 ? "Forbidden"
             : status == 404 ? "Not Found" : "Error",
         SMOLOS_VERSION_STR,
         content_type, body_len);
@@ -328,15 +391,15 @@ static int render_index(char *out, int cap) {
         "header h1{margin:0;color:#fff;font-size:22px}"
         "header .ver{color:#F29153;font-weight:normal;margin-left:8px}"
         "main{max-width:960px;margin:0 auto;padding:18px;display:grid;"
-        "grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:16px}"
+        "grid-template-columns:repeat(auto-fit,minmax(min(420px,100%%),1fr));gap:16px}"
         "section{background:#3A0029;border:1px solid #5E2750;"
         "border-radius:8px;padding:14px 18px}"
         "section h2{margin:0 0 8px 0;color:#E95420;font-size:16px;"
         "border-bottom:1px solid #5E2750;padding-bottom:6px}"
         "form{display:flex;flex-direction:column;gap:6px;margin:8px 0}"
-        "form .row{display:flex;gap:6px;align-items:center}"
+        "form .row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}"
         "form input[type=text],form input[type=password],form input[type=number]"
-        "{flex:1;background:#1F0014;color:#fff;border:1px solid #5E2750;"
+        "{flex:1;min-width:0;background:#1F0014;color:#fff;border:1px solid #5E2750;"
         "border-radius:4px;padding:6px 8px;font-family:monospace}"
         "form button{background:#E95420;color:#fff;border:0;border-radius:4px;"
         "padding:6px 14px;cursor:pointer;font-weight:600}"
@@ -584,8 +647,8 @@ static int parse_cidr(const char *s, uint32_t *ip_out, uint32_t *mask_out) {
     if (s[ip] == '/') {
         bits = 0;
         const char *p = s + ip + 1;
-        while (*p >= '0' && *p <= '9') { bits = bits * 10 + (*p - '0'); p++; }
-        if (bits < 0 || bits > 32) return 0;
+        while (*p >= '0' && *p <= '9' && bits <= 32) { bits = bits * 10 + (*p - '0'); p++; }
+        if (bits < 0 || bits > 32 || *p) return 0;
     }
     if (!net_parse_ip(ipstr, ip_out)) return 0;
     *mask_out = (bits == 0) ? 0 : (uint32_t)(0xFFFFFFFFu << (32 - bits));
@@ -618,6 +681,9 @@ static int dispatch_request(pihole2_tcp_conn_t *c, char *req, int rlen) {
     char *body_sep = (char *)find_str(req, rlen, "\r\n\r\n");
     char *body = body_sep ? body_sep + 4 : 0;
     int body_len = body ? (int)(req + rlen - body) : 0;
+    int head_len = body ? (int)(body - req) : rlen;
+    if (!host_allowed(req, head_len)) return respond(c, 403, "text/plain", "host name not allowed", 21);
+    if (ct_eq(method, "POST") && !same_origin(req, head_len)) return respond(c, 403, "text/plain", "cross-site request refused", 26);
 
     // Routes ----
 
@@ -726,7 +792,7 @@ static int dispatch_request(pihole2_tcp_conn_t *c, char *req, int rlen) {
         cfg.lease_secs = 86400;
         if (lease_s[0]) {
             uint32_t v = 0;
-            for (int i = 0; lease_s[i] >= '0' && lease_s[i] <= '9'; i++)
+            for (int i = 0; lease_s[i] >= '0' && lease_s[i] <= '9' && v < 100000000u; i++)
                 v = v * 10 + (uint32_t)(lease_s[i] - '0');
             if (v >= 60 && v <= 2592000) cfg.lease_secs = v;
         }
@@ -788,7 +854,7 @@ static int on_data(pihole2_tcp_conn_t *c, const uint8_t *data, uint32_t len) {
         if (cl) {
             cl += 17;
             while (*cl == ' ') cl++;
-            while (*cl >= '0' && *cl <= '9') { need = need * 10 + (*cl - '0'); cl++; }
+            while (*cl >= '0' && *cl <= '9' && need < 100000) { need = need * 10 + (*cl - '0'); cl++; }
         }
         if ((int)r->len >= hdr_end + need) {
             dispatch_request(c, r->buf, (int)r->len);
