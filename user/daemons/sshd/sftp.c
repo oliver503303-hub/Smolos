@@ -72,6 +72,9 @@ struct sftp {
     // the reply being built
     uint8_t  *rep; size_t rep_n, rep_cap; int rep_bad;
 };
+// v5.4: relative paths start in the user's home folder
+#define HOME(s) ((s)->io.home && (s)->io.home[0] ? (s)->io.home : "/")
+
 
 // ------------------------------------------------------------------ paths
 static int ieq(const char *a, const char *b) {
@@ -311,7 +314,7 @@ static void do_open(sftp_t *s, uint32_t id, rd_t *r) {
     (void)init_size;
     if (r->bad) { status(s, id, FX_BAD_MESSAGE, 0); return; }
     if (bad) { status(s, id, FX_NO_SUCH_FILE, 0); return; }
-    int e = xfer_path(in, "/", path, sizeof(path));
+    int e = xfer_path(in, HOME(s), path, sizeof(path));
     if (e < 0) { status_err(s, id, e); return; }
     if (!(pf & (PF_READ | PF_WRITE))) { status(s, id, FX_BAD_MESSAGE, "Open for neither reading nor writing"); return; }
     if (!strcmp(path, "/")) { status_err(s, id, -PLAT_EISDIR); return; }
@@ -391,7 +394,7 @@ static void do_stat_path(sftp_t *s, uint32_t id, rd_t *r) {
     int bad = rd_cstr(r, in, sizeof(in));
     if (r->bad) { status(s, id, FX_BAD_MESSAGE, 0); return; }
     if (bad) { status(s, id, FX_NO_SUCH_FILE, 0); return; }
-    int e = xfer_path(in, "/", path, sizeof(path));
+    int e = xfer_path(in, HOME(s), path, sizeof(path));
     if (e < 0) { status_err(s, id, e == -XFER_EINVAL ? -PLAT_ENOENT : e); return; }
     plat_stat_t st;
     e = plat_stat(path, &st);
@@ -434,7 +437,7 @@ static void do_setstat(sftp_t *s, uint32_t id, rd_t *r) {
     int64_t size = rd_attrs(r);
     if (r->bad) { status(s, id, FX_BAD_MESSAGE, 0); return; }
     if (bad) { status(s, id, FX_NO_SUCH_FILE, 0); return; }
-    int e = xfer_path(in, "/", path, sizeof(path));
+    int e = xfer_path(in, HOME(s), path, sizeof(path));
     if (e < 0) { status_err(s, id, e); return; }
     plat_stat_t st;
     if ((e = plat_stat(path, &st)) < 0) { status_err(s, id, e); return; }
@@ -455,7 +458,7 @@ static void do_opendir(sftp_t *s, uint32_t id, rd_t *r) {
     int bad = rd_cstr(r, in, sizeof(in));
     if (r->bad) { status(s, id, FX_BAD_MESSAGE, 0); return; }
     if (bad) { status(s, id, FX_NO_SUCH_FILE, 0); return; }
-    int e = xfer_path(in, "/", path, sizeof(path));
+    int e = xfer_path(in, HOME(s), path, sizeof(path));
     if (e < 0) { status_err(s, id, e == -XFER_EINVAL ? -PLAT_ENOENT : e); return; }
     plat_stat_t st;
     if ((e = plat_stat(path, &st)) < 0) { status_err(s, id, e); return; }
@@ -512,7 +515,7 @@ static void do_path_op(sftp_t *s, uint32_t id, rd_t *r, int op) {
     if (op == FXP_MKDIR) rd_attrs(r);
     if (r->bad) { status(s, id, FX_BAD_MESSAGE, 0); return; }
     if (bad) { status(s, id, FX_NO_SUCH_FILE, 0); return; }
-    int e = xfer_path(in, "/", path, sizeof(path));
+    int e = xfer_path(in, HOME(s), path, sizeof(path));
     if (e < 0) { status_err(s, id, e); return; }
     if (!strcmp(path, "/")) { status(s, id, FX_PERMISSION_DENIED, 0); return; }
     plat_stat_t st;
@@ -543,8 +546,8 @@ static void do_rename(sftp_t *s, uint32_t id, rd_t *r, int replace) {
     bad |= rd_cstr(r, b_in, sizeof(b_in));
     if (r->bad) { status(s, id, FX_BAD_MESSAGE, 0); return; }
     if (bad) { status(s, id, FX_NO_SUCH_FILE, 0); return; }
-    int e = xfer_path(a_in, "/", a, sizeof(a));
-    if (e == 0) e = xfer_path(b_in, "/", b, sizeof(b));
+    int e = xfer_path(a_in, HOME(s), a, sizeof(a));
+    if (e == 0) e = xfer_path(b_in, HOME(s), b, sizeof(b));
     if (e < 0) { status_err(s, id, e); return; }
     if (!strcmp(a, "/") || !strcmp(b, "/")) { status(s, id, FX_PERMISSION_DENIED, 0); return; }
     plat_stat_t sa, sb;
@@ -588,9 +591,10 @@ static void do_realpath(sftp_t *s, uint32_t id, rd_t *r, int expand) {
     if (r->bad) { status(s, id, FX_BAD_MESSAGE, 0); return; }
     if (bad) { status(s, id, FX_NO_SUCH_FILE, 0); return; }
     const char *p = in;
-    // "~" and "~/x" (expand-path@openssh.com) are the home folder, C:\ here
-    if (expand && p[0] == '~' && (p[1] == 0 || p[1] == '/')) p++;
-    int e = xfer_path(*p ? p : ".", "/", path, sizeof(path));
+    // "~" and "~/x" (expand-path@openssh.com) are the home folder
+    // (C:\Users\<name>, v5.4), which is also where relative paths start
+    if (expand && p[0] == '~' && (p[1] == 0 || p[1] == '/')) { p++; if (*p == '/') p++; }
+    int e = xfer_path(*p ? p : ".", HOME(s), path, sizeof(path));
     if (e < 0) { status_err(s, id, e == -XFER_EINVAL ? -PLAT_ENOENT : e); return; }
     name_reply(s, id, path);
 }
@@ -613,7 +617,7 @@ static void do_extended(sftp_t *s, uint32_t id, rd_t *r) {
         char in[PATH_CAP * 2], path[PATH_CAP];
         int bad = rd_cstr(r, in, sizeof(in));
         if (r->bad || bad) { status(s, id, FX_BAD_MESSAGE, 0); return; }
-        int e = xfer_path(in, "/", path, sizeof(path));
+        int e = xfer_path(in, HOME(s), path, sizeof(path));
         if (e < 0) { status_err(s, id, e); return; }
         uint64_t tot = plat_disk_total(), fr = plat_disk_free(), bs = 4096;
         begin(s, FXP_EXTENDED_REPLY, id, 1);

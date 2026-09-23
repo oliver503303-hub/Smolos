@@ -28,7 +28,8 @@
 #define VFS_EIO      5
 #define VFS_EBADF    9
 #define VFS_ENOMEM  12
-#define VFS_EACCES  13
+#define VFS_EACCES  13          // v5.4: access is denied (acc.c); before, "in use"
+#define VFS_EBUSY   16          // v5.4: the file is open (unlink / rename)
 #define VFS_EEXIST  17
 #define VFS_ENOTDIR 20
 #define VFS_EISDIR  21

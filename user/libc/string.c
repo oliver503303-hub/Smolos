@@ -117,6 +117,7 @@ char *strerror(int errnum) {
         case 9:  return "Bad file descriptor";
         case 12: return "Out of memory";
         case 13: return "Permission denied";
+        case 16: return "Device or resource busy";
         case 17: return "File exists";
         case 22: return "Invalid argument";
         case 24: return "Too many open files";

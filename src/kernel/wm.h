@@ -66,6 +66,8 @@ void      wm_init(void);
 window_t *wm_create(const char *title, int x, int y, int w, int h,
                     color_t bg, wm_handler_t on_event, void *user);
 void      wm_close(window_t *w);
+void      wm_close_all(void);                 // v5.4: Log Off
+const char *wm_current_user(void);            // v5.4: the logged-on user ("" at the Welcome screen)
 void      wm_focus(window_t *w);
 void      wm_invalidate(window_t *w);
 void      wm_invalidate_all(void);

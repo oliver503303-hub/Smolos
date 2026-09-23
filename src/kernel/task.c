@@ -46,6 +46,7 @@ struct task {
     uint64_t     pml4_pa;           // address space, 0 = kernel
     void        *proc;              // v4.0: owning process (user tasks), else 0
     int          has_fpu;           // v4.0: save/restore the SSE/x87 state on switch
+    uint32_t     uid;               // v5.4: the user its file calls act as (0 = SYSTEM)
     uint8_t      fx[512] __attribute__((aligned(16)));
 };
 
@@ -193,6 +194,7 @@ task_t *task_spawn_kernel(const char *name, void (*entry)(void *), void *arg) {
     t->pml4_pa = g_kernel_pml4 ? g_kernel_pml4 : vmm_kernel_pml4();
     t->proc    = 0;
     t->has_fpu = 0;
+    t->uid     = 0;                         // v5.4: kernel tasks act as SYSTEM
 
     kprintf("[sched] spawn '%s' id=%d\n", t->name, t->id);
     return t;
@@ -202,7 +204,7 @@ extern void user_iretq_trampoline(void);
 
 task_t *task_spawn_user(const char *name, uint64_t entry,
                         uint64_t pml4_pa, uint64_t user_rsp,
-                        uint64_t arg0, uint64_t arg1) {
+                        uint64_t arg0, uint64_t arg1, uint32_t uid) {
     int slot = find_free();
     if (slot < 0) return 0;
     task_t *t = &g_tasks[slot];
@@ -232,11 +234,12 @@ task_t *task_spawn_user(const char *name, uint64_t entry,
     *--sp = 0;                              // r15
 
     t->rsp     = (uint64_t)sp;
-    t->state   = TASK_READY;
     t->pml4_pa = pml4_pa;
     t->proc    = 0;
     t->has_fpu = 1;
+    t->uid     = uid;                       // v5.4: set before the task can run
     memcpy(t->fx, g_fx_init, sizeof(t->fx));
+    t->state   = TASK_READY;
 
     kprintf("[sched] spawn user '%s' id=%d entry=%p pml4=%p\n",
             t->name, t->id, (void *)entry, (void *)pml4_pa);
@@ -251,6 +254,21 @@ task_t *task_current(void) {
 const char *task_name(task_t *t) { return t ? t->name : "?"; }
 int task_id(task_t *t) { return t ? t->id : 0; }
 void  task_set_proc(task_t *t, void *p) { if (t) t->proc = p; }
+// v5.4: credentials. A task's uid is the user its file-system calls act
+// as: SYSTEM for kernel tasks (and before the scheduler runs), the
+// process's user for a program (which a network service may switch per
+// request, SYS_SETUSER), the logged-on user for the window manager.
+uint32_t task_uid(task_t *t)               { return t ? t->uid : 0; }
+void     task_set_uid(task_t *t, uint32_t u) { if (t) t->uid = u; }
+uint32_t cred_current(void)                { task_t *t = task_current(); return t ? t->uid : 0; }
+uint32_t cred_enter_system(void) {
+    task_t *t = task_current();
+    if (!t) return 0;
+    uint32_t old = t->uid;
+    t->uid = 0;
+    return old;
+}
+void     cred_leave(uint32_t old)          { task_t *t = task_current(); if (t) t->uid = old; }
 void *task_get_proc(task_t *t)          { return t ? t->proc : 0; }
 int   task_is_dead(task_t *t)           { return !t || t->state == TASK_ZOMBIE || t->state == TASK_FREE; }
 int   task_is_blocked(task_t *t)        { return t && t->state == TASK_BLOCKED; }

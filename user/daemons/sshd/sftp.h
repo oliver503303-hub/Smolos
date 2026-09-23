@@ -16,6 +16,7 @@ typedef struct {
     void (*log)(void *ctx, const char *msg);           // one line for the server log
     void *ctx;
     const char *user;                                   // who logged in (for listings)
+    const char *home;                                   // v5.4: their home folder ("/Users/<name>"): where relative paths start
 } xfer_io_t;
 
 // The largest reply one request can produce (a 32 KiB read plus headers,
@@ -26,8 +27,10 @@ typedef struct {
 
 // Paths: "/" is C:\. Both protocols resolve what the client sends with
 // xfer_path(): "\" or "/" separators, "." and ".." resolved by name
-// (never above C:\), an optional "C:" in front. C:\system (passwords,
-// keys, settings) is never reachable, as in file sharing.
+// (never above C:\), an optional "C:" in front; relative paths start in
+// the user's home folder (v5.4). C:\system (passwords, keys, settings)
+// is never reachable, as in file sharing. The kernel checks every file
+// call against the logged-in user's rights as well.
 #define XFER_EINVAL 22
 int  xfer_path(const char *in, const char *cwd, char *out, size_t cap);   // 0, -PLAT_EACCES, -XFER_EINVAL
 int  xfer_hidden(const char *path);                                       // inside C:\system?

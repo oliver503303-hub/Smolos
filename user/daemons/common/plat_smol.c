@@ -49,6 +49,19 @@ uint64_t plat_ms(void) { return sys_time() * 10; }
 void plat_sleep_ms(unsigned ms) { sys_sleep(ms); }
 void plat_random(void *buf, size_t n) { smol_random(buf, n); }
 int plat_auth(const char *user, const char *pw) { return sys_auth(user, pw); }
+uint32_t plat_become(uint32_t uid) { int64_t r = sys_setuser(uid); return r < 0 ? PLAT_UID_NOBODY : (uint32_t)r; }
+int plat_user(const char *name, plat_user_t *u) {
+    smol_userinfo_t k;
+    memset(&k, 0, sizeof(k));
+    if (sys_userinfo(name, -1, &k) < 0) return -1;
+    memset(u, 0, sizeof(*u));
+    u->uid = k.uid; u->admin = k.admin; u->has_password = k.has_password; u->has_share_password = k.has_share_password;
+    memcpy(u->name, k.name, sizeof(u->name)); u->name[sizeof(u->name) - 1] = 0;
+    snprintf(u->home, sizeof(u->home), "/Users/%s", u->name);
+    return 0;
+}
+int plat_share_hash(const char *name, uint8_t hash[16]) { return (int)sys_sharehash(name, hash); }
+int plat_access(const char *path, int op) { return sys_access(path, op) == 0 ? 0 : -PLAT_EACCES; }
 long plat_shell(const char *line, char *out, size_t cap, char *cwd) { return (long)sys_shell(line, out, cap, cwd); }
 
 void plat_identity(plat_identity_t *id) {

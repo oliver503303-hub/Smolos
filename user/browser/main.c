@@ -5,7 +5,7 @@
 // HTML 4-era documents drawn without scripts or style sheets; http://,
 // https:// (TLS 1.2 via BearSSL, certificates checked), file://, data:
 // and a few built-in about: pages. Everything unknown is downloaded into
-// C:\Downloads.
+// C:\Users\<name>\Downloads (v5.4).
 //
 // Loading runs from the main loop, never inside an event handler; while
 // it waits for the network it keeps handling events (bp_pump), so the
@@ -195,6 +195,9 @@ static void show_html(buf_t *b, const char *url) {
 }
 
 static void page_home(buf_t *b) {
+    char dl[200];                                   // v5.4: the user's own Downloads folder
+    const char *d = bp_downloads_dir();
+    snprintf(dl, sizeof(dl), "<li><a href=\"file:///%s/\">Your downloads</a> - where saved files go</li>", d);
     buf_puts(b,
         "<html><head><title>Home</title></head><body bgcolor=#F4F7FC>"
         "<table width=100% cellpadding=10 cellspacing=0><tr><td bgcolor=#3A6EA5>"
@@ -204,7 +207,9 @@ static void page_home(buf_t *b) {
         "<b>Search the web</b> (DuckDuckGo): <input name=q size=40> <input type=submit value=Search></p></form>"
         "<h3>On this computer</h3><ul>"
         "<li><a href=\"file:///C:/www/\">Your web site (C:\\www)</a> - the pages Web Hosting serves</li>"
-        "<li><a href=\"file:///C:/Downloads/\">Downloads (C:\\Downloads)</a></li>"
+        );
+    buf_puts(b, dl);
+    buf_puts(b,
         "<li><a href=\"file:///C:/\">Drive C:</a></li></ul>"
         "<h3>Good to know</h3><ul>"
         "<li>Type an address (<tt>example.com</tt>), a file (<tt>C:\\www\\index.html</tt>) or words to search for.</li>"
@@ -212,7 +217,7 @@ static void page_home(buf_t *b) {
         "Backspace goes back; Esc stops loading. Right-click a link or picture to save it.</li>"
         "<li>The padlock is green for a verified secure connection, red when you accepted a certificate this computer does not trust, "
         "and grey (open) for plain http. Click it for the details.</li>"
-        "<li>Files the browser cannot show are saved into C:\\Downloads.</li>"
+        "<li>Files the browser cannot show are saved into your Downloads folder (C:\\Users\\&lt;you&gt;\\Downloads).</li>"
         "<li>Cookies stay in memory and are gone when you close the window.</li></ul>"
         "<p><a href=\"about:version\">About this browser</a> | <a href=\"about:certificates\">Trusted certificates</a></p>"
         "</body></html>");

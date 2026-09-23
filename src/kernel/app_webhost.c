@@ -16,6 +16,13 @@
 #include "vfs.h"
 #include "httpd.h"
 #include "services.h"
+#include "users.h"
+
+// v5.4: the settings are for Administrators (site.cfg is theirs in the
+// access rules, services.c refuses others); a Standard user sees the page
+// and can open C:\www. "Standard users may change the site" lets them
+// write C:\www (not site.cfg).
+static const char *ADMIN_ONLY = "Only an Administrator can change the web hosting settings.";
 
 extern void explorer_open_folder(const char *path);
 extern void notepad_open_file(const char *name);
@@ -155,7 +162,9 @@ static int wh_event(window_t *w, wm_msg_t *m) {
             gfx_text_t(cx + 40, cy + CHECK_Y(0) + 3, "Show a file list for folders without a home page", COL_BLACK, 1);
             draw_check(cx + 20, cy + CHECK_Y(1), s->cfg.log);
             gfx_text_t(cx + 40, cy + CHECK_Y(1) + 3, "Keep a request log (C:\\system\\web.log)", COL_BLACK, 1);
-            gfx_text_t(cx + 20, cy + CHECK_Y(2) + 10, "Click a box to change it, then press Apply.", 0x606060, 1);
+            draw_check(cx + 20, cy + CHECK_Y(2), users_www_editors());
+            gfx_text_t(cx + 40, cy + CHECK_Y(2) + 3, "Standard users may change the files in C:\\www", COL_BLACK, 1);
+            if (!users_caller_is_admin()) gfx_text_t(cx + 20, cy + ROW_SET + 12, ADMIN_ONLY, 0xA00000, 1);
             // v5.2: the secure web server
             wm_draw_groupbox(cx + 8, cy + ROW_SEC, cw - 16, 146, "Secure web site (HTTPS)");
             int son = services_get("https") == 1, savail = services_available("https");
@@ -170,7 +179,9 @@ static int wh_event(window_t *w, wm_msg_t *m) {
             gfx_text_t(cx + FIELD_X + 4, cy + SEC_PORT_Y + 5, hp, COL_BLACK, 1);
             wm_draw_button(cx + cw - 146, cy + SEC_PORT_Y - 2, 128, 22, "New certificate", 0);
             static char info[256];
+            uint32_t oldc = cred_enter_system();              // C:\system is Administrators only
             int64_t il = vfs_read_file(HTTPS_INFO, info, sizeof(info) - 1);
+            cred_leave(oldc);
             info[il > 0 ? il : 0] = 0;
             char *fp = strchr(info, '\n');
             if (fp) { *fp++ = 0; char *e = strchr(fp, '\n'); if (e) *e = 0; }
@@ -205,18 +216,36 @@ static int wh_event(window_t *w, wm_msg_t *m) {
                     return 0;
                 }
                 for (int i = 0; i < NBTN; i++) if (mx >= g_btn[i].x && mx < g_btn[i].x + g_btn[i].w) {
+                    if (i != 1 && !users_caller_is_admin()) { wm_msgbox("Web Hosting", ADMIN_ONLY); return 0; }
                     if (i == 0) apply(s, 0);
                     else if (i == 1) explorer_open_folder("C:\\www");
                     else if (i == 2) { web_ensure_files(); notepad_open_file("C:\\www\\site.cfg"); }
                     else {
                         vfs_stat_t vs;
-                        if (vfs_stat(WEB_LOG_PATH, &vs) < 0) wm_msgbox("Web Hosting", "There is no request log yet.");
+                        uint32_t oldc = cred_enter_system();
+                        int have = vfs_stat(WEB_LOG_PATH, &vs) == 0;
+                        cred_leave(oldc);
+                        if (!have) wm_msgbox("Web Hosting", "There is no request log yet.");
                         else notepad_open_file("C:\\system\\web.log");
                     }
                     wm_invalidate(w);
                     return 0;
                 }
                 return 0;
+            }
+            {   // v5.4: everything below changes settings
+                int any = (mx >= 10 && mx < 320 && my >= ROW_HOST - 2 && my < ROW_HOST + 26) ||
+                          (mx >= 16 && mx < 420 && my >= ROW_SET && my < ROW_SEC + 146);
+                if (any && !users_caller_is_admin()) { wm_msgbox("Web Hosting", ADMIN_ONLY); return 0; }
+            }
+            {
+                int yy = CHECK_Y(2);
+                if (my >= yy - 2 && my < yy + 16 && mx >= 16 && mx < 420) {
+                    int r = users_set_www_editors(!users_www_editors());
+                    if (r < 0) wm_msgbox("Web Hosting", users_strerror(r));
+                    wm_invalidate(w);
+                    return 0;
+                }
             }
             if (mx >= 10 && mx < 320 && my >= ROW_HOST - 2 && my < ROW_HOST + 26) {
                 int on = services_get("http") == 1;
@@ -241,16 +270,20 @@ static int wh_event(window_t *w, wm_msg_t *m) {
             }
             if (my >= SEC_PORT_Y - 2 && my < SEC_PORT_Y + 20 && mx >= cw - 146 && mx < cw - 18) {
                 vfs_stat_t st;
+                uint32_t oldc = cred_enter_system();             // checked above: an Administrator
                 int own = vfs_stat("/system/https/cert.pem", &st) == 0 && vfs_stat("/system/https/auto.txt", &st) < 0;
+                cred_leave(oldc);
                 if (own) {
                     wm_msgbox("Web Hosting", "This computer uses your own certificate (C:\\system\\https\\cert.pem and key.pem). "
                                              "Replace those files, or delete them to go back to a certificate made here.");
                     return 0;
                 }
+                oldc = cred_enter_system();
                 vfs_unlink("/system/https/cert.pem");
                 vfs_unlink("/system/https/key.pem");
                 vfs_unlink("/system/https/auto.txt");
                 vfs_unlink(HTTPS_INFO);
+                cred_leave(oldc);
                 services_restart("https");
                 wm_msgbox("Web Hosting", services_get("https") == 1 ?
                           "A new key and certificate are being made. Browsers that remembered the old one will warn again: "

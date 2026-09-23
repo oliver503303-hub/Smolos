@@ -4,6 +4,8 @@
 #include "kernel.h"
 #include "wm.h"
 #include "cmdshell.h"
+#include "users.h"
+#include "session.h"
 
 #define LINE_H   12
 #define MAX_COLS 96
@@ -117,6 +119,8 @@ void terminal_launch(void) {
     term_state_t *s = (term_state_t *)kzalloc(sizeof(*s));
     if (!s) return;
     t_push(s, "SmolOS terminal - type 'help' for commands.");
+    // v5.4: start in the user's home folder (C:\Users\<name>)
+    if (users_home(session_uid(), s->ctx.cwd, sizeof(s->ctx.cwd)) < 0) strcpy(s->ctx.cwd, "/");
     int W = (int)gfx_w(), H = (int)gfx_h();
     // v5.1: wide enough for the 96 columns the lines are wrapped at
     int tw = MAX_COLS * 8 + 12 + 2 * WM_BORDER + 4;

@@ -23,6 +23,7 @@
 #include "tcp.h"
 #include "net.h"
 #include "cmdshell.h"
+#include "users.h"
 
 #ifdef PIHOLE_BUILD
 // The headless flavour runs no user programs: INT 0x80 only knows how
@@ -75,39 +76,48 @@ static int64_t sys_read(int fd, char *buf, uint64_t n) {
     return 1;
 }
 
+// The v4.0 flat-file calls (Notepad, Paint, WordPad, ...). v5.4: a bare
+// name is in the program's working folder (the user's Documents for a
+// program started from the desktop), not always in C:\.
+static int legacy_path(const char *name, char *canon) {
+    if (!ustr_ok(name, SMOL_PATH_MAX)) return -1;
+    return vfs_normalize(proc_cwd(g_p), name, canon, VFS_PATH_MAX) < 0 ? -1 : 0;
+}
 static int64_t sys_fsread(const char *name, char *buf, uint64_t cap) {
-    if (!ustr_ok(name, SMOL_PATH_MAX) || !uok(buf, cap)) return -1;
-    return fs_read(name, buf, (uint32_t)cap);
+    char canon[VFS_PATH_MAX];
+    if (legacy_path(name, canon) < 0 || !uok(buf, cap)) return -1;
+    return fs_read(canon, buf, (uint32_t)cap);
 }
 
 static int64_t sys_fswrite(const char *name, const char *buf, uint64_t n) {
-    if (!ustr_ok(name, SMOL_PATH_MAX) || !uok(buf, n)) return -1;
-    return fs_write(name, buf, (uint32_t)n);
+    char canon[VFS_PATH_MAX];
+    if (legacy_path(name, canon) < 0 || !uok(buf, n)) return -1;
+    return fs_write(canon, buf, (uint32_t)n);
 }
 
 static int64_t sys_fslist(char *buf, uint64_t cap) {
-    if (!uok(buf, cap)) return -1;
-    fs_file_t *files[FS_MAX_FILES];
-    int n = fs_list(files, FS_MAX_FILES);
+    if (!uok(buf, cap) || cap == 0) return -1;
     uint64_t off = 0;
-    for (int i = 0; i < n; i++) {
-        const char *nm = files[i]->name;
-        for (int j = 0; nm[j] && off + 1 < cap; j++) buf[off++] = nm[j];
+    vfs_dirent_t d;
+    for (uint32_t i = 0; i < FS_MAX_FILES; i++) {
+        if (vfs_readdir(proc_cwd(g_p), i, &d) != 0) break;
+        for (int j = 0; d.name[j] && off + 1 < cap; j++) buf[off++] = d.name[j];
         if (off + 1 < cap) buf[off++] = '\n';
     }
-    if (cap) buf[off < cap ? off : cap - 1] = 0;
+    buf[off < cap ? off : cap - 1] = 0;
     return (int64_t)off;
 }
 
 static int64_t sys_fsunlink(const char *name) {
-    if (!ustr_ok(name, SMOL_PATH_MAX)) return -1;
-    return fs_unlink(name);
+    char canon[VFS_PATH_MAX];
+    if (legacy_path(name, canon) < 0) return -1;
+    return fs_unlink(canon);
 }
 
 static int64_t sys_fsstat(const char *name, smol_stat_t *st) {
-    if (!ustr_ok(name, SMOL_PATH_MAX) || !uok(st, sizeof(*st))) return -1;
     char canon[VFS_PATH_MAX]; vfs_stat_t vs;
-    if (vfs_normalize("/", name, canon, sizeof(canon)) < 0 || vfs_stat(canon, &vs) < 0) return -1;
+    if (legacy_path(name, canon) < 0 || !uok(st, sizeof(*st))) return -1;
+    if (vfs_stat(canon, &vs) < 0) return -1;
     st->size = (uint32_t)vs.size;
     st->readonly = vs.readonly;
     st->mtime = vs.mtime;
@@ -428,21 +438,84 @@ static int64_t sys_poll(smol_pollfd_t *ufds, uint64_t n, int64_t timeout_ms) {
     }
 }
 
-// Network logins (SSH) check the account password from Setup. The
-// check itself costs one PBKDF2 run (tens of milliseconds); the daemons
-// add their own per-connection delays and per-address penalties without
-// blocking their other clients, so the call does not sleep.
+// Network logins (SSH) check an account's password. The check itself
+// costs one PBKDF2 run (tens of milliseconds); the daemons add their own
+// per-connection delays and per-address penalties without blocking their
+// other clients, so the call does not sleep. v5.4: only the network
+// services (SYSTEM programs) may ask; an ordinary program could otherwise
+// guess passwords as fast as PBKDF2 runs. Returns the account's uid.
 static int64_t sys_auth(const char *user, const char *pw) {
+    if (proc_uid(g_p) != ACC_UID_SYSTEM) return -VFS_EACCES;
     if (!ustr_ok(user, 64) || !ustr_ok(pw, 128)) return -1;
     char u[64], p[128];
     strncpy(u, user, sizeof(u) - 1); u[sizeof(u) - 1] = 0;
     strncpy(p, pw, sizeof(p) - 1); p[sizeof(p) - 1] = 0;
-    int r = setup_check_network_login(u, p);
+    int r = users_login_network(u, p);
     explicit_bzero(p, sizeof(p));
-    if (r == 1) { kprintf("[auth] %s: network login for '%s' accepted\n", proc_name(g_p), u); return 0; }
-    if (r == -2) { kprintf("[auth] %s: network login refused: the account has no password\n", proc_name(g_p)); return -2; }
+    if (r > 0) { kprintf("[auth] %s: network login for '%s' accepted\n", proc_name(g_p), u); return r; }
+    if (r == USERS_ENOPASS) { kprintf("[auth] %s: network login refused: the account '%s' has no password\n", proc_name(g_p), u); return -2; }
     kprintf("[auth] %s: wrong user name or password ('%s')\n", proc_name(g_p), u);
     return -1;
+}
+
+// v5.4: a network service (a SYSTEM program serving several logged-in
+// users at once) acts as one of them while it works for them. Only a
+// program that is itself SYSTEM may switch, and only to SYSTEM, nobody
+// or an account that exists.
+static int64_t sys_setuser(uint32_t uid) {
+    if (proc_uid(g_p) != ACC_UID_SYSTEM) return -VFS_EACCES;
+    user_info_t u;
+    if (uid != ACC_UID_SYSTEM && uid != ACC_UID_NOBODY && users_get(uid, &u) < 0) return -VFS_EINVAL;
+    uint32_t old = cred_current();
+    task_set_uid(task_current(), uid);
+    return (int64_t)old;
+}
+static int64_t sys_userinfo(const char *name, int32_t uid, smol_userinfo_t *out) {
+    if (!uok(out, sizeof(*out)) || (name && !ustr_ok(name, 64))) return -VFS_EINVAL;
+    uint32_t id = name ? users_find(name) : uid < 0 ? cred_current() : (uint32_t)uid;
+    user_info_t u;
+    smol_userinfo_t k;
+    memset(&k, 0, sizeof(k));
+    if (id == 0 || users_get(id, &u) < 0) return -VFS_ENOENT;
+    k.uid = u.uid; k.admin = u.admin; k.has_password = u.has_password; k.has_share_password = u.has_share_password;
+    strncpy(k.name, u.name, sizeof(k.name) - 1);
+    ksnprintf(k.home, sizeof(k.home), "C:\\Users\\%s", u.name);
+    *out = k;
+    return 0;
+}
+static int64_t sys_sharehash(const char *name, uint8_t *hash) {
+    if (proc_uid(g_p) != ACC_UID_SYSTEM) return -VFS_EACCES;
+    if (!ustr_ok(name, 64) || !uok(hash, 16)) return -VFS_EINVAL;
+    uint8_t h[16]; uint32_t uid = 0;
+    if (users_share_hash(name, h, &uid) < 0) return -1;
+    memcpy(hash, h, 16);
+    explicit_bzero(h, sizeof(h));
+    return (int64_t)uid;
+}
+// v5.4: would the rules let the caller (as the user it acts as) do this?
+// The file sharing server asks before it promises a delete that happens
+// only when the file is closed.
+static int64_t sys_access(const char *path, int op) {
+    char canon[VFS_PATH_MAX];
+    int r = upath(path, canon);
+    if (r < 0) return r;
+    if (op != ACC_READ && op != ACC_LOOK && op != ACC_WRITE && op != ACC_DELETE && op != ACC_RENAME) return -VFS_EINVAL;
+    return users_acc_check(cred_current(), canon, op) == 0 ? 0 : -VFS_EACCES;
+}
+// v5.4: turning the computer off from a program (or the Terminal) is for
+// Administrators; the Start menu's Turn Off is at the console.
+static int64_t sys_power(int reboot) {
+    if (!users_caller_is_admin()) return -VFS_EACCES;
+    if (reboot) power_reboot();
+    power_off();
+}
+// v5.4: ports below 1024 (the ones the services use) are for SYSTEM and
+// Administrators, so a program cannot pretend to be the SSH server.
+static int64_t sys_bind(int fd, uint32_t port) {
+    int s = sockfd(fd);
+    if (s < 0) return -VFS_EBADF;
+    if (port < 1024 && !users_caller_is_admin()) return -VFS_EACCES;
+    return sock_bind(s, (uint16_t)port);
 }
 
 typedef struct { char *out; uint64_t cap, len; int trunc; } shell_cap_t;
@@ -481,9 +554,8 @@ static int64_t sys_identity(smol_identity_t *id) {
     smol_identity_t k;
     memset(&k, 0, sizeof(k));
     strncpy(k.computer, setup_computer_name(), sizeof(k.computer) - 1);
-    const char *a = setup_account_name();
-    if (a) strncpy(k.user, a, sizeof(k.user) - 1);
-    k.has_password = setup_has_password();
+    user_info_t u;                                  // v5.4: the user the caller acts as
+    if (users_get(cred_current(), &u) == 0) { strncpy(k.user, u.name, sizeof(k.user) - 1); k.has_password = u.has_password; }
     k.ip = net_local_ip();
     k.entropy_ready = rand_entropy_ready();
     *id = k;
@@ -530,13 +602,13 @@ void syscall_dispatch(isr_frame_t *f) {
         case SYS_BEEP:      pcspk_beep((uint32_t)a0, (uint32_t)(a1 > 2000 ? 2000 : a1)); ret = 0; break;
         case SYS_RTC_NOW:   ret = (int64_t)rtc_unix_now(); break;
         case SYS_RAND:      ret = (int64_t)rand64(); break;
-        case SYS_POWER_OFF: power_off(); break;
-        case SYS_REBOOT:    power_reboot(); break;
+        case SYS_POWER_OFF: ret = sys_power(0); break;
+        case SYS_REBOOT:    ret = sys_power(1); break;
         case SYS_DISK_INFO: ret = sys_disk_info((uint32_t *)a0); break;
         case SYS_BRK:       ret = g_p ? (int64_t)proc_brk(g_p, a0) : -1; break;
         case SYS_SPAWN:     ret = g_p ? sys_spawn((const char *)a0, (const char *)a1) : -1; break;
         case SYS_WAIT:      ret = g_p ? sys_wait((int)(int64_t)a0, (int *)a1) : -1; break;
-        case SYS_KILL:      ret = proc_kill((int)(int64_t)a0); break;
+        case SYS_KILL:      { int r = proc_kill_by(cred_current(), (int)(int64_t)a0); ret = r == -2 ? -VFS_EACCES : r; break; }
         case SYS_WIN_CREATE: ret = g_p ? sys_win_create((smol_win_desc_t *)a0) : -1; break;
         case SYS_WIN_CLOSE: ret = g_p ? proc_win_close(g_p, (int)(int64_t)a0) : -1; break;
         case SYS_WIN_FLUSH: ret = g_p ? proc_win_flush(g_p, (int)(int64_t)a0) : -1; break;
@@ -562,7 +634,7 @@ void syscall_dispatch(isr_frame_t *f) {
         case SYS_GETCWD:    ret = g_p ? sys_getcwd((char *)a0, a1) : -1; break;
         case SYS_FTRUNCATE: ret = g_p ? sys_ftruncate((int)(int64_t)a0, a1) : -1; break;
         case SYS_SOCKET:    ret = g_p ? sys_socket((int)a0) : -1; break;
-        case SYS_BIND:      ret = g_p ? (sockfd((int)a0) < 0 ? -VFS_EBADF : sock_bind(sockfd((int)a0), (uint16_t)a1)) : -1; break;
+        case SYS_BIND:      ret = g_p ? sys_bind((int)a0, (uint32_t)a1) : -1; break;
         case SYS_LISTEN:    ret = g_p ? (sockfd((int)a0) < 0 ? -VFS_EBADF : sock_listen(sockfd((int)a0), (int)a1)) : -1; break;
         case SYS_ACCEPT:    ret = g_p ? sys_accept((int)a0, (smol_sockaddr_t *)a1, (int)a2) : -1; break;
         case SYS_CONNECT:   ret = g_p ? (sockfd((int)a0) < 0 ? -VFS_EBADF : sock_connect(sockfd((int)a0), (uint32_t)a1, (uint16_t)a2, !(a3 & SMOL_MSG_DONTWAIT))) : -1; break;
@@ -578,6 +650,10 @@ void syscall_dispatch(isr_frame_t *f) {
         case SYS_SHELL:     ret = g_p ? sys_shell((const char *)a0, (char *)a1, a2, (char *)a3) : -1; break;
         case SYS_IDENTITY:  ret = g_p ? sys_identity((smol_identity_t *)a0) : -1; break;
         case SYS_SVC_STATUS: ret = g_p ? sys_svc_status((const char *)a0) : -1; break;
+        case SYS_SETUSER:   ret = g_p ? sys_setuser((uint32_t)a0) : -1; break;
+        case SYS_USERINFO:  ret = g_p ? sys_userinfo((const char *)a0, (int32_t)a1, (smol_userinfo_t *)a2) : -1; break;
+        case SYS_SHAREHASH: ret = g_p ? sys_sharehash((const char *)a0, (uint8_t *)a1) : -1; break;
+        case SYS_ACCESS:    ret = g_p ? sys_access((const char *)a0, (int)a1) : -1; break;
         default:
             kprintf("[syscall] unknown nr=%lu from rip=%p (%s)\n",
                     f->rax, (void *)f->rip, g_p ? proc_name(g_p) : "kernel task");

@@ -86,10 +86,15 @@ enum {
     // v5.1: network services run as user processes (sshd, smbd)
     SYS_GETRANDOM   = 59,  // (buf, n) -> n; the kernel CSPRNG (n <= 4096)
     SYS_POLL        = 60,  // (smol_pollfd_t *, n, timeout_ms; -1 = forever) -> ready count
-    SYS_AUTH        = 61,  // (user, password) -> 0 ok, -1 wrong, -2 no account password set
+    SYS_AUTH        = 61,  // (user, password) -> uid (v5.4; >= 1000) ok, -1 wrong, -2 no password; SYSTEM programs only
     SYS_SHELL       = 62,  // (line, out, cap, cwd[SMOL_PATH_MAX] in/out) -> output bytes; one shell command
     SYS_IDENTITY    = 63,  // (smol_identity_t *)
     SYS_SVC_STATUS  = 64,  // (text) one-line status shown by Network Services
+    // v5.4: user accounts
+    SYS_SETUSER     = 65,  // (uid) act as that user from now on -> the previous one; network services (SYSTEM) only
+    SYS_USERINFO    = 66,  // (name or 0, uid or -1 = me, smol_userinfo_t *) -> 0 or -2 (no such account)
+    SYS_SHAREHASH   = 67,  // (name, uint8_t hash[16]) -> uid, or -1 (no account / no sharing password); SYSTEM only
+    SYS_ACCESS      = 68,  // (path, SMOL_ACC_*) -> 0 if the user the caller acts as may, -13 if not
     SYS_MAX
 };
 
@@ -191,12 +196,29 @@ typedef struct { int32_t fd; int16_t events; int16_t revents; } smol_pollfd_t;
 // v5.1 identity of this computer (for SSH/SMB banners and logins)
 typedef struct {
     char     computer[32];
-    char     user[32];              // the account from Setup ("" = none)
+    char     user[32];              // v5.4: the user the caller acts as ("" = SYSTEM / nobody)
     int32_t  has_password;          // network logins need one
     uint32_t ip;                    // host order, 0 = no network
     int32_t  entropy_ready;         // the CSPRNG has seen enough input for long-term keys
     int32_t  pad;
 } smol_identity_t;
+
+// v5.4 accounts
+#define SMOL_ACC_READ   1               // SYS_ACCESS operations (src/kernel/acc.h)
+#define SMOL_ACC_LOOK   2
+#define SMOL_ACC_WRITE  4
+#define SMOL_ACC_DELETE 8
+#define SMOL_ACC_RENAME 16
+#define SMOL_UID_SYSTEM 0u              // the kernel and the network services
+#define SMOL_UID_NOBODY 1u              // no one: nothing is allowed
+typedef struct {
+    uint32_t uid;
+    int32_t  admin;                     // 1 = Administrator
+    int32_t  has_password;
+    int32_t  has_share_password;
+    char     name[32];
+    char     home[64];                  // "C:\Users\<name>"
+} smol_userinfo_t;
 
 typedef struct {
     uint64_t uptime_ticks;

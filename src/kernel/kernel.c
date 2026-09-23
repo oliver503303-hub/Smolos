@@ -11,6 +11,7 @@
 #include "tcp.h"
 #include "socket.h"
 #include "services.h"
+#include "users.h"
 #endif
 #include "io.h"
 #include "net.h"
@@ -68,127 +69,9 @@ static void draw_splash(void) {
     delay(40000);
 }
 
-// ----------------------------------------------------------------------
-// Login: "Welcome" screen — blue gradient, dark bands top and bottom
-// with an orange rule, user tile on the right, password prompt.
-// ----------------------------------------------------------------------
-static const char *g_login_hint = "Demo build: any password is accepted. Enter";
-static const char *g_login_err  = 0;
-
-static void draw_login_chrome(int W, int H, const char *user, const char *pwmask, int field) {
-    int band_top = 90, band_bot = 70;
-    gfx_gradient_v(0, band_top, W, H - band_top - band_bot, COL_XP_WELCOME_A, COL_XP_WELCOME_B);
-    gfx_fill(0, 0, W, band_top, COL_XP_WELCOME_BAND);
-    gfx_fill(0, band_top, W, 2, COL_XP_WELCOME_LINE);
-    gfx_fill(0, H - band_bot, W, band_bot, COL_XP_WELCOME_BAND);
-    gfx_fill(0, H - band_bot, W, 2, COL_XP_WELCOME_LINE);
-    // Small logo in the top band.
-    gfx_fill_round(24, 27, 36, 36, 8, 0x1E5CD8);
-    gfx_gradient_v_round(26, 29, 32, 32, 7, 3, 0x6FB8FF, 0x1A4FC0);
-    gfx_text_t(37, 41, "S", COL_WHITE, 2);
-    gfx_text_bold(72, 36, SMOLOS_NAME, COL_WHITE, 2);
-    gfx_text_t(72 + 8 * 2 * 6 + 8, 40, SMOLOS_EDITION_DESKTOP " " SMOLOS_VERSION_TAG, 0xC8D8F8, 1);
-
-    // Centre divider (soft vertical line).
-    int mid = W / 2;
-    gfx_gradient_v(mid - 1, band_top + 40, 2, H - band_top - band_bot - 80, 0x8FA8E8, 0x6F8CD8);
-
-    // Left: "Welcome" + hint.
-    gfx_text_t(mid - 300 + 2, H / 2 - 60 + 2, "Welcome", 0x1F3C8C, 4);
-    gfx_text_bold(mid - 300, H / 2 - 60, "Welcome", COL_WHITE, 4);
-    gfx_text_t(mid - 300, H / 2 - 10, "To begin, click your user name", 0xDCE6FA, 1);
-
-    // Right: user tile.
-    int tx = mid + 40, ty = H / 2 - 60;
-    int selected = 1;
-    if (selected) gfx_fill_round(tx - 10, ty - 10, 360, 100, 6, 0x4E74D8);
-    gfx_fill_round(tx, ty, 56, 56, 4, COL_WHITE);
-    gfx_fill(tx + 4, ty + 4, 48, 48, 0x9CC8F8);
-    gfx_image_draw(tx + 4, ty + 4, &img_userpic);
-    // username (editable when field == 0)
-    color_t ubg = field == 0 ? COL_WHITE : 0x4E74D8;
-    if (field == 0) gfx_fill(tx + 70, ty - 2, 240, 24, COL_WHITE);
-    gfx_text(tx + 74, ty + 2, user, field == 0 ? COL_BLACK : COL_WHITE, ubg, 2);
-    // password
-    gfx_text_t(tx + 70, ty + 32, "Type your password", COL_WHITE, 1);
-    gfx_fill(tx + 70, ty + 46, 190, 22, COL_WHITE);
-    gfx_rect(tx + 70, ty + 46, 190, 22, field == 1 ? 0xF0A030 : 0x7F9DB9);
-    gfx_text(tx + 76, ty + 53, pwmask, COL_BLACK, COL_WHITE, 1);
-    // green "go" arrow button
-    gfx_fill_round(tx + 268, ty + 46, 26, 22, 4, 0x2E7B1F);
-    gfx_gradient_v_round(tx + 269, ty + 47, 24, 20, 4, 3, 0x6FCF55, 0x2E7B1F);
-    for (int i = 0; i < 6; i++) gfx_fill(tx + 276 + i, ty + 52 + i, 1, 11 - 2 * i, COL_WHITE);
-
-    // Bottom band: turn off hint + note.
-    gfx_image_draw(24, H - band_bot + 27, &icon_poweroff_16);
-    gfx_text_t(48, H - band_bot + 31, "Turn off computer", COL_WHITE, 1);
-    gfx_text_t(W - 8 * (int)strlen(g_login_hint) - 24, H - band_bot + 31,
-               g_login_hint, 0xC8D8F8, 1);
-    if (g_login_err)
-        gfx_text_t(mid + 40, H / 2 + 60, g_login_err, 0xFFD060, 1);
-}
-
-// Returns when login is "successful"; fills `user_out` with the typed username.
-static void do_login(char *user_out, int user_max) {
-    int W = (int)gfx_w(), H = (int)gfx_h();
-
-    char user[64] = "user";
-    int  ulen = 4;
-    char pw[64]   = {0};
-    int  plen = 0;
-    char pwmask[64] = {0};
-    // v3.3: an installed system has an account from Setup.
-    const char *acct = setup_account_name();
-    if (acct) {
-        ulen = 0;
-        while (acct[ulen] && ulen < 30) { user[ulen] = acct[ulen]; ulen++; }
-        user[ulen] = 0;
-        g_login_hint = "Type the password you chose in Setup, then Enter";
-    }
-    g_login_err = 0;
-
-    int field = 1; // 0 = username, 1 = password (Tab toggles)
-
-    draw_login_chrome(W, H, user, pwmask, field);
-
-    for (;;) {
-        char c = kbd_getc();
-        if (c == KEY_ENTER) {
-            if (field == 0) { field = 1; draw_login_chrome(W, H, user, pwmask, field); continue; }
-            // Without a Setup account any password is accepted; with
-            // one, the name and password must match setup.cfg.
-            if (setup_check_password(user, pw)) break;
-            g_login_err = "The user name or password is incorrect. Try again.";
-            plen = 0; pw[0] = 0; pwmask[0] = 0;
-            draw_login_chrome(W, H, user, pwmask, field);
-            continue;
-        }
-        if (c == '\t') {
-            field ^= 1;
-            draw_login_chrome(W, H, user, pwmask, field);
-            continue;
-        }
-        if (c == KEY_BACKSPACE) {
-            if (field == 0 && ulen > 0)      { user[--ulen] = 0; }
-            else if (field == 1 && plen > 0) { pw[--plen] = 0; pwmask[plen] = 0; }
-        } else if (c >= 0x20 && c <= 0x7E) {
-            if (field == 0 && ulen < 14) {
-                user[ulen++] = c; user[ulen] = 0;
-            } else if (field == 1 && plen < 22) {
-                pw[plen] = c; pwmask[plen] = '*';
-                plen++; pw[plen] = 0; pwmask[plen] = 0;
-            }
-        } else {
-            continue;           // arrows etc: nothing to redraw
-        }
-        draw_login_chrome(W, H, user, pwmask, field);
-    }
-    if (ulen == 0) { user[0] = 'u'; user[1] = 's'; user[2] = 'e'; user[3] = 'r'; user[4] = 0; ulen = 4; }
-
-    int n = ulen < user_max - 1 ? ulen : user_max - 1;
-    for (int i = 0; i < n; i++) user_out[i] = user[i];
-    user_out[n] = 0;
-}
+// v5.4: the Welcome (logon) screen runs inside the window manager
+// (logon.c), so Log Off can return to it; only first-boot Setup still
+// runs here, before the scheduler.
 #endif /* !PIHOLE_BUILD */
 
 // The desktop / taskbar / icons are now owned by the WM (wm.c +
@@ -198,9 +81,7 @@ static void do_login(char *user_out, int user_max) {
 // ----------------------------------------------------------------------
 // Entry
 // ----------------------------------------------------------------------
-static char g_user[64] = {0};
-
-const char *current_user(void) { return g_user; }
+static char g_user[64] = {0};     // v5.4: the account first-boot Setup made (logged on without asking)
 
 #ifdef PIHOLE_BUILD
 // Minimal "Pi-hole Edition booting" splash. The full status panel is
@@ -321,19 +202,15 @@ void kmain(boot_info_t *bi) {
     fs_init();
 
 #ifndef PIHOLE_BUILD
-    if (boot_text_only()) {
-        // No login. The text-mode build is a developer / recovery
-        // shell; auto-login as 'user' and skip straight in.
-        const char *u = "user";
-        int un = 0; while (u[un]) { g_user[un] = u[un]; un++; }
-        g_user[un] = 0;
-    } else if (setup_first_boot()) {
+    // v5.4: the accounts (C:\system\users.cfg; upgraded from setup.cfg on
+    // a disk from v5.3 or older). The text-mode fallback asks for an
+    // Administrator's password itself (tshell.c); the desktop's Welcome
+    // screen is part of the window manager (logon.c).
+    users_init();
+    if (!boot_text_only() && setup_first_boot()) {
         // First start after Setup: computer name, user name, password.
         setup_oobe(g_user, sizeof(g_user));
         kprintf("[boot] first-boot setup done, user='%s'\n", g_user);
-    } else {
-        do_login(g_user, sizeof(g_user));
-        kprintf("[boot] login ok, user='%s'\n", g_user);
     }
 #endif
     mouse_init();

@@ -1,3 +1,4 @@
+#include <stdio.h>
 // SmolOS Web Browser — the platform layer (bplat functions of browser.h)
 // on SmolOS system calls. bp_pump / bp_status live in main.c.
 #include <string.h>
@@ -71,4 +72,14 @@ void bp_random(void *buf, size_t n) { smol_random(buf, n); }
 uint64_t bp_unix_time(void) { return sys_rtc_now(); }
 uint64_t bp_ms(void) { return smol_ticks_ms(); }
 const char *bp_certs_dir(void) { return "C:/system/certs"; }
-const char *bp_downloads_dir(void) { return "C:/Downloads"; }
+// v5.4: the user's own Downloads folder (C:\Users\<name>\Downloads)
+const char *bp_downloads_dir(void) {
+    static char dir[96];
+    if (!dir[0]) {
+        smol_userinfo_t u;
+        memset(&u, 0, sizeof(u));
+        if (sys_userinfo(0, -1, &u) == 0 && u.name[0]) snprintf(dir, sizeof(dir), "C:/Users/%s/Downloads", u.name);
+        else snprintf(dir, sizeof(dir), "C:/Users/Public");
+    }
+    return dir;
+}
