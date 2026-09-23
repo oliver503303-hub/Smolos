@@ -36,6 +36,7 @@ int64_t  fat_write(fat_ent_t *e, uint64_t off, const void *buf, uint32_t n);
 int      fat_truncate(fat_ent_t *e, uint64_t size);
 int      fat_sync_mtime(fat_ent_t *e);
 int      fat_set_mtime(const char *path, uint32_t unix_time);                 // v5.5 (not in the Pi-hole build)
+int      fat_put_away(void);                     // v5.5: a clean shutdown: FSInfo's free count, "clean" (not Pi-hole)
 uint64_t fat_total_bytes(void);
 uint64_t fat_free_bytes(void);
 const char *fat_label(void);

@@ -50,6 +50,7 @@ class Fat32:
         self.f.seek(self.base + self.fat_off + n * 4)
         return struct.unpack('<I', self.f.read(4))[0] & 0x0FFFFFFF
     def fat_set(self, n, v):
+        self._count_unknown()
         for k in range(self.nfats):
             self.f.seek(self.base + self.fat_off + k * self.fatsz * self.bps + n * 4)
             self.f.write(struct.pack('<I', v & 0x0FFFFFFF))
@@ -60,6 +61,21 @@ class Fat32:
             out.append(c)
             c = self.fat_get(c)
         return out
+    def _count_unknown(self):
+        # v5.5: SmolOS trusts FSInfo's free count on a volume that was put
+        # away cleanly; this tool does not keep the count, so it says
+        # "unknown" once it changes the FAT (the kernel counts again)
+        if getattr(self, '_fsi_done', False) or not self.fsinfo:
+            return
+        self._fsi_done = True
+        pos = self.base + self.fsinfo * 512
+        self.f.seek(pos)
+        fsi = bytearray(self.f.read(512))
+        if fsi[0:4] == b'RRaA':
+            struct.pack_into('<I', fsi, 488, 0xFFFFFFFF)
+            self.f.seek(pos)
+            self.f.write(fsi)
+
     def alloc(self, prev=0):
         for n in range(2, self.nclusters + 2):
             if self.fat_get(n) == 0:

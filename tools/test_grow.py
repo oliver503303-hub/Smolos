@@ -184,6 +184,55 @@ def forged_case(src, out):
     expect_same(before, after, 'forged')
 
 
+def fsinfo(img):
+    """(marker, count, clean bit, free clusters counted here)"""
+    with open(img, 'rb') as f:
+        fs = Fat32(f, LBA)
+        f.seek(fs.base + fs.fsinfo * 512)
+        fsi = f.read(512)
+        f.seek(fs.base + fs.fat_off + 4)
+        fat1 = struct.unpack('<I', f.read(4))[0]
+        return fsi[4:12] == b'SMOLFREE', struct.unpack_from('<I', fsi, 488)[0], bool(fat1 & 0x08000000), fs.free_clusters()
+
+
+def freecount_case(src, out):
+    """the free cluster count survives a clean shutdown, not a power cut"""
+    img = os.path.join(out, 'count.img')
+    prepare(src, img, users=True, flag=False)
+    m, cnt, clean, real = fsinfo(img)
+    ok(not m and cnt == 0xFFFFFFFF, 'count: files added by the image tools leave the count unknown', (m, hex(cnt)))
+    vm = VM(img, os.path.join(out, 'count1'))
+    vm.start()
+    try:
+        vm.wait_serial('listening on port 5000', 120)
+        m, cnt, clean, real = fsinfo(img)
+        ok(not m and not clean, 'count: while C: is in use it is marked so (no marker, not clean)', (m, clean))
+        vm.cmd('system_powerdown')
+        t0 = time.time()
+        while vm.proc.poll() is None and time.time() - t0 < 60:
+            time.sleep(0.3)
+    finally:
+        vm.stop()
+    m, cnt, clean, real = fsinfo(img)
+    ok(m and clean and cnt == real, 'count: a clean shutdown writes the right count (%d free clusters)' % real, (m, clean, cnt, real))
+    log = boot(img, out, 'count2', 'listening on port 5000', kill_at='listening on port 5000')
+    m, cnt, clean, real2 = fsinfo(img)
+    ok(not m and not clean, 'count: after a power cut the count is not trusted', (m, clean))
+    vm = VM(img, os.path.join(out, 'count3'))
+    vm.start()
+    try:
+        vm.wait_serial('listening on port 5000', 120)
+        mib = [l for l in vm.serial().splitlines() if '[vfs] C: is FAT32' in l]
+        vm.cmd('system_powerdown')
+        t0 = time.time()
+        while vm.proc.poll() is None and time.time() - t0 < 60:
+            time.sleep(0.3)
+    finally:
+        vm.stop()
+    m, cnt, clean, real3 = fsinfo(img)
+    ok(m and clean and cnt == real3, 'count: counted again after the power cut, right at the next shutdown', (m, clean, cnt, real3, mib))
+
+
 def web_case(src, out):
     import urllib.request
     img = os.path.join(out, 'web.img')
@@ -258,6 +307,8 @@ def main():
            'set-up server, asked: C: grows; the accounts load', log[-800:])
         check_grown(img, 1536, 'asked')
         expect_same(before, tree(img), 'asked', flag_gone=True)
+        # the free space count across restarts (FSInfo)
+        freecount_case(src, out)
         # forged: C: runs to the disk's end (as Setup makes it), and a
         # file's data in the last sector looks like a grow header with its
         # own archive: the next start must ignore it

@@ -128,7 +128,12 @@ int vfs_set_mtime(const char *canon, uint32_t unix_time) {
 #endif
 // v5.5: before the power goes off: wait for the file operation in progress
 // (if any) and let no other start. Never returns the lock.
-void vfs_quiesce(void) { vlock(); }
+void vfs_quiesce(void) {
+    vlock();
+#ifndef PIHOLE_BUILD
+    if (g_uses_disk) fat_put_away();      // v5.5: the free count for the next start
+#endif
+}
 const char *vfs_volume_name(void) { return g_uses_disk ? "FAT32 on IDE disk" : "RAM disk (no disk found)"; }
 // v5.3: under the lock like everything else. The first fat_free_bytes()
 // after boot reads the whole FAT through the sector cache; unlocked, it
