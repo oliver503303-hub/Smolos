@@ -38,11 +38,29 @@ static int tx_wait(void) {
 
 #ifndef PIHOLE_BUILD
 extern void klog_putc(char c);              // v5.5: sysstat.c keeps the log in memory too
+static volatile int g_quiet;                // v5.5: the serial console is in use (srv_serial.c)
+
+// v5.5: while someone uses the serial console the log stays in memory
+// only (the "log" command, Log Center), so it does not run through what
+// they type
+void serial_quiet(int on) { g_quiet = on; }
+// the serial console's own output: straight to the port, not in the log
+void serial_raw(const char *s, int n) {
+    for (int i = 0; i < n; i++) if (tx_wait()) outb(COM1, (uint8_t)s[i]);
+}
+// one received byte, -1 when there is none, -2 when no UART answers
+int serial_rx(void) {
+    uint8_t lsr = inb(COM1 + 5);
+    if (lsr == 0xFF) return -2;
+    if (!(lsr & 1)) return -1;
+    return inb(COM1);
+}
 #endif
 
 void serial_putc(char c) {
 #ifndef PIHOLE_BUILD
     klog_putc(c);
+    if (g_quiet) return;
 #endif
     if (c == '\n') {
         if (tx_wait()) outb(COM1, '\r');

@@ -18,6 +18,10 @@ hypervisor would:
 
 A second boot checks the ACPI power button: QMP system_powerdown (what
 Proxmox's "Shutdown" sends without an agent) must power the VM off.
+A third signs in on the serial console (COM1 on a socket, as Proxmox's
+serial terminal): who may sign in, commands, history, line editing, the
+kernel log kept off the port, signing out. A fourth boots without any
+serial port (Proxmox's default) and checks the web admin answers.
 
 Writes OUTDIR/checks.txt; the last line reads
 "test_vm: N passed, 0 failed" when everything worked.
@@ -235,10 +239,189 @@ def button_boot(img, out):
         vm.stop()
 
 
+class Tty:
+    """The other end of COM1 (what Proxmox's serial terminal is)."""
+
+    def __init__(self, path):
+        import threading
+        self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        for _ in range(100):
+            try:
+                self.s.connect(path)
+                break
+            except (FileNotFoundError, ConnectionRefusedError):
+                time.sleep(0.1)
+        self.buf = ''
+        self.lock = threading.Lock()
+        # read all the time: QEMU sends each byte the UART writes as its own
+        # packet, and an unread socket fills after a few hundred of them
+        threading.Thread(target=self._reader, daemon=True).start()
+
+    def _reader(self):
+        while True:
+            try:
+                d = self.s.recv(65536)
+            except OSError:
+                return
+            if not d:
+                return
+            with self.lock:
+                self.buf += d.decode('utf-8', 'replace')
+
+    def send(self, text):
+        self.s.sendall(text.encode('latin-1'))
+
+    def expect(self, needle, timeout=15):
+        """wait until needle arrives; returns (and drops) everything up to it"""
+        end = time.time() + timeout
+        while True:
+            with self.lock:
+                i = self.buf.find(needle)
+                if i >= 0:
+                    got, self.buf = self.buf[:i + len(needle)], self.buf[i + len(needle):]
+                    return got
+                tail = self.buf[-300:]
+            if time.time() > end:
+                raise TimeoutError('serial console: no %r in %r' % (needle, tail))
+            time.sleep(0.05)
+
+    def drop(self):
+        with self.lock:
+            self.buf = ''
+
+    def quiet_for(self, secs):
+        """what arrives within secs"""
+        time.sleep(secs)
+        with self.lock:
+            got, self.buf = self.buf, ''
+        return got
+
+
+def serial_boot(img, out):
+    import shutil, subprocess
+    simg = os.path.join(out, 'serial.img')
+    shutil.copy(img, simg)
+    # Oliver: an Administrator; Bob: a standard user; Nopw: an Administrator without a password
+    subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fatput.py'), simg,
+                    '--users', 'Oliver:secret:admin,Bob:bobpw:standard,Nopw::admin'], check=True,
+                   stdout=subprocess.DEVNULL)
+    d = tempfile.mkdtemp(prefix='ss')
+    sock = os.path.join(d, 'ttyS0.sock')
+    vm = VM(simg, os.path.join(out, 'serial'), serial_sock=sock)
+    vm.start()
+    try:
+        t = Tty(sock)
+        vm.wait_serial('[console] serial console on COM1', 90)
+        ok(True, 'the serial console is offered on COM1')
+        vm.wait_serial('listening on port 5000', 60)
+        t.quiet_for(1)
+        t.send('\r')
+        got = t.expect('login: ')
+        ok('Sign in with an Administrator account' in got and 'SmolOS Server' in got,
+           'Enter shows the banner and the sign-in prompt', got)
+        # a wrong password, a standard user, an account without a password
+        for name, pw, what in (('Oliver', 'wrong', 'a wrong password'), ('Bob', 'bobpw', 'a standard user'),
+                               ('Nopw', '', 'an account without a password')):
+            t.send(name + '\r')
+            t.expect('Password: ')
+            t.send(pw + '\r')
+            got = t.expect('login: ', 20)
+            ok('Login incorrect' in got and pw not in got.replace('Password', '') if pw else 'Login incorrect' in got,
+               'refused: ' + what, got)
+        t.send('Oliver\r')
+        t.expect('Password: ')
+        t.send('secret\r')
+        got = t.expect('> ', 20)
+        P = 'C:\\Users\\Oliver> '        # the prompt
+        ok('Oliver@' in got and 'secret' not in got, 'an Administrator signs in (the password is not echoed)', got)
+        ok('C:\\Users\\Oliver>' in got, 'the session starts in the home folder', got)
+        t.send('ver\r')
+        got = t.expect(P)
+        ok('SmolOS' in got, 'ver runs', got)
+        t.send('whoami\r')
+        got = t.expect(P)
+        ok('Oliver' in got, 'whoami: the commands run as Oliver', got)
+        t.send('mkdir serialtest\r')
+        t.expect(P)
+        t.send('dir\r')
+        got = t.expect(P)
+        ok('serialtest' in got, 'mkdir and dir work in the home folder', got)
+        # the up arrow brings the last command back
+        t.send('\x1b[A')
+        time.sleep(0.5)
+        t.send('\r')
+        got = t.expect(P)
+        ok('serialtest' in got, 'the up arrow recalls the last command', got)
+        # Ctrl-C drops a half-typed line; Ctrl-U erases it
+        t.send('abc\x03')
+        got = t.expect(P)
+        ok('^C' in got, 'Ctrl-C drops the line', got)
+        t.send('xyz\x15ver\r')
+        got = t.expect(P)
+        ok('SmolOS' in got and 'not found' not in got.lower(), 'Ctrl-U erases the line', got)
+        # restarting the web admin logs lines ([services], [proc]...): they
+        # must not run through the session, but be kept in memory
+        t.send('services restart webadmin\r')
+        got = t.expect(P, 20)
+        ok('restarted' in got, 'services restart webadmin (as an Administrator)', got)
+        time.sleep(3)
+        sl = vm.serial()
+        i = sl.rfind('Type \'help\'')
+        ok(i > 0 and '[services]' not in sl[i:] and '[proc]' not in sl[i:],
+           'no kernel log lines on the port during the session', sl[i:][-400:])
+        t.send('log\r')
+        got = t.expect(P, 20)
+        ok('Oliver signed in on the serial console' in got and "failed sign-in for 'Bob'" in got
+           and 'webadmind' in got, 'the sign-ins and the restart are in the kernel log', got[-600:])
+        # the unknown command that used to freeze the shell (ksnprintf)
+        t.send('y' * 120 + '\r')
+        got = t.expect(P, 20)
+        ok('unknown command: yyy' in got, 'a long unknown command answers (it froze every shell before)', got[-200:])
+        # a long line and rubbish do not break it
+        t.send('x' * 600 + '\r')
+        got = t.expect(P)
+        ok(True, 'a 600-character line is cut, not fatal')
+        t.send('\x00\x01\x02\xfe\x1b[99~\x1bOZ\r')
+        got = t.expect(P)
+        ok(True, 'control bytes and odd escapes are ignored')
+        t.send('exit\r')
+        got = t.expect('Signed out.')
+        ok(True, 'exit signs out')
+        time.sleep(1)
+        t.send('ver\r')
+        got = t.quiet_for(2)
+        ok('SmolOS 5' not in got and 'login: ' in got, 'after signing out commands need a new sign-in', got)
+        t.send('\x04')
+        time.sleep(1)
+        ok('[fault]' not in vm.serial() and 'panic' not in vm.serial().lower(), 'no kernel fault on the serial console')
+    finally:
+        vm.stop()
+
+
+def noserial_boot(img, out):
+    """a Proxmox VM has no serial port unless one is added: the boot must not wait for it"""
+    import urllib.request
+    vm = VM(img, os.path.join(out, 'noserial'), serial_none=True,
+            nic_spec='user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:15500-:5000')
+    vm.start()
+    try:
+        body = ''
+        t0 = time.time()
+        while time.time() - t0 < 120:
+            try:
+                body = urllib.request.urlopen('http://127.0.0.1:15500/webapi/state', timeout=3).read().decode()
+                break
+            except Exception:
+                time.sleep(1)
+        ok('"name"' in body or 'setup' in body, 'without a serial port the server boots and answers on port 5000', body[:200])
+    finally:
+        vm.stop()
+
+
 def main():
     img, out = sys.argv[1], sys.argv[2]
     os.makedirs(out, exist_ok=True)
-    for step in (agent_boot, button_boot):
+    for step in (agent_boot, button_boot, serial_boot, noserial_boot):
         try:
             step(img, out)
         except Exception as e:  # a wait that never matched, a dead socket...

@@ -73,7 +73,7 @@ void kvprintf(const char *fmt, __builtin_va_list ap) {
                 put_uint((uint64_t)(uintptr_t)__builtin_va_arg(ap, void *), 16, 0, 16, '0');
                 break;
             case '%': serial_putc('%'); break;
-            default:  serial_putc('%'); serial_putc(*fmt); break;
+            default:  serial_putc('%'); if (*fmt) serial_putc(*fmt); break;
         }
         if (*fmt) fmt++;
     }
@@ -94,11 +94,15 @@ int ksnprintf(char *out, size_t cap, const char *fmt, ...) {
     __builtin_va_list ap;
     __builtin_va_start(ap, fmt);
 
-    // Stage straight into the caller's buffer; `n` counts what we would
-    // have written so the return value is the truncated length.
-    #define EMIT(c) do { if ((size_t)n < cap - 1) out[n] = (c); n++; } while (0)
+    // Stage straight into the caller's buffer. The argument is evaluated
+    // every time, stored or not: callers pass *fmt++ and *s++, and before
+    // v5.5 a full buffer left those pointers where they were, so any
+    // output longer than the buffer spun for billions of rounds (a long
+    // unknown command froze the shell and, through its lock, every other
+    // shell). Once the buffer is full the rest of the format is skipped.
+    #define EMIT(c) do { char e_ = (char)(c); if ((size_t)n < cap - 1) out[n] = e_; n++; } while (0)
 
-    while (*fmt) {
+    while (*fmt && (size_t)n < cap - 1) {
         if (*fmt != '%') { EMIT(*fmt++); continue; }
         fmt++;
         char pad = ' ';
@@ -128,7 +132,7 @@ int ksnprintf(char *out, size_t cap, const char *fmt, ...) {
                 if (!s) s = "(null)";
                 int l = 0; while (s[l]) l++;
                 if (!left) for (int k = l; k < swidth; k++) EMIT(' ');
-                while (*s) EMIT(*s++);
+                while (*s && (size_t)n < cap - 1) EMIT(*s++);
                 break;
             }
             case 'd': case 'i': {
@@ -181,7 +185,7 @@ int ksnprintf(char *out, size_t cap, const char *fmt, ...) {
                 break;
             }
             case '%': EMIT('%'); break;
-            default:  EMIT('%'); EMIT(*fmt); break;
+            default:  EMIT('%'); if (*fmt) EMIT(*fmt); break;   // (a lone '%' at the end: no NUL)
         }
         if (left) while (n - start_n < swidth) EMIT(' ');
         if (*fmt) fmt++;

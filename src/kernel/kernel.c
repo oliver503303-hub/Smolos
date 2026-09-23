@@ -320,6 +320,8 @@ void kmain(boot_info_t *bi) {
     // when an Administrator turned it on
     extern void srv_console_task(void *);
     extern void srv_console_mark_wm(void);
+    extern void srv_serial_init(void);
+    srv_serial_init();            // v5.5: the serial console (Proxmox's serial terminal): Administrators sign in
     if (setup_desktop_on() && !boot_text_only()) {
         srv_console_mark_wm();
         if (!task_spawn_kernel("wm", wm_main_task, (void *)g_user))

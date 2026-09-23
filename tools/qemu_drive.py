@@ -55,7 +55,7 @@ def ppm_to_png(ppm, png):
 
 
 class VM:
-    def __init__(self, img, outdir, mem=1024, nic=True, extra=None, nic_spec=None):
+    def __init__(self, img, outdir, mem=1024, nic=True, extra=None, nic_spec=None, serial_sock=None, serial_none=False):
         self.img = img
         self.outdir = outdir
         os.makedirs(outdir, exist_ok=True)
@@ -68,6 +68,10 @@ class VM:
         self.nic = nic
         self.nic_spec = nic_spec or 'user,model=virtio-net-pci'
         self.extra = extra or []
+        # v5.5: COM1 on a unix socket (the serial console test types into
+        # it); what the guest writes still lands in serial.log
+        self.serial_sock = serial_sock
+        self.serial_none = serial_none     # no COM1 at all (a Proxmox VM without a serial port)
         self.proc = None
         self.sock = None
         self.buf = b''
@@ -84,7 +88,9 @@ class VM:
                '-drive', f'format=raw,file={self.img},if=ide',
                '-m', str(self.mem),
                '-display', 'none', '-vga', 'std',
-               '-serial', f'file:{self.serial_path}',
+               ] + (['-serial', 'none'] if self.serial_none else
+                    ['-chardev', f'socket,id=ser0,path={self.serial_sock},server=on,wait=off,logfile={self.serial_path}',
+                     '-serial', 'chardev:ser0'] if self.serial_sock else ['-serial', f'file:{self.serial_path}']) + [
                '-qmp', f'unix:{self.qmp_path},server,nowait',
                '-rtc', 'base=localtime',
                '-no-reboot',
