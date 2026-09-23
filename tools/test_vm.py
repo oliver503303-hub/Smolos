@@ -21,7 +21,9 @@ Proxmox's "Shutdown" sends without an agent) must power the VM off.
 A third signs in on the serial console (COM1 on a socket, as Proxmox's
 serial terminal): who may sign in, commands, history, line editing, the
 kernel log kept off the port, signing out. A fourth boots without any
-serial port (Proxmox's default) and checks the web admin answers.
+serial port (Proxmox's default) and checks the web admin answers. The
+last two install an update file through the web admin (with a kernel
+whose boot banner says "BUILD") and start it.
 
 Writes OUTDIR/checks.txt; the last line reads
 "test_vm: N passed, 0 failed" when everything worked.
@@ -418,10 +420,133 @@ def noserial_boot(img, out):
         vm.stop()
 
 
+def patched_kernel(path):
+    """the kernel with its boot banner changed to "(BUILD ...)" and its
+    CRC fixed: a kernel that is valid and visibly different"""
+    import struct, zlib
+    k = bytearray(open(path, 'rb').read())
+    i = k.find(b'booting (build ')
+    if i < 0:
+        raise ValueError('no boot banner in ' + path)
+    k[i:i + 15] = b'booting (BUILD '
+    struct.pack_into('<I', k, 32, 0)
+    struct.pack_into('<I', k, 32, zlib.crc32(bytes(k)) & 0xFFFFFFFF)
+    return bytes(k)
+
+
+class Web:
+    """the web admin over HTTPS, as the browser uses it (cookie + CSRF)"""
+
+    def __init__(self, port):
+        import ssl
+        self.port = port
+        self.ctx = ssl.create_default_context()
+        self.ctx.check_hostname = False
+        self.ctx.verify_mode = ssl.CERT_NONE     # the server's own self-signed certificate
+        self.cookie = self.csrf = ''
+
+    def req(self, method, path, body=None, ctype='application/x-www-form-urlencoded', timeout=120):
+        import http.client
+        c = http.client.HTTPSConnection('127.0.0.1', self.port, context=self.ctx, timeout=timeout)
+        hd = {'Host': '127.0.0.1:%d' % self.port, 'Origin': 'https://127.0.0.1:%d' % self.port}
+        if self.cookie:
+            hd['Cookie'] = self.cookie
+        if self.csrf:
+            hd['X-CSRF-Token'] = self.csrf
+        if body is not None:
+            hd['Content-Type'] = ctype
+        c.request(method, path, body=body, headers=hd)
+        r = c.getresponse()
+        data = r.read()
+        sc = r.getheader('Set-Cookie')
+        if sc:
+            self.cookie = sc.split(';')[0]
+        c.close()
+        try:
+            j = json.loads(data or b'{}')
+        except ValueError:
+            j = {}
+        return r.status, j
+
+    def login(self, user, pw):
+        import urllib.parse
+        st, j = self.req('POST', '/webapi/login', urllib.parse.urlencode({'user': user, 'password': pw}))
+        self.csrf = j.get('csrf', '')
+        return st == 200 and self.csrf
+
+
+def update_boot(img, out):
+    """install an update file through the web admin, as in Control Panel >
+    Update & Restore, and start the new version"""
+    import shutil, subprocess, urllib.request
+    top = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    sys.path.insert(0, os.path.join(top, 'tools'))
+    import mkupdate
+    b = os.path.join(top, 'build-server')
+    rd = lambda n: open(os.path.join(b, n), 'rb').read()
+    sup = mkupdate.build('server', '5.5', 'test', rd('boot.bin'), rd('stage2.bin'),
+                         patched_kernel(os.path.join(b, 'kernel.bin')), rd('apps.pak'))
+    uimg = os.path.join(out, 'update.img')
+    shutil.copy(img, uimg)
+    subprocess.run([sys.executable, os.path.join(top, 'tools', 'fatput.py'), uimg, '--users', 'Oliver:secret:admin'],
+                   check=True, stdout=subprocess.DEVNULL)
+    nic = 'user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:15510-:5000,hostfwd=tcp:127.0.0.1:15511-:5001'
+    vm = VM(uimg, os.path.join(out, 'update1'), nic_spec=nic)
+    vm.start()
+    try:
+        vm.wait_serial('listening on port 5000', 90)
+        # HTTPS starts once the random generator has enough entropy (network
+        # interrupts): ask the plain port until it does
+        t0 = time.time()
+        while 'listening on port 5001' not in vm.serial() and time.time() - t0 < 120:
+            try:
+                urllib.request.urlopen('http://127.0.0.1:15510/webapi/state', timeout=2).read()
+            except Exception:
+                pass
+            time.sleep(0.3)
+        ok('listening on port 5001' in vm.serial(), 'HTTPS is up (for the upload)')
+        w = Web(15511)
+        ok(w.login('Oliver', 'secret'), 'signed in to the web admin')
+        bad = bytearray(sup)
+        bad[len(bad) // 3] ^= 0x10
+        st, j = w.req('POST', '/webapi/update', bytes(bad), 'application/octet-stream')
+        ok(st == 422 and 'damaged' in j.get('error', ''), 'a damaged update file is refused by the kernel', (st, j))
+        st, j = w.req('POST', '/webapi/update', sup, 'application/octet-stream')
+        ok(st == 200 and j.get('ok') and j.get('build') == 'test' and j.get('version') == '5.5', 'the update file is uploaded and checked', (st, j))
+        st, j = w.req('POST', '/webapi/update/apply', '')
+        ok(st == 200 and j.get('ok'), 'the update is installed', (st, j))
+        # the server restarts (QEMU runs with -no-reboot: it exits)
+        t0 = time.time()
+        while vm.proc.poll() is None and time.time() - t0 < 90:
+            time.sleep(0.3)
+        ok(vm.proc.poll() is not None, 'the server restarted after installing', vm.serial()[-300:])
+        ok('[update] installed SmolOS server 5.5' in vm.serial() and '[power] the disk is idle: restarting' in vm.serial(),
+           'installed, then a clean restart', vm.serial()[-600:])
+    finally:
+        with open(os.path.join(out, 'update1-serial.log'), 'w') as f:
+            f.write(vm.serial())
+        vm.stop()
+    vm = VM(uimg, os.path.join(out, 'update2'), nic_spec=nic)
+    vm.start()
+    try:
+        vm.wait_serial('listening on port 5000', 90)
+        sl = vm.serial()
+        ok('booting (BUILD ' in sl, 'the new kernel starts', sl[:300])
+        ok('[pak] ' in sl and 'programs' in sl and 'corrupt' not in sl, 'the programs load', sl[:1500])
+        ok('[users] 1 account' in sl, 'the accounts and files are still there', sl[:1500])
+        body = urllib.request.urlopen('http://127.0.0.1:15510/webapi/state', timeout=5).read().decode()
+        ok('"setup":true' in body.replace(' ', '') or '"setup_done":true' in body.replace(' ', '') or 'Oliver' in body or '"name"' in body,
+           'the web admin answers after the update', body[:200])
+    finally:
+        with open(os.path.join(out, 'update2-serial.log'), 'w') as f:
+            f.write(vm.serial())
+        vm.stop()
+
+
 def main():
     img, out = sys.argv[1], sys.argv[2]
     os.makedirs(out, exist_ok=True)
-    for step in (agent_boot, button_boot, serial_boot, noserial_boot):
+    for step in (agent_boot, button_boot, serial_boot, noserial_boot, update_boot):
         try:
             step(img, out)
         except Exception as e:  # a wait that never matched, a dead socket...

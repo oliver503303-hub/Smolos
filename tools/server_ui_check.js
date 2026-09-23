@@ -165,6 +165,23 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await sleep(400);
   await snap(page, 'cp-security');
   ok('Security shows a certificate fingerprint', /[0-9A-F]{2}(:[0-9A-F]{2}){31}/.test(await page.textContent('.win code.fp')));
+  // v5.5: the manual update: upload the real update file, see what it is,
+  // cancel (installing restarts the VM: tools/test_vm.py does that part)
+  await page.click('.win .side button:has-text("Update & Restore")');
+  await page.waitForSelector('.win h2:has-text("Update & Restore")');
+  const sup = path.join(__dirname, '..', 'build-server', 'smolos-5.5-server.sup');
+  if (fs.existsSync(sup)) {
+    await page.setInputFiles('.win input[type=file][accept=".sup"]', sup);
+    await page.waitForSelector('.dialog .dh:has-text("Update SmolOS Server?")', { timeout: 180000 });
+    await sleep(300);
+    await snap(page, 'cp-update-confirm');
+    const txt = await page.textContent('.dialog');
+    ok('the update dialog shows the file\'s version and the snapshot advice', /SmolOS Server 5\.5/.test(txt) && /snapshot/i.test(txt), txt.slice(0, 200));
+    await page.click('.dialog .btn:has-text("Cancel")');
+    await sleep(500);
+    ok('cancel closes the dialog', !(await page.$('.dialog')));
+  } else ok('the update file exists for the UI test (' + sup + ')', false);
+  await snap(page, 'cp-update');
   await closeTop();
 
   console.log('== File Station');

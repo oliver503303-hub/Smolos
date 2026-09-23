@@ -172,8 +172,37 @@ int plat_auth(const char *user, const char *pw) {
     if (!g_acct[i].pw[0]) return -2;
     return strcmp(pw, g_acct[i].pw) == 0 ? 1000 + i : -1;
 }
+// v5.5: the kernel's "update check|apply FILE" with the kernel's own
+// checker (src/kernel/update_fmt.c, linked in by tools/test_webadmin.sh);
+// "apply" removes the file instead of writing a disk
+#include "../src/kernel/update_fmt.h"
+static long host_update(const char *line, char *out, size_t cap) {
+    int apply = !strncmp(line, "update apply ", 13);
+    load_accounts();
+    int k = (int)g_cur_uid - 1000;
+    if (!(k >= 0 && k < g_nacct && g_acct[k].admin)) return snprintf(out, cap, "ok=0\nerror=Only an Administrator can install updates.\n");
+    char hp[400];
+    hpath(line + 13, hp, sizeof(hp));
+    FILE *f = fopen(hp, "rb");
+    if (!f) return snprintf(out, cap, "ok=0\nerror=There is no update file (upload one first).\n");
+    static uint8_t buf[UPD_FILE_MAX + 1];
+    size_t len = fread(buf, 1, sizeof(buf), f);
+    fclose(f);
+    upd_info_t u;
+    char err[160];
+    if (len > UPD_FILE_MAX || upd_verify(buf, (uint32_t)len, "server", &u, err, sizeof(err)) != 0)
+        return snprintf(out, cap, "ok=0\nerror=%s\n", len > UPD_FILE_MAX ? "That file is not a SmolOS update file (its size is wrong)." : err);
+    if (apply) unlink(hp);
+    return snprintf(out, cap, "edition=%s\nversion=%s\nbuild=%s\nkernel=%u\nprograms=%u\ninstalled=5.5\nok=1\n%s",
+                    u.edition, u.version, u.build, u.kernel_bytes, u.pack_bytes, apply ? "The update is installed. Restart to start the new version.\n" : "");
+}
+
 long plat_shell(const char *line, char *out, size_t cap, char *cwd) {
     long n = 0;
+    if (!strncmp(line, "update check ", 13) || !strncmp(line, "update apply ", 13)) {
+        n = host_update(line, out, cap);
+        return n > (long)cap ? (long)cap : n;
+    }
     if (!strncmp(line, "echo ", 5)) n = snprintf(out, cap, "%s\n", line + 5);
     else if (!strcmp(line, "pwd")) n = snprintf(out, cap, "C:%s\n", cwd);
     else if (!strcmp(line, "whoami")) {

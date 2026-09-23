@@ -459,6 +459,8 @@ table.grid.fs td:nth-child(3), table.grid.fs td:nth-child(4) { color: var(--text
 .up .track { height: 6px; border-radius: 3px; background: #e3e8ee; overflow: hidden; }
 .up .track i { display: block; height: 100%; width: 0; background: var(--blue); transition: width 0.2s; }
 .up.bad .pct { color: var(--red); }
+.up.inline { box-shadow: none; margin-top: 12px; max-width: 460px; }
+.dialog.busy .db { display: flex; align-items: center; gap: 14px; padding: 22px 24px; }
 .up.bad .track i { background: var(--red); }
 
 /* Terminal, logs */

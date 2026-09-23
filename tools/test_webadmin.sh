@@ -22,9 +22,14 @@ if [ ! -f "$LIB" ]; then
       done; wait; ar rcs libbearssl_host.a *.o ) || exit 1
 fi
 python3 "$top/tools/gen_webui.py" "$top/user/daemons/webadmind/ui" "$top/user/daemons/webadmind/ui_assets.c" || exit 1
+# v5.5: the kernel's update file checker, for "update check|apply"
+for f in src/kernel/update_fmt.c lib/crypto/openssh/openbsd-compat/sha2.c; do
+    cc -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer -DSMOL_HOST_TEST \
+       -I"$top/lib/crypto/compat" -I"$top/lib/crypto/openssh" -I"$top/src/kernel" -c "$top/$f" -o "$H/upd_$(basename "$f" .c).o" || exit 1
+done
 cc -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer -Wall -Wextra -Wno-unused-parameter \
    -DSMOL_HOST_TEST -I"$B/inc" -I"$top/include" -I"$top/user/daemons/common" -I"$top/user/daemons/webadmind" \
-   "$top"/user/daemons/webadmind/*.c "$top/tools/daemon_host.c" "$LIB" -o "$H/host_webadmind" || exit 1
+   "$top"/user/daemons/webadmind/*.c "$top/tools/daemon_host.c" "$H/upd_update_fmt.o" "$H/upd_sha2.o" "$LIB" -o "$H/host_webadmind" || exit 1
 echo "built $H/host_webadmind"
 [ "${1:-}" = build ] && exit 0
 exec python3 "$top/tools/test_webadmin.py" "$H/host_webadmind" "${1:-3000}"

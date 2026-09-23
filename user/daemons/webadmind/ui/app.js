@@ -538,15 +538,20 @@ async function power(op) {
       : 'The server stops all services and turns off. You need to start it again from the hypervisor (Proxmox, QEMU).', restart ? 'Restart' : 'Shut down', true);
   if (!ok) return;
   try { await api('power', { op }); } catch (e) { toast(e.message, true); return; }
+  if (restart) { waitForRestart('Restarting ' + S.state.name + '...'); return; }
   stopTimers();
-  render(h('div.shutdown-screen', h('div.spin.white.big'), h('div', restart ? 'Restarting ' + S.state.name + '...' : 'Shutting down ' + S.state.name + '...'),
-    h('div.hint', { style: 'color:#cfe0f5' }, restart ? 'This page reloads when the server is back.' : 'You can close this page.')));
-  if (restart) {
-    await new Promise(r => setTimeout(r, 15000));
-    for (let i = 0; i < 120; i++) {
-      try { const r = await fetch('/webapi/state', { cache: 'no-store' }); if (r.ok) { location.reload(); return; } } catch (e) { /* not yet */ }
-      await new Promise(r => setTimeout(r, 3000));
-    }
+  render(h('div.shutdown-screen', h('div.spin.white.big'), h('div', 'Shutting down ' + S.state.name + '...'),
+    h('div.hint', { style: 'color:#cfe0f5' }, 'You can close this page.')));
+}
+// the server is restarting: say so, and reload the page once it answers again
+async function waitForRestart(msg) {
+  stopTimers();
+  render(h('div.shutdown-screen', h('div.spin.white.big'), h('div', msg),
+    h('div.hint', { style: 'color:#cfe0f5' }, 'This page reloads when the server is back.')));
+  await new Promise(r => setTimeout(r, 15000));
+  for (let i = 0; i < 120; i++) {
+    try { const r = await fetch('/webapi/state', { cache: 'no-store' }); if (r.ok) { location.reload(); return; } } catch (e) { /* not yet */ }
+    await new Promise(r => setTimeout(r, 3000));
   }
 }
 

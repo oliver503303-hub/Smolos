@@ -83,6 +83,7 @@ typedef struct conn {
     uint32_t body_uid;         // the user the upload writes as
     char body_path[300];       // where it goes (for the answer)
     int body_kind;             // what to do when it is complete
+    int body_update;           // v5.5: the body is an update file (update.c)
     session_t *sess;
     // the response
     bb_t out;
@@ -122,6 +123,12 @@ void api_route(conn_t *c);                 // a complete request (body in c->bod
 int  api_body_plan(conn_t *c);             // after the head: how to take the body; 0 ok, -1 answered
 void api_body_done(conn_t *c);             // a streamed upload is complete
 void api_tick(uint64_t now);               // once a second: samples, the log
+
+// ---------------------------------------------------------------- updates (update.c)
+int  api_update_plan(conn_t *c, session_t *s);   // POST /webapi/update: the file goes to C:\system\update.sup
+void api_update_done(conn_t *c);                 // uploaded: check it, describe it
+void api_update_apply(conn_t *c, session_t *s);  // POST /webapi/update/apply: install it, then restart
+void api_update_discard(conn_t *c, session_t *s); // POST /webapi/update/discard: remove it
 void api_init(void);
 extern char g_my_name[32];
 

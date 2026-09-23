@@ -295,6 +295,62 @@ def run(root):
     time.sleep(1.0)
     ok('a broken upload leaves no file', not os.path.exists(os.path.join(root, 'Users/Public/.cut.bin.upload')) and not os.path.exists(os.path.join(root, 'Users/Public/cut.bin')))
 
+    print('== update file (Update & Restore)')
+    top = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    sup_path = os.path.join(top, 'build-server', 'smolos-5.5-server.sup')
+    sup = open(sup_path, 'rb').read() if os.path.exists(sup_path) else None
+    ok('the Server update file was built (make BUILD=build-server SERVER=1)', sup is not None, sup_path)
+    O = dict(A, **{'Content-Type': 'application/octet-stream'})
+    if sup:
+        r = req('POST', '/webapi/update', sup, headers=O)
+        ok('upload the update file: checked and described', r.status == 200 and r.json.get('ok') and r.json.get('version') == '5.5'
+           and r.json.get('edition') == 'server' and r.json.get('size') == len(sup) and r.json.get('kernel', 0) > 100000, (r.status, r.body[:300]))
+        ok('it waits in C:\\system\\update.sup', rd(root, 'system/update.sup') == sup)
+        ok('discard removes it', api('update/discard', {}).status == 200 and not os.path.exists(os.path.join(root, 'system/update.sup')))
+        bad = bytearray(sup)
+        bad[len(bad) // 2] ^= 0x40
+        r = req('POST', '/webapi/update', bytes(bad), headers=O)
+        ok('a damaged update file is refused (422) and removed', r.status == 422 and 'damaged' in r.json.get('error', '')
+           and not os.path.exists(os.path.join(root, 'system/update.sup')), (r.status, r.body[:300]))
+        r = req('POST', '/webapi/update', sup[:-1000], headers=O)
+        ok('a cut update file is refused', r.status == 422 and not os.path.exists(os.path.join(root, 'system/update.sup')), (r.status, r.body[:200]))
+        wrong = bytearray(sup)
+        wrong[16:32] = b'xp'.ljust(16, b'\0')
+        import hashlib
+        wrong[224:256] = hashlib.sha256(bytes(wrong[:224])).digest()
+        r = req('POST', '/webapi/update', bytes(wrong), headers=O)
+        ok('an update file for another edition is refused', r.status == 422 and 'another edition' in r.json.get('error', ''), (r.status, r.body[:200]))
+        r = req('POST', '/webapi/update', b'x' * 100, headers=O)
+        ok('a tiny file is refused (400)', r.status == 400)
+        r = req('POST', '/webapi/update', sup, headers={'Cookie': sid, 'Content-Type': 'application/octet-stream'})
+        ok('upload without CSRF token refused', r.status == 403 and not os.path.exists(os.path.join(root, 'system/update.sup')))
+        r = req('POST', '/webapi/update', sup, headers={'Content-Type': 'application/octet-stream'})
+        ok('upload without signing in refused', r.status == 401)
+        # too large: refused from the head, without reading 3 MB
+        t0 = time.time()
+        sc = ssl.create_default_context()
+        sc.check_hostname = False
+        sc.verify_mode = ssl.CERT_NONE
+        t = sc.wrap_socket(socket.create_connection(('127.0.0.1', HTTPS), timeout=5))
+        t.sendall(('POST /webapi/update HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: %s\r\nX-CSRF-Token: %s\r\nContent-Length: 9000000\r\n\r\n' % (sid, csrf)).encode())
+        got = b''
+        try:
+            while b'\r\n\r\n' not in got:
+                k = t.recv(4096)
+                if not k:
+                    break
+                got += k
+        except (socket.timeout, ConnectionResetError, ssl.SSLError):
+            pass
+        t.close()
+        ok('a too large update file is refused from its head (413)', b' 413 ' in got[:20] and time.time() - t0 < 5, got[:120])
+        ok('apply without a file: an error', api('update/apply', {}).status == 422)
+        r = req('POST', '/webapi/update', sup, headers=O)
+        ok('upload again', r.status == 200 and r.json.get('ok'))
+        r = api('update/apply', {})
+        ok('apply: installed (the host stand-in removes the file)', r.status == 200 and r.json.get('ok') and r.json.get('version') == '5.5'
+           and not os.path.exists(os.path.join(root, 'system/update.sup')), (r.status, r.body[:200]))
+
     print('== settings')
     r = api('settings', {'section': 'portal', 'http_port': HTTP, 'https_port': HTTPS, 'redirect': 1, 'timeout': 20, 'attempts': 3, 'pause': 1, 'hosts': 'nas.example.org'})
     ok('login portal saved', r.status == 200 and b'timeout=20' in (rd(root, 'system/webadmin/webadmin.cfg') or b''), r.body)

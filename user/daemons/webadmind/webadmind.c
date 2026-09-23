@@ -371,6 +371,7 @@ static void req_reset(conn_t *c) {
     c->body_max = 0;
     c->body_fd = -1;
     c->body_err = 0;
+    c->body_update = 0;
     c->sess = 0;
     bb_free(&c->out);
     c->out_off = 0;

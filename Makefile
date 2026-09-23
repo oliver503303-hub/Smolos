@@ -113,6 +113,8 @@ DESKTOP_C := $(SRC)/kernel/wm.c \
              $(SRC)/kernel/shutdown.c \
              $(SRC)/kernel/acpi.c \
              $(SRC)/kernel/qga.c \
+             $(SRC)/kernel/update.c \
+             $(SRC)/kernel/update_fmt.c \
              $(wildcard $(SRC)/kernel/app_*.c) \
              $(wildcard $(SRC)/kernel/asset_*.c)
 
@@ -308,7 +310,20 @@ $(BUILD)/apps.pak: $(USER_ELFS) tools/mkpak.py
 
 apps: $(BUILD)/apps.pak
 
-all: $(ISO) $(IMG) $(ISO_CANONICAL) $(IMG_CANONICAL)
+# v5.5: the update file (Control Panel > Update & Restore in the Server
+# edition, or "update apply" in a Terminal): boot code, stage2, kernel
+# and app pack with SHA-256s (tools/mkupdate.py, src/kernel/update_fmt.h)
+ifneq ($(PAK),)
+SUP := $(BUILD)/smolos-$(SMOLOS_VERSION)-$(FLAVOUR).sup
+endif
+
+all: $(ISO) $(IMG) $(ISO_CANONICAL) $(IMG_CANONICAL) $(SUP)
+
+ifneq ($(PAK),)
+$(SUP): $(BUILD)/boot.bin $(BUILD)/stage2.bin $(BUILD)/kernel.bin $(PAK) tools/mkupdate.py
+	python3 tools/mkupdate.py $@ --edition $(FLAVOUR) --version $(SMOLOS_VERSION) --build $$(date -u +%Y-%m-%d) \
+	    --stage1 $(BUILD)/boot.bin --stage2 $(BUILD)/stage2.bin --kernel $(BUILD)/kernel.bin --pack $(PAK)
+endif
 
 dirs:
 	@mkdir -p $(BUILD)

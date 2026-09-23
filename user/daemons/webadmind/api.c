@@ -624,12 +624,18 @@ int api_body_plan(conn_t *c) {
         c->sess = s;
         return api_files_plan(c, s);
     }
+    if (!strcmp(p, "/webapi/update")) {                 // v5.5: an update file
+        session_t *s = need_session(c, 1);
+        if (!s) return -1;
+        c->sess = s;
+        return api_update_plan(c, s);
+    }
     if (c->rq.clen > 256 * 1024) { c->keep = 0; resp_err(c, 413, "The request is too large."); return -1; }
     c->body_mode = BM_MEM;
     c->body_max = (size_t)c->rq.clen;
     return 0;
 }
-void api_body_done(conn_t *c) { api_files_done(c); }
+void api_body_done(conn_t *c) { if (c->body_update) api_update_done(c); else api_files_done(c); }
 
 void api_route(conn_t *c) {
     const char *p = c->rq.path + 8;                 // after "/webapi/"
@@ -646,6 +652,8 @@ void api_route(conn_t *c) {
     else if (get && !strcmp(p, "log")) api_log(c);
     else if (post && !strcmp(p, "shell")) api_shell(c, s);
     else if (post && !strcmp(p, "power")) api_power(c, s);
+    else if (post && !strcmp(p, "update/apply")) api_update_apply(c, s);
+    else if (post && !strcmp(p, "update/discard")) api_update_discard(c, s);
     else if (get && !strcmp(p, "settings")) api_settings_get(c, s);
     else if (post && !strcmp(p, "settings")) api_settings_set(c, s);
     else if (!strcmp(p, "users")) api_users(c, s);

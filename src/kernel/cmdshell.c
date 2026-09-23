@@ -158,7 +158,7 @@ static void run_locked(cmd_ctx_t *c, char *line) {
                 "          write touch rm del mkdir rmdir stat hexdump df\n"
                 "          ps kill uptime ver echo free heap date whoami hostname\n"
                 "          users netstat services ntp ntpserver web [restart]\n"
-                "          net timezone log shutdown restart"
+                "          net timezone log shutdown restart update"
 #ifdef SERVER_BUILD
                 " desktop"
 #endif
@@ -552,6 +552,10 @@ static void run_locked(cmd_ctx_t *c, char *line) {
         else if (!strcmp(sub, "classes"))   kheap_dump(t_heap_line, KHEAP_DUMP_CLASSES);
         else                                kheap_dump(t_heap_line, KHEAP_DUMP_SUMMARY);
         g_heap_sink = 0;
+    } else if (!strcmp(argv[0], "update")) {
+        // v5.5: check or install an update file (update.c)
+        extern void update_cmd(cmd_ctx_t *c, int argc, char **argv);
+        update_cmd(c, argc, argv);
     } else if (!strcmp(argv[0], "date")) {
         // v5.5: the clock (local time); `date set YYYY-MM-DD HH:MM[:SS]` sets it
         if (argc >= 4 && !strcmp(argv[1], "set")) {

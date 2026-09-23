@@ -355,10 +355,58 @@ CP_PAGES.update = (m, st) => {
     try { const r = await api('import', { data: text }); toast(`Imported: ${r.applied} settings applied${r.skipped ? ', ' + r.skipped + ' skipped' : ''}.`); }
     catch (e) { toast(e.message, true); }
   });
+  // v5.5: the manual update, as DSM's "Manual DSM Update": upload the file,
+  // the server checks it, you confirm, it installs and restarts
+  const sup = h('input', { type: 'file', accept: '.sup', style: 'display:none' });
+  const bar = h('i'), pct = h('span.pct'), what = h('span');
+  const prog = h('div.up.inline', { style: 'display:none' }, h('div.up-top', what, pct), h('div.track', bar));
+  const upBtn = h('button.btn.primary', { type: 'button', onclick: () => sup.click() }, 'Manual update...');
+  sup.addEventListener('change', () => {
+    const f = sup.files[0];
+    sup.value = '';
+    if (!f) return;
+    if (!/\.sup$/i.test(f.name)) { toast('Choose a SmolOS update file (.sup).', true); return; }
+    if (f.size < 256 || f.size > 2718464) { toast('That file is not a SmolOS update file (its size is wrong).', true); return; }
+    upBtn.disabled = true;
+    prog.style.display = ''; prog.classList.remove('bad');
+    what.textContent = 'Uploading ' + f.name; pct.textContent = '0 %'; bar.style.width = '0';
+    const x = new XMLHttpRequest();
+    x.open('POST', '/webapi/update');
+    x.setRequestHeader('X-CSRF-Token', S.csrf);
+    x.setRequestHeader('Content-Type', 'application/octet-stream');
+    x.upload.onprogress = e => { if (e.lengthComputable) { const p = Math.floor(e.loaded * 100 / e.total); bar.style.width = p + '%'; pct.textContent = p + ' %'; } };
+    x.upload.onload = () => { what.textContent = 'Checking ' + f.name + '...'; pct.textContent = ''; bar.style.width = '100%'; };
+    x.onerror = () => { upBtn.disabled = false; prog.classList.add('bad'); pct.textContent = 'The connection broke.'; };
+    x.onload = async () => {
+      let j = {};
+      try { j = JSON.parse(x.responseText); } catch (e) { /* not JSON */ }
+      upBtn.disabled = false;
+      if (x.status === 401) { sessionEnded(); return; }
+      if (x.status !== 200 || !j.ok) { prog.classList.add('bad'); what.textContent = f.name; pct.textContent = j.error || ('Error ' + x.status); return; }
+      prog.style.display = 'none';
+      const again = j.version === j.installed;
+      const body = h('div',
+        kvTable([['Update file', f.name], ['Version', 'SmolOS Server ' + j.version]].concat(j.build ? [['Build', j.build]] : [],
+          [['Installed now', 'SmolOS Server ' + j.installed], ['Size', fmtBytes(j.size)]])),
+        again ? h('p.hint', 'This is the version installed now: installing it again rewrites the system files (a repair).') : '',
+        h('p.hint.warn', 'The server restarts when the update is installed; everyone connected is disconnected for about a minute.'),
+        h('p.hint', 'Take a snapshot of this virtual machine first (Proxmox: Snapshots > Take Snapshot). If the power fails while the update is being written, the server may not start.'));
+      const go = await dialog('Update SmolOS Server?', body, [{ label: 'Cancel', value: false }, { label: 'Update now', value: true, primary: true }]);
+      if (!go) { try { await api('update/discard', {}); } catch (e) { /* it stays in C:\system */ } return; }
+      const ov = h('div.overlay', h('div.dialog.busy', h('div.db', h('div.spin'), h('div', 'Installing the update. Do not turn off the server...'))));
+      document.body.appendChild(ov);
+      try {
+        const r = await api('update/apply', {});
+        ov.remove();
+        waitForRestart('Restarting ' + S.state.name + ' with SmolOS Server ' + r.version + '...');
+      } catch (e) { ov.remove(); toast(e.message, true); }
+    };
+    x.send(f);
+  });
   m.append(h('h2', 'Update & Restore'), h('p.desc', 'Updates and a copy of the settings.'),
     section('SmolOS Server update', kvTable([['Installed version', 'SmolOS Server ' + S.state.version]]),
-      h('p.hint', 'Updates come as a file (smolos-update-<version>.sup) that you upload here; the server checks it, installs it and restarts. The server never downloads software by itself.'),
-      h('div.bar-actions', h('button.btn', { type: 'button', disabled: true, title: 'Update files are not published yet' }, 'Upload an update file'))),
+      h('p.hint', 'Updates come as a file (smolos-<version>-server.sup) that you upload here; the server checks it, asks you, installs it and restarts. The server never downloads software by itself.'),
+      h('div.bar-actions', sup, upBtn), prog),
     section('Configuration backup',
       h('p.hint', 'One text file with the server name, network, services, SSH, file sharing, web site and web admin settings. Accounts and passwords are not in it.'),
       h('div.bar-actions', file, h('button.btn', { type: 'button', onclick: () => file.click() }, 'Import...'), h('a.btn.primary', { href: '/webapi/export', download: '' }, 'Export'))));
