@@ -1,0 +1,96 @@
+lib/crypto/openssh/ed25519.c: In function 'crypto_sign_ed25519_open':
+lib/crypto/openssh/ed25519.c:463:34: warning: 'crypto_sign_ed25519_ref_sc25519_from32bytes' reading 32 bytes from a region of size 0 [-Wstringop-overread]
+  463 | #define sc25519_from32bytes      crypto_sign_ed25519_ref_sc25519_from32bytes
+      |                                  ^
+lib/crypto/openssh/ed25519.c:2008:3: note: in expansion of macro 'sc25519_from32bytes'
+ 2008 |   sc25519_from32bytes(&scs, sm+32);
+      |   ^~~~~~~~~~~~~~~~~~~
+lib/crypto/openssh/ed25519.c:463:34: note: referencing argument 2 of type 'const unsigned char[32]'
+  463 | #define sc25519_from32bytes      crypto_sign_ed25519_ref_sc25519_from32bytes
+      |                                  ^
+lib/crypto/openssh/ed25519.c:2008:3: note: in expansion of macro 'sc25519_from32bytes'
+ 2008 |   sc25519_from32bytes(&scs, sm+32);
+      |   ^~~~~~~~~~~~~~~~~~~
+lib/crypto/openssh/ed25519.c:463:34: note: in a call to function 'crypto_sign_ed25519_ref_sc25519_from32bytes'
+  463 | #define sc25519_from32bytes      crypto_sign_ed25519_ref_sc25519_from32bytes
+      |                                  ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+lib/crypto/openssh/ed25519.c:603:13: note: in expansion of macro 'sc25519_from32bytes'
+  603 | static void sc25519_from32bytes(sc25519 *r, const unsigned char x[32])
+      |             ^~~~~~~~~~~~~~~~~~~
+== sftp
+  ok   sftp batch ran
+  ok   5 MB upload
+  ok   1-byte upload
+  ok   empty upload
+  ok   name with a space
+  ok   mkdir + rename
+  ok   5 MB download
+  ok   70000-byte download
+  ok   empty download
+  ok   absolute path
+  ok   pwd is /
+  ok   C:\system not listed
+  ok   df works
+== sftp: refusals
+  ok   refused: get /system/ssh/secret.txt /home/user/Smolos/build/sftptest/x1
+  ok   refused: get ../system/ssh/secret.txt /home/user/Smolos/build/sftptest/x2
+  ok   refused: get /SYSTEM/ssh/secret.txt /home/user/Smolos/build/sftptest/x3
+  ok   refused: get ../../../../etc/passwd /home/user/Smolos/build/sftptest/x4
+  ok   refused: ls /system
+  ok   refused: cd /system
+  ok   refused: put /home/user/Smolos/build/sftptest/local/one.bin /system/evil.bin
+  ok   refused: mkdir /system/evil
+  ok   refused: rename one.bin /system/one.bin
+  ok   refused: rm /system/ssh/secret.txt
+  ok   refused: get C:/system/ssh/secret.txt /home/user/Smolos/build/sftptest/x5
+  ok   refused: get /system./ssh/secret.txt /home/user/Smolos/build/sftptest/x6
+  ok   refused: put /home/user/Smolos/build/sftptest/local/one.bin bad:name
+  ok   refused: ln -s one.bin link
+  ok   refused: get '/Documents/../system/ssh/secret.txt' /home/user/Smolos/build/sftptest/x7
+  ok   secret never copied
+  ok   secret untouched
+  ok   nothing made in C:\system
+  ok   ../../etc/passwd stayed inside
+  ok   no file named bad:name
+== sftp: more operations
+  ok   recursive upload
+  ok   recursive download
+  ok   ls -l shows files
+  ok   rmdir of a full folder fails
+  ok   rm + rmdir
+  ok   resume (reput)
+  ok   reput completes a partial file
+  ok   reget completes a partial download
+== scp (SFTP mode, the OpenSSH 9 default)
+  ok   scp upload
+  ok   scp download
+  ok   scp -r upload
+  ok   scp of C:\system refused
+== scp -O (classic protocol)
+  ok   scp -O upload
+  ok   scp -O two files into a folder
+  ok   scp -O download
+  ok   scp -O -r upload to a new name
+  ok   scp -O -r download
+  ok   scp -O -p download
+  ok   scp -O wildcard
+  ok   scp -O into C:\system refused
+  ok   scp -O from C:\system refused
+  ok   scp -O ../system refused
+  ok   scp -O missing file reported
+  ok   scp -O -r of C:\ skips C:\system
+== slow network (the daemon sends 2 KiB at a time; SFTP must not outrun it)
+  ok   slow sftp download
+  ok   slow scp download
+  ok   slow scp -O download
+  ok   never dropped for not reading
+== password login + shell still work
+  ok   sftp with a password
+  ok   exec after transfers
+  ok   no sanitizer reports
+  log: [log] 127.0.0.1 scp: 18 files, 20370031 bytes
+  log: [log] 127.0.0.1 sftp: read /big.bin (5000000 bytes)
+  log: [log] 127.0.0.1 sftp: read /big.bin (5000000 bytes)
+  log: [log] 127.0.0.1 scp: sent /big.bin
+  log: [log] 127.0.0.1 scp: 1 file, 5000000 bytes
+sftp/scp: 64 passed, 0 failed

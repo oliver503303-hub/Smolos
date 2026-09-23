@@ -1,0 +1,74 @@
+# v5.1: web hosting. C:\www has README.txt, site.cfg, index.html and
+# 404.html; Control Panel > Web Hosting switches the server on and edits
+# site.cfg. Run with
+#   --nic "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:18080-:80,hostfwd=tcp:127.0.0.1:18081-:8080"
+sleep 9
+key ret
+wait login ok 60
+sleep 4
+home
+move 714 533
+click
+sleep 1
+move 50 753
+click
+sleep 1
+move 100 422
+click
+sleep 2
+type ls www
+key ret
+type cat www\README.txt
+key ret
+sleep 1
+shot 110_www_folder
+type mkdir www\pics
+key ret
+type write www\pics\note.txt hello from a sub folder
+key ret
+type run WebHosting
+key ret
+sleep 2
+shot 111_webhost_off
+host curl -s -m 5 -o off.txt http://127.0.0.1:18080/ ; echo "curl rc=$?"
+move 284 202
+click
+sleep 2
+shot 112_webhost_on
+host curl -s -m 10 -o index.html -w "home %{http_code}\n" http://127.0.0.1:18080/
+host curl -s -m 10 -o cfg.txt -w "site.cfg %{http_code}\n" http://127.0.0.1:18080/site.cfg
+host curl -s -m 10 -w "\nmissing %{http_code}\n" http://127.0.0.1:18080/missing.html | tail -4
+move 436 339
+click
+sleep 1
+key backspace,backspace
+type 8080
+key ret
+sleep 1
+move 292 420
+click
+sleep 1
+shot 113_webhost_edited
+move 306 689
+click
+sleep 2
+shot 114_webhost_applied
+key ret
+sleep 1
+host curl -s -m 10 -o index2.html -w "port8080 home %{http_code}\n" http://127.0.0.1:18081/
+host curl -s -m 5 -o old.txt http://127.0.0.1:18080/ ; echo "old port curl rc=$?"
+host curl -s -m 10 -w "\nlisting %{http_code}\n" http://127.0.0.1:18081/pics/
+host curl -s -m 10 -o /dev/null -w "redirect %{http_code} -> %{redirect_url}\n" http://127.0.0.1:18081/pics
+host curl -s -m 10 -w "\nnote %{http_code}\n" http://127.0.0.1:18081/pics/note.txt
+host curl -s -m 10 -o /dev/null -w "escape %{http_code}\n" --path-as-is "http://127.0.0.1:18081/../system/setup.cfg"
+sleep 1
+move 220 248
+click
+sleep 1
+type web
+key ret
+type cat \system\web.log
+key ret
+sleep 1
+shot 115_terminal_web_log
+sleep 2

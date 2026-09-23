@@ -1,0 +1,26 @@
+[rc=0]
+rc=0
+[rc=0]
+sftp rc=0
+[rc=0]
+sftp round trip OK
+[rc=0]
+refused(get /system/ssh/sshd.cfg x1): rc=1
+refused(ls /system): rc=1
+refused(put one.bin /system/evil.bin): rc=1
+refused(get ../system/ssh/sshd.cfg x2): rc=1
+refused(get C:/system/ssh/sshd.cfg x3): rc=1
+leaked files: 0
+[rc=0]
+scp up rc=0
+scp down rc=0
+scp round trip OK
+[rc=0]
+scp -O up rc=0
+scp -O -r up rc=0
+scp -O -r down rc=0
+scp -O round trip OK
+[rc=0]
+scp -O from system: rc=1
+scp -O system refused OK
+[rc=0]

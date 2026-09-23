@@ -1,0 +1,29 @@
+sftp> pwd
+Remote working directory: /
+sftp> ls -l
+drwxr-xr-x    1 Oliver   Oliver              0 Sep 23 12:38 Docs
+drwxr-xr-x    1 Oliver   Oliver              0 Sep 23 12:38 Documents
+-rw-r--r--    1 Oliver   Oliver             47 Sep 23 11:53 VERSION.TXT
+-rw-r--r--    1 Oliver   Oliver             48 Sep 23 12:38 motd.txt
+-rw-r--r--    1 Oliver   Oliver             55 Sep 23 12:38 welcome.txt
+drwxr-xr-x    1 Oliver   Oliver              0 Sep 23 12:38 www
+sftp> mkdir incoming
+sftp> put big.bin incoming/big.bin
+sftp> put one.bin incoming/one.bin
+sftp> put empty.bin incoming/empty.bin
+sftp> put -r tree incoming/tree
+Entering tree/
+Entering tree/sub
+sftp> ls -l incoming
+-rw-r--r--    1 Oliver   Oliver        3000000 Sep 23 12:40 big.bin
+-rw-r--r--    1 Oliver   Oliver              0 Sep 23 12:40 empty.bin
+-rw-r--r--    1 Oliver   Oliver              1 Sep 23 12:40 one.bin
+drwxr-xr-x    1 Oliver   Oliver              0 Sep 23 12:40 tree
+sftp> get incoming/big.bin big.back
+sftp> get -r incoming/tree tree.back
+Retrieving /incoming/tree
+Retrieving /incoming/tree/sub
+sftp> rename incoming/one.bin incoming/renamed.bin
+sftp> df -h
+    Size     Used    Avail   (root)    %Capacity
+  12.8MB    3.0MB    9.8MB    9.8MB          23%

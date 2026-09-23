@@ -68,8 +68,16 @@ void vfs_init(void) {
 
 int vfs_uses_disk(void) { return g_uses_disk; }
 const char *vfs_volume_name(void) { return g_uses_disk ? "FAT32 on IDE disk" : "RAM disk (no disk found)"; }
-uint64_t vfs_total_bytes(void) { return g_uses_disk ? fat_total_bytes() : rfs_total_bytes(); }
-uint64_t vfs_free_bytes(void)  { return g_uses_disk ? fat_free_bytes()  : rfs_free_bytes(); }
+// v5.3: under the lock like everything else. The first fat_free_bytes()
+// after boot reads the whole FAT through the sector cache; unlocked, it
+// could replace a cached sector that another task was halfway through
+// changing (the disk driver yields while it waits), and that task then
+// wrote another sector's data back: a lost folder entry and lost cluster
+// allocations. Seen as "sshd: cannot save the host key" about once in
+// twenty boots, when sshd started (libsmol's fs_uses_disk() asks for the
+// disk size) while the Terminal was saving services.cfg.
+uint64_t vfs_total_bytes(void) { vlock(); uint64_t n = g_uses_disk ? fat_total_bytes() : rfs_total_bytes(); vunlock(); return n; }
+uint64_t vfs_free_bytes(void)  { vlock(); uint64_t n = g_uses_disk ? fat_free_bytes()  : rfs_free_bytes(); vunlock(); return n; }
 
 // ---- paths ----
 int vfs_normalize(const char *cwd, const char *path, char *out, int cap) {
