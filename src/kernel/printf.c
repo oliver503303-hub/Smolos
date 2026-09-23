@@ -102,23 +102,32 @@ int ksnprintf(char *out, size_t cap, const char *fmt, ...) {
         if (*fmt != '%') { EMIT(*fmt++); continue; }
         fmt++;
         char pad = ' ';
-        int width = 0;
-        if (*fmt == '0') { pad = '0'; fmt++; }
+        int width = 0, left = 0;
+        // v5.1: '-' (left-justify) is honoured; before it, "%-15s" printed
+        // literally and every following argument shifted by one.
+        while (*fmt == '-' || *fmt == '0') { if (*fmt == '-') left = 1; else pad = '0'; fmt++; }
+        if (left) pad = ' ';
         while (*fmt >= '0' && *fmt <= '9') { width = width * 10 + (*fmt - '0'); fmt++; }
         int longflag = 0;
-        if (*fmt == 'l') { longflag = 1; fmt++; if (*fmt == 'l') fmt++; }
+        if (*fmt == 'l' || *fmt == 'z') { longflag = 1; fmt++; if (*fmt == 'l') fmt++; }
+        int start_n = n;
 
         char numbuf[32];
         int  ni = 0;
         // Same cap as put_uint: refuse pathological widths that would
         // walk past numbuf and corrupt the stack.
+        if (width > 255) width = 255;
+        int swidth = width;                       // strings pad up to 255
         if (width > (int)sizeof(numbuf) - 1) width = (int)sizeof(numbuf) - 1;
+        if (left) width = 0;                      // numbers: pad on the right below
 
         switch (*fmt) {
             case 'c': EMIT((char)__builtin_va_arg(ap, int)); break;
             case 's': {
                 const char *s = __builtin_va_arg(ap, const char *);
                 if (!s) s = "(null)";
+                int l = 0; while (s[l]) l++;
+                if (!left) for (int k = l; k < swidth; k++) EMIT(' ');
                 while (*s) EMIT(*s++);
                 break;
             }
@@ -174,6 +183,7 @@ int ksnprintf(char *out, size_t cap, const char *fmt, ...) {
             case '%': EMIT('%'); break;
             default:  EMIT('%'); EMIT(*fmt); break;
         }
+        if (left) while (n - start_n < swidth) EMIT(' ');
         if (*fmt) fmt++;
     }
     __builtin_va_end(ap);

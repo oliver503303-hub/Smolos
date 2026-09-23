@@ -83,6 +83,13 @@ enum {
     SYS_RECVFROM    = 56,  // (fd, buf, n, smol_sockaddr_t *from, flags) -> bytes
     SYS_RESOLVE     = 57,  // (host, uint32_t *ip) -> 0 or -errno (blocks up to 5 s)
     SYS_NETINFO     = 58,  // (smol_netinfo_t *)
+    // v5.1: network services run as user processes (sshd, smbd)
+    SYS_GETRANDOM   = 59,  // (buf, n) -> n; the kernel CSPRNG (n <= 4096)
+    SYS_POLL        = 60,  // (smol_pollfd_t *, n, timeout_ms; -1 = forever) -> ready count
+    SYS_AUTH        = 61,  // (user, password) -> 0 ok, -1 wrong, -2 no account password set
+    SYS_SHELL       = 62,  // (line, out, cap, cwd[SMOL_PATH_MAX] in/out) -> output bytes; one shell command
+    SYS_IDENTITY    = 63,  // (smol_identity_t *)
+    SYS_SVC_STATUS  = 64,  // (text) one-line status shown by Network Services
     SYS_MAX
 };
 
@@ -173,6 +180,23 @@ typedef struct {
     uint32_t link_up, present;
     uint8_t  mac[6]; uint8_t pad[2];
 } smol_netinfo_t;
+
+// v5.1 poll
+#define SMOL_POLLIN   1
+#define SMOL_POLLOUT  4
+#define SMOL_POLLHUP  16
+#define SMOL_POLL_MAX 32
+typedef struct { int32_t fd; int16_t events; int16_t revents; } smol_pollfd_t;
+
+// v5.1 identity of this computer (for SSH/SMB banners and logins)
+typedef struct {
+    char     computer[32];
+    char     user[32];              // the account from Setup ("" = none)
+    int32_t  has_password;          // network logins need one
+    uint32_t ip;                    // host order, 0 = no network
+    int32_t  entropy_ready;         // the CSPRNG has seen enough input for long-term keys
+    int32_t  pad;
+} smol_identity_t;
 
 typedef struct {
     uint64_t uptime_ticks;

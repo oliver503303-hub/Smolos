@@ -6,11 +6,11 @@ ships two artefacts side by side; pick the one that fits how you want
 to try the system.
 
 
-smolos.iso  -- Installer CD (v3.3).
+smolos.iso  -- Installer CD.
    - Boot it from a CD/DVD device or as a virtual ISO in QEMU /
      VirtualBox with an empty IDE hard disk attached.
    - SmolOS Setup runs: it partitions the disk, writes the boot code
-     and kernel, formats the SmolFS file system, copies these
+     and kernel, formats the FAT32 file system, copies these
      documents and reboots. The first start of the installed system
      asks for a computer name, your name and a password.
    - Press ESC at the first Setup screen to run SmolOS from the CD
@@ -20,16 +20,29 @@ smolos.iso  -- Installer CD (v3.3).
 
 smolos.img  -- Writable raw disk image (pre-installed system).
    - Boot it as an IDE disk in QEMU / VirtualBox.
-   - The SmolFS partition has been pre-formatted on the host (see
-     tools/mkfs.smolfs) and seeded with a starter file set
-     (README.TXT, VERSION.TXT, welcome.txt, motd, license,
-     notes.txt). FILES YOU CREATE OR EDIT SURVIVE REBOOTS as long
-     as you keep the same .img file. It is exactly what Setup
-     produces on a fresh disk, minus the account you would choose.
+   - The FAT32 partition has been pre-formatted on the host (see
+     tools/mkfs_fat32.py) and seeded with a starter file set
+     (Docs\README.TXT, VERSION.TXT, welcome.txt, motd.txt,
+     Documents\notes.txt, the C:\www web folder). FILES YOU CREATE
+     OR EDIT SURVIVE REBOOTS as long as you keep the same .img file.
+     It is exactly what Setup produces on a fresh disk, minus the
+     account you would choose.
 
 The boot banner and Explorer status bar both label which storage path
-the running kernel actually picked: "SmolFS on IDE disk" vs "ramfs
+the running kernel actually picked: "FAT32 on the IDE disk" vs "ramfs
 (volatile, no disk)".
+
+
+Network services (all OFF until you switch them on)
+---------------------------------------------------
+  Control Panel > Web Hosting    serves C:\www (read C:\www\README.txt)
+  Control Panel > File Sharing   \\SMOLOS-PC\C for Windows/macOS/Linux
+                                 (needs a sharing password; C:\system
+                                 is never shared)
+  Control Panel > Remote Shell   ssh user@<address> for the Terminal's
+                                 commands (needs the account password)
+  Control Panel > Services       every switch in one place; the ping
+                                 reply is on so LAN scans see the PC
 
 
 Documentation in this directory

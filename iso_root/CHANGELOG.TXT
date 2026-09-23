@@ -1,6 +1,32 @@
                        SmolOS — changelog
                        ==================
 
+v5.1 — web hosting, file sharing (SMB) and remote shell (SSH)
+-------------------------------------------------------------
+  * Web Hosting (Control Panel): put your pages in C:\www; the folder
+    has a README.txt that says what it needs (index.html, site.cfg,
+    404.html). Settings: port, home page, not-found page, folder
+    lists, a request log.
+  * File Sharing (Control Panel): other computers open \\SMOLOS-PC\C
+    (SMB 2.1, NTLMv2 logon, every message signed). A separate sharing
+    password; C:\system is never shared; can be read-only.
+  * Remote Shell (Control Panel): log in from another computer with
+    ssh and use the Terminal's commands. Password or ed25519 key;
+    no port forwarding. The cryptography is OpenSSH's own code
+    (curve25519, ed25519, chacha20-poly1305) from the signed 9.9p2
+    release, unchanged.
+  * All three are OFF until you switch them on. Wrong passwords are
+    slowed down and repeated failures block the address for a while.
+  * Account passwords are stored as PBKDF2-SHA256 (was a fast hash);
+    older setup.cfg files are upgraded at the next logon. Remote Shell
+    can set or change the password.
+  * The kernel random numbers are a ChaCha20 generator fed by timer
+    jitter and interrupt timing (was predictable without RDRAND).
+  * Stopping a program in the middle of a disk write no longer leaves
+    the file system locked. Terminal: ps lists programs, kill <pid>.
+  * Fixed: the Terminal background was beige, long message boxes ran
+    off the edge, the log formatter ignored "%-15s".
+
 v5.0 — a real file system and a real network
 ---------------------------------------------
   * FAT32 on the disk (roadmap item 4): folders, long file names, files

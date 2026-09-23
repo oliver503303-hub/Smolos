@@ -6,7 +6,8 @@
 void        services_init(void);                 // load + apply (call once the FS and the net are up)
 int         services_get(const char *name);      // "http" "ntp" "icmp" "smb" "ssh" -> 0/1, -1 unknown
 int         services_set(const char *name, int on);   // saves and applies; 0 ok
-int         services_available(const char *name);     // 0 for smb/ssh (not in this version)
+int         services_available(const char *name);     // 0 when the program is missing (smb/ssh)
+void        services_restart(const char *name);       // v5.1: restart a daemon to read new settings
 const char *services_ntp_server(void);
 int         services_set_ntp_server(const char *s);
 int         services_icmp_enabled(void);

@@ -253,6 +253,7 @@ int task_id(task_t *t) { return t ? t->id : 0; }
 void  task_set_proc(task_t *t, void *p) { if (t) t->proc = p; }
 void *task_get_proc(task_t *t)          { return t ? t->proc : 0; }
 int   task_is_dead(task_t *t)           { return !t || t->state == TASK_ZOMBIE || t->state == TASK_FREE; }
+int   task_is_blocked(task_t *t)        { return t && t->state == TASK_BLOCKED; }
 
 // v4.0: blocking. Mark the current task BLOCKED; the caller then yields
 // (with IRQs restored). task_wake() from any context makes it READY

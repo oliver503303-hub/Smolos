@@ -12,6 +12,7 @@
 #include "kernel.h"
 #include "wm.h"
 #include "smolos.h"
+#include "syscall.h"
 
 #define CON_COLS   80
 #define CON_ROWS   25
@@ -32,6 +33,34 @@ static int       g_inlen, g_inready;
 static int       g_exited, g_exit_code;
 
 void app_pump(int block);            // uwm.c
+
+// v5.1: daemon mode (smol_daemon): no window; output to the serial log.
+static int  g_daemon;
+static char g_dtag[16];
+static char g_dline[160];
+static int  g_dlen;
+void smol_daemon(const char *tag) {
+    g_daemon = 1;
+    strncpy(g_dtag, tag ? tag : "daemon", sizeof(g_dtag) - 1);
+}
+int smol_is_daemon(void) { return g_daemon; }
+static void daemon_flush(void) {
+    char out[200];
+    int n = snprintf(out, sizeof(out), "[%s] %.*s\n", g_dtag, g_dlen, g_dline);
+    if (n > (int)sizeof(out) - 1) n = (int)sizeof(out) - 1;
+    sys_write(1, out, (uint64_t)n);
+    g_dlen = 0;
+}
+static void daemon_write(const char *s, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        if (c == '\n') { daemon_flush(); continue; }
+        if (c == '\r') continue;
+        if ((unsigned char)c < 0x20 || (unsigned char)c > 0x7E) c = '?';
+        if (g_dlen == (int)sizeof(g_dline)) daemon_flush();
+        g_dline[g_dlen++] = c;
+    }
+}
 
 static char *row_ptr(int i) { return g_text[(g_top + i) % CON_HIST]; }
 
@@ -101,6 +130,7 @@ static int con_event(window_t *w, wm_msg_t *m) {
 }
 
 int console_open(void) {
+    if (g_daemon) return -1;
     if (g_win && g_alive) return 0;
     int W = (int)gfx_w(), H = (int)gfx_h();
     int w = CON_COLS * CH_W + 8 + 2 * WM_BORDER, h = CON_ROWS * CH_H + 4 + 2 * WM_BORDER + WM_TITLE_H;
@@ -123,6 +153,7 @@ int console_alive(void) { return g_win && g_alive; }
 // line always ends up on screen.
 void console_write(const char *s, size_t n) {
     static uint64_t last_pump;
+    if (g_daemon) { daemon_write(s, n); return; }
     if (!console_alive() && console_open() < 0) return;
     for (size_t i = 0; i < n; i++) put_char(s[i]);
     g_scroll = 0;
@@ -138,6 +169,7 @@ void console_write(const char *s, size_t n) {
 // Blocking line-oriented read: returns the next byte of the typed line.
 int console_getc(void) {
     static int pos;
+    if (g_daemon) return -1;
     if (!console_alive() && console_open() < 0) return -1;
     while (!g_inready) {
         app_pump(1);
@@ -152,6 +184,7 @@ int console_getc(void) {
 // exit(): if the program used the console, keep the window until the
 // user closes it so the output can be read.
 void __libc_exit_console(int code) {
+    if (g_daemon && g_dlen) daemon_flush();
     if (!console_alive()) return;
     g_exited = 1; g_exit_code = code;
     wm_invalidate(g_win);

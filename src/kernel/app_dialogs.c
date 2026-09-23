@@ -164,6 +164,9 @@ void help_launch(void) {
 }
 
 extern void services_launch(void);
+extern void webhost_launch(void);
+extern void filesharing_launch(void);   // v5.1 app_netshare.c
+extern void remoteshell_launch(void);
 // ----------- Control Panel -----------
 typedef struct { int dummy; } cp_state_t;
 typedef struct {
@@ -172,47 +175,68 @@ typedef struct {
     void      (*launch)(void);
 } cp_applet_t;
 
+// v5.1: six per row, labels centred under the icon, window sized to fit
+// every applet (the 11th, "Find", used to fall off the bottom).
+#define CP_PER_ROW 6
+#define CP_COL_W   92
+#define CP_ROW_H   86
+static cp_applet_t g_applets[] = {
+    {"Display",        COL_BLUE,       display_launch},
+    {"Sounds",         COL_YELLOW,     0},
+    {"Keyboard",       COL_LIGHT_GRAY, 0},
+    {"Mouse",          COL_GRAY,       0},
+    {"Network",        COL_GREEN,      network_launch},
+    {"Services",       0x2E8B57,       services_launch},
+    {"Web Hosting",    0x3A6EA5,       webhost_launch},
+    {"File Sharing",   0xC08020,       filesharing_launch},
+    {"Remote Shell",   0x202020,       remoteshell_launch},
+    {"System",         COL_RED,        about_launch},
+    {"Add/Remove",     COL_LIGHT_GRAY, 0},
+    {"Date/Time",      COL_ELECTRIC,   clock_launch},
+    {"Recycle",        COL_GRAY,       recyclebin_launch},
+    {"Find",           COL_YELLOW,     find_launch},
+};
+#define CP_N ((int)(sizeof(g_applets) / sizeof(g_applets[0])))
+
 static int cp_event(window_t *w, wm_msg_t *m) {
     cp_state_t *s = (cp_state_t *)w->user;
     int cx, cy, cw, ch;
     wm_get_content_rect(w, &cx, &cy, &cw, &ch);
-
-    static cp_applet_t applets[] = {
-        {"Display",        COL_BLUE,    display_launch},
-        {"Sounds",         COL_YELLOW,  0},
-        {"Keyboard",       COL_LIGHT_GRAY, 0},
-        {"Mouse",          COL_GRAY,    0},
-        {"Network",        COL_GREEN,   network_launch},
-        {"Services",       0x2E8B57,    services_launch},
-        {"System",         COL_RED,     about_launch},
-        {"Add/Remove",     COL_LIGHT_GRAY, 0},
-        {"Date/Time",      COL_ELECTRIC, clock_launch},
-        {"Recycle",        COL_GRAY,    recyclebin_launch},
-        {"Find",           COL_YELLOW,  find_launch},
-    };
-    int per_row = 5;
-    int n = sizeof(applets) / sizeof(applets[0]);
+    (void)ch;
 
     switch (m->type) {
         case WM_EVT_PAINT: {
             gfx_fill(cx, cy, cw, ch, COL_LIGHT_GRAY);
-            for (int i = 0; i < n; i++) {
-                int xx = cx + 16 + (i % per_row) * 80;
-                int yy = cy + 16 + (i / per_row) * 90;
-                gfx_fill(xx + 16, yy, 40, 40, applets[i].face);
-                gfx_bevel(xx + 16, yy, 40, 40, false);
-                gfx_text_t(xx, yy + 50, applets[i].name, COL_BLACK, 1);
+            for (int i = 0; i < CP_N; i++) {
+                int xx = cx + 10 + (i % CP_PER_ROW) * CP_COL_W;
+                int yy = cy + 14 + (i / CP_PER_ROW) * CP_ROW_H;
+                gfx_fill(xx + 26, yy, 40, 40, g_applets[i].face);
+                gfx_bevel(xx + 26, yy, 40, 40, false);
+                // v5.1: names wider than the column go on two lines
+                const char *nm = g_applets[i].name;
+                int tw = (int)strlen(nm) * 8;
+                const char *sp = strchr(nm, ' ');
+                if (tw > CP_COL_W - 4 && sp) {
+                    char l1[24];
+                    int k = (int)(sp - nm);
+                    if (k > 23) k = 23;
+                    memcpy(l1, nm, (size_t)k); l1[k] = 0;
+                    gfx_text_t(xx + 46 - k * 4, yy + 46, l1, COL_BLACK, 1);
+                    gfx_text_t(xx + 46 - (int)strlen(sp + 1) * 4, yy + 58, sp + 1, COL_BLACK, 1);
+                } else {
+                    gfx_text_t(xx + 46 - tw / 2, yy + 50, nm, COL_BLACK, 1);
+                }
             }
             return 0;
         }
         case WM_EVT_MOUSE_DOWN:
-            for (int i = 0; i < n; i++) {
-                int xx = cx + 16 + (i % per_row) * 80;
-                int yy = cy + 16 + (i / per_row) * 90;
-                if (m->x >= xx + 8 && m->x < xx + 72 &&
+            for (int i = 0; i < CP_N; i++) {
+                int xx = cx + 10 + (i % CP_PER_ROW) * CP_COL_W;
+                int yy = cy + 14 + (i / CP_PER_ROW) * CP_ROW_H;
+                if (m->x >= xx + 6 && m->x < xx + CP_COL_W - 6 &&
                     m->y >= yy && m->y < yy + 64) {
-                    if (applets[i].launch) applets[i].launch();
-                    else wm_msgbox(applets[i].name, "This applet is not implemented yet.");
+                    if (g_applets[i].launch) g_applets[i].launch();
+                    else wm_msgbox(g_applets[i].name, "This applet is not implemented yet.");
                     return 0;           // one applet per click
                 }
             }
@@ -225,8 +249,11 @@ void controlpanel_launch(void) {
     cp_state_t *s = (cp_state_t *)kzalloc(sizeof(*s));
     if (!s) return;
     int W = (int)gfx_w(), H = (int)gfx_h();
-    if (!wm_create("Control Panel", (W - 460) / 2, (H - 240) / 2,
-              460, 240, COL_LIGHT_GRAY, cp_event, s)) kfree(s);   // 17th window: no slot
+    int rows = (CP_N + CP_PER_ROW - 1) / CP_PER_ROW;
+    int w = 20 + CP_PER_ROW * CP_COL_W + 2 * WM_BORDER;
+    int h = 20 + rows * CP_ROW_H + 2 * WM_BORDER + WM_TITLE_H;
+    if (!wm_create("Control Panel", (W - w) / 2, (H - h) / 2,
+              w, h, COL_LIGHT_GRAY, cp_event, s)) kfree(s);   // 17th window: no slot
 }
 
 // ----------- Display Properties -----------

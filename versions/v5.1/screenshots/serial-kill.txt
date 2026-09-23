@@ -1,0 +1,30 @@
+[sched] spawn user 'p:diskstress' id=5 entry=0x0000000040000000 pml4=0x000000000052f000
+[proc] spawned 'diskstress' pid=1 ppid=0 entry=0x0000000040000000 brk=0x000000004002b000 frames=107
+[proc] 'diskstress' pid=1 will end when its system call returns
+[proc] 'diskstress' pid=1 exited (-9)
+[sched] task 'p:diskstress' exited
+[proc] reaped 'diskstress' pid=1
+[sched] spawn user 'p:diskstress' id=6 entry=0x0000000040000000 pml4=0x000000000052f000
+[proc] spawned 'diskstress' pid=2 ppid=0 entry=0x0000000040000000 brk=0x000000004002b000 frames=107
+[proc] 'diskstress' pid=2 will end when its system call returns
+[proc] 'diskstress' pid=2 exited (-9)
+[sched] task 'p:diskstress' exited
+[proc] reaped 'diskstress' pid=2
+[sched] spawn user 'p:diskstress' id=7 entry=0x0000000040000000 pml4=0x000000000052f000
+[proc] spawned 'diskstress' pid=3 ppid=0 entry=0x0000000040000000 brk=0x000000004002b000 frames=107
+[proc] 'diskstress' pid=3 will end when its system call returns
+[proc] 'diskstress' pid=3 exited (-9)
+[sched] task 'p:diskstress' exited
+[proc] reaped 'diskstress' pid=3
+[sched] spawn user 'p:diskstress' id=8 entry=0x0000000040000000 pml4=0x000000000052f000
+[proc] spawned 'diskstress' pid=4 ppid=0 entry=0x0000000040000000 brk=0x000000004002b000 frames=107
+[proc] 'diskstress' pid=4 will end when its system call returns
+[proc] 'diskstress' pid=4 exited (-9)
+[sched] task 'p:diskstress' exited
+[proc] reaped 'diskstress' pid=4
+[sched] spawn user 'p:diskstress' id=9 entry=0x0000000040000000 pml4=0x000000000052f000
+[proc] spawned 'diskstress' pid=5 ppid=0 entry=0x0000000040000000 brk=0x000000004002b000 frames=107
+[proc] 'diskstress' pid=5 will end when its system call returns
+[proc] 'diskstress' pid=5 exited (-9)
+[sched] task 'p:diskstress' exited
+[proc] reaped 'diskstress' pid=5

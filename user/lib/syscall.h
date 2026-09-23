@@ -77,5 +77,12 @@ static inline int64_t  sys_sendto(int fd, const void *b, uint64_t n, const smol_
 static inline int64_t  sys_recvfrom(int fd, void *b, uint64_t n, smol_sockaddr_t *from, int flags) { return sys_call5(SYS_RECVFROM, (uint64_t)fd, (uint64_t)b, n, (uint64_t)from, (uint64_t)flags); }
 static inline int      sys_resolve(const char *host, uint32_t *ip) { return (int)sys_call2(SYS_RESOLVE, host, ip); }
 static inline int      sys_netinfo(smol_netinfo_t *ni)           { return (int)sys_call1(SYS_NETINFO, ni); }
+// v5.1 network daemons
+static inline int64_t  sys_getrandom(void *b, uint64_t n)        { return sys_call2(SYS_GETRANDOM, b, n); }
+static inline int      sys_poll(smol_pollfd_t *fds, uint64_t n, int64_t timeout_ms) { return (int)sys_call3(SYS_POLL, fds, n, timeout_ms); }
+static inline int      sys_auth(const char *user, const char *pw) { return (int)sys_call2(SYS_AUTH, user, pw); }
+static inline int64_t  sys_shell(const char *line, char *out, uint64_t cap, char *cwd) { return sys_call4(SYS_SHELL, line, out, cap, cwd); }
+static inline int      sys_identity(smol_identity_t *id)         { return (int)sys_call1(SYS_IDENTITY, id); }
+static inline int      sys_svc_status(const char *text)          { return (int)sys_call1(SYS_SVC_STATUS, text); }
 
 #endif

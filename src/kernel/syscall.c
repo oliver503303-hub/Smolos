@@ -22,6 +22,7 @@
 #include "socket.h"
 #include "tcp.h"
 #include "net.h"
+#include "cmdshell.h"
 
 #ifdef PIHOLE_BUILD
 // The headless flavour runs no user programs: INT 0x80 only knows how
@@ -397,10 +398,123 @@ static int64_t sys_ftruncate(int fd, uint64_t size) {
     return vfs_ftruncate(h, size);
 }
 
+// ---- v5.1: network daemons ----
+static int64_t sys_getrandom(void *buf, uint64_t n) {
+    if (n > 4096) n = 4096;
+    if (n == 0) return 0;
+    if (!uok(buf, n)) return -VFS_EINVAL;
+    rand_bytes(buf, n);
+    return (int64_t)n;
+}
+
+// Poll sockets for readiness. The kernel TCP has no per-socket wait
+// queues, so this re-checks every 10 ms; it holds no lock while it waits
+// (the call is interruptible for proc_kill).
+static int64_t sys_poll(smol_pollfd_t *ufds, uint64_t n, int64_t timeout_ms) {
+    if (n > SMOL_POLL_MAX) return -VFS_EINVAL;
+    if (n && !uok(ufds, n * sizeof(smol_pollfd_t))) return -VFS_EINVAL;
+    uint64_t deadline = timeout_ms < 0 ? ~0ULL : pit_ticks() + (uint64_t)(timeout_ms + 9) / 10;
+    for (;;) {
+        int ready = 0;
+        for (uint64_t i = 0; i < n; i++) {
+            int s = sockfd(ufds[i].fd), m;
+            m = s < 0 ? (ufds[i].fd < 0 ? 0 : SMOL_POLLHUP) : sock_poll(s);
+            int16_t rev = (int16_t)(m & (ufds[i].events | SMOL_POLLHUP));
+            ufds[i].revents = rev;
+            if (rev) ready++;
+        }
+        if (ready || timeout_ms == 0 || pit_ticks() >= deadline) return ready;
+        task_sleep_ms(10);
+    }
+}
+
+// Network logins (SSH) check the account password from Setup. The
+// check itself costs one PBKDF2 run (tens of milliseconds); the daemons
+// add their own per-connection delays and per-address penalties without
+// blocking their other clients, so the call does not sleep.
+static int64_t sys_auth(const char *user, const char *pw) {
+    if (!ustr_ok(user, 64) || !ustr_ok(pw, 128)) return -1;
+    char u[64], p[128];
+    strncpy(u, user, sizeof(u) - 1); u[sizeof(u) - 1] = 0;
+    strncpy(p, pw, sizeof(p) - 1); p[sizeof(p) - 1] = 0;
+    int r = setup_check_network_login(u, p);
+    explicit_bzero(p, sizeof(p));
+    if (r == 1) { kprintf("[auth] %s: network login for '%s' accepted\n", proc_name(g_p), u); return 0; }
+    if (r == -2) { kprintf("[auth] %s: network login refused: the account has no password\n", proc_name(g_p)); return -2; }
+    kprintf("[auth] %s: wrong user name or password ('%s')\n", proc_name(g_p), u);
+    return -1;
+}
+
+typedef struct { char *out; uint64_t cap, len; int trunc; } shell_cap_t;
+static void shell_line(cmd_ctx_t *c, const char *text) {
+    shell_cap_t *sc = (shell_cap_t *)c->user;
+    uint64_t n = strlen(text);
+    if (sc->len + n + 1 > sc->cap) { sc->trunc = 1; return; }
+    memcpy(sc->out + sc->len, text, n);
+    sc->out[sc->len + n] = '\n';
+    sc->len += n + 1;
+}
+static int64_t sys_shell(const char *line, char *out, uint64_t cap, char *cwd) {
+    if (cap > 65536) cap = 65536;
+    if (!ustr_ok(line, 512) || cap < 64 || !uok(out, cap) || !uok(cwd, SMOL_PATH_MAX)) return -VFS_EINVAL;
+    cmd_ctx_t *c = (cmd_ctx_t *)kzalloc(sizeof(*c));
+    char *l = (char *)kmalloc(512);
+    if (!c || !l) { kfree(c); kfree(l); return -VFS_ENOMEM; }
+    shell_cap_t sc = { out, cap, 0, 0 };
+    char cw[SMOL_PATH_MAX];
+    memcpy(cw, cwd, SMOL_PATH_MAX); cw[SMOL_PATH_MAX - 1] = 0;
+    vfs_stat_t st;
+    if (vfs_normalize("/", cw, c->cwd, sizeof(c->cwd)) < 0 || vfs_stat(c->cwd, &st) < 0 || !st.is_dir) strcpy(c->cwd, "/");
+    strncpy(l, line, 511); l[511] = 0;
+    c->line = shell_line; c->user = &sc; c->remote = 1;
+    cmd_run(c, l);
+    if (c->clear && sc.len + 8 <= cap) { memcpy(out + sc.len, "\x1b[2J\x1b[H", 7); sc.len += 7; }
+    if (sc.trunc && sc.len + 22 <= cap) { memcpy(out + sc.len, "[output truncated]\n", 19); sc.len += 19; }
+    memcpy(cwd, c->cwd, SMOL_PATH_MAX < sizeof(c->cwd) ? SMOL_PATH_MAX : sizeof(c->cwd));
+    cwd[SMOL_PATH_MAX - 1] = 0;
+    kfree(c); kfree(l);
+    return (int64_t)sc.len;
+}
+
+static int64_t sys_identity(smol_identity_t *id) {
+    if (!uok(id, sizeof(*id))) return -1;
+    smol_identity_t k;
+    memset(&k, 0, sizeof(k));
+    strncpy(k.computer, setup_computer_name(), sizeof(k.computer) - 1);
+    const char *a = setup_account_name();
+    if (a) strncpy(k.user, a, sizeof(k.user) - 1);
+    k.has_password = setup_has_password();
+    k.ip = net_local_ip();
+    k.entropy_ready = rand_entropy_ready();
+    *id = k;
+    return 0;
+}
+
+static int64_t sys_svc_status(const char *text) {
+    if (!ustr_ok(text, 96)) return -1;
+    proc_set_status(g_p, text);
+    return 0;
+}
+
+// Calls that hold no kernel lock while they run or wait: a kill ends the
+// process at once instead of at the end of the call (see proc_kill).
+static int call_interruptible(uint64_t nr) {
+    switch (nr) {
+        case SYS_SLEEP: case SYS_YIELD: case SYS_READ: case SYS_GETRANDOM: case SYS_POLL:
+        case SYS_SOCKET: case SYS_BIND: case SYS_LISTEN: case SYS_ACCEPT: case SYS_CONNECT:
+        case SYS_SEND: case SYS_RECV: case SYS_SENDTO: case SYS_RECVFROM: case SYS_RESOLVE: case SYS_NETINFO:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
 void syscall_dispatch(isr_frame_t *f) {
     int64_t ret = -1;
     uint64_t a0 = f->rdi, a1 = f->rsi, a2 = f->rdx, a3 = f->r10;
     (void)a3;
+    proc_t *cur = g_p;
+    proc_call_begin(cur, call_interruptible(f->rax));
     switch (f->rax) {
         case SYS_EXIT:      if (g_p) proc_exit((int)(int64_t)a0); task_exit(); break;
         case SYS_WRITE:     ret = sys_write((int)a0, (const char *)a1, a2); break;
@@ -458,12 +572,19 @@ void syscall_dispatch(isr_frame_t *f) {
         case SYS_RECVFROM:  ret = g_p ? sys_recvfrom((int)a0, (void *)a1, a2, (smol_sockaddr_t *)a3, (int)f->r8) : -1; break;
         case SYS_RESOLVE:   ret = g_p ? sys_resolve((const char *)a0, (uint32_t *)a1) : -1; break;
         case SYS_NETINFO:   ret = g_p ? sys_netinfo((smol_netinfo_t *)a0) : -1; break;
+        case SYS_GETRANDOM: ret = g_p ? sys_getrandom((void *)a0, a1) : -1; break;
+        case SYS_POLL:      ret = g_p ? sys_poll((smol_pollfd_t *)a0, a1, (int64_t)a2) : -1; break;
+        case SYS_AUTH:      ret = g_p ? sys_auth((const char *)a0, (const char *)a1) : -1; break;
+        case SYS_SHELL:     ret = g_p ? sys_shell((const char *)a0, (char *)a1, a2, (char *)a3) : -1; break;
+        case SYS_IDENTITY:  ret = g_p ? sys_identity((smol_identity_t *)a0) : -1; break;
+        case SYS_SVC_STATUS: ret = g_p ? sys_svc_status((const char *)a0) : -1; break;
         default:
             kprintf("[syscall] unknown nr=%lu from rip=%p (%s)\n",
                     f->rax, (void *)f->rip, g_p ? proc_name(g_p) : "kernel task");
             ret = -1;
     }
     f->rax = (uint64_t)ret;
+    proc_call_end(cur);                  // v5.1: a kill requested during the call happens here
 }
 
 void syscall_init(void) {

@@ -1,0 +1,67 @@
+$ timeout 60 smbclient -L //127.0.0.1 -p 10445 -U Oliver%sharepass1 2>&1 | head -8
+
+	Sharename       Type      Comment
+	---------       ----      -------
+	C               Disk      SmolOS drive C:
+	IPC$            IPC       IPC Service
+SMB1 disabled -- no workgroup available
+[rc=0]
+$ timeout 60 smbclient //127.0.0.1/C -p 10445 -U Oliver%sharepass1 -c 'ls' 2>&1 | head -20
+  .                                   D        0  Tue Sep 22 20:55:18 2026
+  ..                                  D        0  Tue Sep 22 20:55:18 2026
+  Documents                           D        0  Tue Sep 22 20:53:26 2026
+  www                                 D        0  Tue Sep 22 20:53:26 2026
+  Docs                                D        0  Tue Sep 22 20:53:26 2026
+  VERSION.TXT                         A       47  Tue Sep 22 20:44:02 2026
+  welcome.txt                         A       55  Tue Sep 22 20:53:26 2026
+  motd.txt                            A       48  Tue Sep 22 20:53:26 2026
+
+		3272 blocks of size 4096. 3264 blocks available
+[rc=0]
+$ head -c 400000 /dev/urandom > up.bin; timeout 120 smbclient //127.0.0.1/C -p 10445 -U Oliver%sharepass1 -c 'put up.bin Documents\up.bin; get Documents\up.bin down.bin' 2>&1 | tail -2; cmp up.bin down.bin && echo "400 KB round trip: identical"
+putting file up.bin as \Documents\up.bin (231.3 kb/s) (average 231.3 kb/s)
+getting file \Documents\up.bin of size 400000 as down.bin (291.7 KiloBytes/sec) (average 291.7 KiloBytes/sec)
+400 KB round trip: identical
+[rc=0]
+$ timeout 120 smbclient //127.0.0.1/C -p 10445 -U Oliver%sharepass1 -c 'mkdir Shared; put up.bin Shared\a.bin; rename Shared\a.bin Shared\b.bin; ls Shared\*; del Shared\b.bin; rmdir Shared; ls' 2>&1 | grep -v "blocks of size"
+putting file up.bin as \Shared\a.bin (227.1 kb/s) (average 227.1 kb/s)
+  .                                   D        0  Tue Sep 22 20:55:24 2026
+  ..                                  D        0  Tue Sep 22 20:55:24 2026
+  b.bin                               A   400000  Tue Sep 22 20:55:26 2026
+
+  .                                   D        0  Tue Sep 22 20:55:18 2026
+  ..                                  D        0  Tue Sep 22 20:55:18 2026
+  Documents                           D        0  Tue Sep 22 20:53:26 2026
+  www                                 D        0  Tue Sep 22 20:53:26 2026
+  Docs                                D        0  Tue Sep 22 20:53:26 2026
+  VERSION.TXT                         A       47  Tue Sep 22 20:44:02 2026
+  welcome.txt                         A       55  Tue Sep 22 20:53:26 2026
+  motd.txt                            A       48  Tue Sep 22 20:53:26 2026
+
+[rc=0]
+$ timeout 60 smbclient //127.0.0.1/C -p 10445 -U Oliver%sharepass1 -c 'ls system\*; get system\setup.cfg x.cfg' 2>&1 | head -4; ls x.cfg 2>&1
+NT_STATUS_ACCESS_DENIED listing \system\*
+NT_STATUS_ACCESS_DENIED opening remote file \system\setup.cfg
+ls: cannot access 'x.cfg': No such file or directory
+[rc=2]
+$ timeout 60 smbclient //127.0.0.1/C -p 10445 -U Oliver%wrongpass1 -c ls 2>&1 | tail -1
+session setup failed: NT_STATUS_LOGON_FAILURE
+[rc=0]
+$ timeout 600 python3 fuzz_smbd.py 127.0.0.1 10445 Oliver sharepass1 300 2>&1 | tail -12
+ok    logon with the right password
+ok    unsigned request refused (ACCESS_DENIED)
+ok    signed tree connect works
+ok    system\setup.cfg cannot be opened
+ok    .. in a path is refused
+ok    the system folder cannot be opened in any case
+ok    forged signature ends the connection
+ok    wrong password refused
+ok    server alive after 299 fuzzed requests and 300 bad logons
+0 failed
+[rc=0]
+$ timeout 60 sshpass -p secret ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o PubkeyAuthentication=no -p 10022 Oliver@127.0.0.1 "dir Documents" 2>&1 | head -8
+Warning: Permanently added '[127.0.0.1]:10022' (ED25519) to the list of known hosts.
+ Directory of C:\Documents
+        400000   up.bin
+  1 item(s), 400000 bytes, 12 MiB free
+[rc=0]

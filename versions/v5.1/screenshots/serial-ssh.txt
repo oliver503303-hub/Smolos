@@ -1,0 +1,50 @@
+[rand] ChaCha20 CSPRNG seeded (rdrand=0, 0 hw words, TSC jitter x1024)
+[setup] password record: PBKDF2-SHA256, 50000 iterations (230 ms)
+[setup] password record upgraded to PBKDF2-SHA256
+[services] icmp=1 http=0 ntp=0 (server pool.ntp.org) smb=0 ssh=0 [defaults: no services.cfg]
+[services] ssh: started sshd (pid 1)
+[sshd] - new host key made
+[sshd] host key fingerprint SHA256:B/esrOOJi+0fcNakXFauQUUXFROO+IWocItv35CfOj4
+[sshd] - listening on port 22 (password logins on)
+[sshd] 10.0.2.2 connection from port 50582
+[sshd] 10.0.2.2 key exchange done (curve25519-sha256, chacha20-poly1305, strict)
+[auth] sshd: network login for 'Oliver' accepted
+[sshd] 10.0.2.2 login ok for 'Oliver' (password)
+[sshd] 10.0.2.2 'Oliver' ran: ver
+[sshd] 10.0.2.2 connection closed: client closed the connection
+[sshd] 10.0.2.2 connection from port 50590
+[sshd] 10.0.2.2 key exchange done (curve25519-sha256, chacha20-poly1305, strict)
+[auth] sshd: network login for 'oliver' accepted
+[sshd] 10.0.2.2 login ok for 'oliver' (password)
+[sshd] 10.0.2.2 'oliver' ran: dir \system\ssh
+[sshd] 10.0.2.2 connection closed: client closed the connection
+[sshd] 10.0.2.2 connection from port 50594
+[sshd] 10.0.2.2 key exchange done (curve25519-sha256, chacha20-poly1305, strict)
+[auth] sshd: network login for 'Oliver' accepted
+[sshd] 10.0.2.2 login ok for 'Oliver' (password)
+[sshd] 10.0.2.2 'Oliver' ran: cat \system\ssh\fingerprint.txt
+[sshd] 10.0.2.2 connection closed: client closed the connection
+[sshd] 10.0.2.2 connection from port 50600
+[sshd] 10.0.2.2 key exchange done (curve25519-sha256, chacha20-poly1305, strict)
+[auth] sshd: network login for 'Oliver' accepted
+[sshd] 10.0.2.2 login ok for 'Oliver' (password)
+[sshd] 10.0.2.2 'Oliver' started a shell
+[sshd] 10.0.2.2 connection closed: client closed the connection
+[sshd] 10.0.2.2 connection from port 47480
+[sshd] 10.0.2.2 key exchange done (curve25519-sha256, chacha20-poly1305, strict)
+[auth] sshd: network login for 'Oliver' accepted
+[sshd] 10.0.2.2 login ok for 'Oliver' (password)
+[sshd] 10.0.2.2 'Oliver' ran: write \system\ssh\authorized_keys ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGzG+Bgg4gXBNHkFGRrrlGzBWQCYhnSfHxKsvpUNh2gd test@host
+[sshd] 10.0.2.2 connection closed: client closed the connection
+[sshd] 10.0.2.2 connection from port 47484
+[sshd] 10.0.2.2 key exchange done (curve25519-sha256, chacha20-poly1305, strict)
+[sshd] 10.0.2.2 login ok for 'Oliver' (public key)
+[sshd] 10.0.2.2 'Oliver' ran: echo logged in with a key
+[sshd] 10.0.2.2 connection closed: client closed the connection
+[sshd] 10.0.2.2 connection from port 47492
+[sshd] 10.0.2.2 key exchange done (curve25519-sha256, chacha20-poly1305, strict)
+[auth] sshd: wrong user name or password ('Oliver')
+[sshd] 10.0.2.2 login failed for 'Oliver' (password), try 1 of 3
+[sshd] 10.0.2.2 connection closed: client closed the connection
+[services] ssh: stopping sshd (pid 1)
+[proc] 'sshd' pid=1 killed

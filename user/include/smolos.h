@@ -16,4 +16,11 @@ typedef struct { unsigned ip, mask, gateway, dns; unsigned link_up, present; uns
 int  smol_netinfo(smol_netinfo_user_t *out);
 int  smol_resolve(const char *host, unsigned *ip);      // 0 ok
 void smol_ip_str(unsigned ip, char *out, int cap);
+// v5.1 background programs (network services). After smol_daemon() the
+// program never opens a console window: stdout/stderr go to the serial
+// log as "[tag] line" and stdin reads end of file at once.
+void smol_daemon(const char *tag);
+int  smol_is_daemon(void);
+// Random bytes from the kernel CSPRNG (ChaCha20, see src/kernel/rand.c).
+void smol_random(void *buf, size_t n);
 #endif

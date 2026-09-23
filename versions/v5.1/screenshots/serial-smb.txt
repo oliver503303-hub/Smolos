@@ -1,0 +1,636 @@
+[services] icmp=1 http=0 ntp=0 (server pool.ntp.org) smb=0 ssh=0 [defaults: no services.cfg]
+[services] smb: started smbd (pid 1)
+[smbd] - sharing \\SMOLOS-PC\C on port 445 (read-write, signing required)
+[smbd] 10.0.2.2 connection from port 34282
+[smbd] 10.0.2.2 logon ok for 'Oliver' (signed)
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 34296
+[smbd] 10.0.2.2 logon ok for 'Oliver' (signed)
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 34312
+[smbd] 10.0.2.2 logon ok for 'Oliver' (signed)
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 34328
+[smbd] 10.0.2.2 logon ok for 'Oliver' (signed)
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 44904
+[smbd] 10.0.2.2 logon ok for 'Oliver' (signed)
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 44908
+[smbd] 10.0.2.2 logon failed for 'Oliver' (1 of 3)
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 44912
+[smbd] 10.0.2.2 logon ok for 'Oliver' (signed)
+[smbd] 10.0.2.2 connection closed: bad message signature
+[smbd] 10.0.2.2 connection from port 44928
+[smbd] 10.0.2.2 logon failed for 'Oliver' (1 of 3)
+[smbd] 10.0.2.2 connection from port 44936
+[smbd] 10.0.2.2 logon ok for 'Oliver' (signed)
+[smbd] 10.0.2.2 connection closed: second NEGOTIATE
+[smbd] 10.0.2.2 connection from port 44950
+[smbd] 10.0.2.2 logon ok for 'Oliver' (signed)
+[smbd] 10.0.2.2 connection from port 44958
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 44964
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 44978
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 44986
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 44990
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 45004
+[smbd] 10.0.2.2 connection from port 45008
+[smbd] 10.0.2.2 connection from port 45024
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 45040
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 45046
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 45054
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 45056
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 45058
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 45068
+[smbd] 10.0.2.2 connection from port 45082
+[smbd] 10.0.2.2 connection from port 45086
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 45096
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 45102
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 45116
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 45132
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 45140
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 45142
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 45144
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 45152
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 45164
+[smbd] 10.0.2.2 connection from port 45178
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 45186
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 59872
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 59884
+[smbd] 10.0.2.2 connection from port 59894
+[smbd] 10.0.2.2 connection from port 59898
+[smbd] 10.0.2.2 connection from port 59902
+[smbd] 10.0.2.2 connection from port 59906
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 59918
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 59934
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 59942
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 59954
+[smbd] 10.0.2.2 connection from port 59970
+[smbd] 10.0.2.2 connection from port 59972
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 59978
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 59990
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60006
+[smbd] 10.0.2.2 connection from port 60012
+[smbd] 10.0.2.2 connection from port 60026
+[smbd] 10.0.2.2 connection from port 60030
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60040
+[smbd] 10.0.2.2 connection from port 60046
+[smbd] 10.0.2.2 connection from port 60052
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60060
+[smbd] 10.0.2.2 connection from port 60064
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60078
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60088
+[smbd] 10.0.2.2 connection from port 60100
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60106
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60108
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60114
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60116
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60122
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60124
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60140
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60154
+[smbd] 10.0.2.2 connection from port 60168
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60174
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60184
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60188
+[smbd] 10.0.2.2 connection from port 60196
+[smbd] 10.0.2.2 connection from port 60198
+[smbd] 10.0.2.2 connection from port 60210
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60216
+[smbd] 10.0.2.2 connection from port 60228
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60236
+[smbd] 10.0.2.2 connection from port 60240
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60246
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60250
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60254
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60268
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60276
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60288
+[smbd] 10.0.2.2 connection from port 60294
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60302
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60306
+[smbd] 10.0.2.2 connection from port 60322
+[smbd] 10.0.2.2 connection from port 60334
+[smbd] 10.0.2.2 connection from port 60346
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60358
+[smbd] 10.0.2.2 connection from port 60364
+[smbd] 10.0.2.2 connection from port 60378
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60390
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60400
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60414
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60428
+[smbd] 10.0.2.2 connection from port 60434
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60444
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60456
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60470
+[smbd] 10.0.2.2 connection from port 60472
+[smbd] 10.0.2.2 connection from port 60478
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60494
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60506
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60514
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60516
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60526
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60538
+[smbd] 10.0.2.2 connection from port 60548
+[smbd] 10.0.2.2 connection from port 60550
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60556
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60558
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60562
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60564
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60570
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60582
+[smbd] 10.0.2.2 connection from port 60594
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60608
+[smbd] 10.0.2.2 connection from port 60612
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60628
+[smbd] 10.0.2.2 connection from port 60642
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60652
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60662
+[smbd] 10.0.2.2 connection from port 60666
+[smbd] 10.0.2.2 connection from port 60678
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60686
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60692
+[smbd] 10.0.2.2 connection from port 60698
+[smbd] 10.0.2.2 connection from port 60710
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60718
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60730
+[smbd] 10.0.2.2 connection from port 60738
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60742
+[smbd] 10.0.2.2 connection from port 60748
+[smbd] 10.0.2.2 connection from port 60754
+[smbd] 10.0.2.2 connection from port 60766
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60778
+[smbd] 10.0.2.2 connection from port 60786
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60796
+[smbd] 10.0.2.2 connection from port 60812
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60818
+[smbd] 10.0.2.2 connection from port 60824
+[smbd] 10.0.2.2 connection from port 60836
+[smbd] 10.0.2.2 connection from port 60838
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60850
+[smbd] 10.0.2.2 connection from port 60860
+[smbd] 10.0.2.2 connection from port 60864
+[smbd] 10.0.2.2 connection from port 60872
+[smbd] 10.0.2.2 connection from port 60880
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60884
+[smbd] 10.0.2.2 connection from port 60890
+[smbd] 10.0.2.2 connection from port 60900
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60908
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60922
+[smbd] 10.0.2.2 connection from port 60924
+[smbd] 10.0.2.2 connection from port 60932
+[smbd] 10.0.2.2 connection from port 60936
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60946
+[smbd] 10.0.2.2 connection from port 60948
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60956
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60958
+[smbd] 10.0.2.2 connection from port 60966
+[smbd] 10.0.2.2 connection from port 60974
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60986
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 60988
+[smbd] 10.0.2.2 connection from port 60992
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 32774
+[smbd] 10.0.2.2 connection from port 32778
+[smbd] 10.0.2.2 connection from port 32794
+[smbd] 10.0.2.2 connection from port 32802
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 32810
+[smbd] 10.0.2.2 connection from port 32818
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 32822
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 32824
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 32832
+[smbd] 10.0.2.2 connection from port 32834
+[smbd] 10.0.2.2 connection from port 32840
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 32854
+[smbd] 10.0.2.2 connection from port 32870
+[smbd] 10.0.2.2 connection from port 32876
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 32878
+[smbd] 10.0.2.2 connection from port 32894
+[smbd] 10.0.2.2 connection from port 32896
+[smbd] 10.0.2.2 connection from port 32900
+[smbd] 10.0.2.2 connection from port 32906
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 32922
+[smbd] 10.0.2.2 connection from port 32932
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 32946
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 32948
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 32958
+[smbd] 10.0.2.2 connection from port 32966
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 32970
+[smbd] 10.0.2.2 connection from port 32978
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 32982
+[smbd] 10.0.2.2 connection from port 32984
+[smbd] 10.0.2.2 connection from port 33000
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 33002
+[smbd] 10.0.2.2 connection from port 33006
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 33010
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 33026
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 33032
+[smbd] 10.0.2.2 connection from port 33040
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 33046
+[smbd] 10.0.2.2 connection from port 33060
+[smbd] 10.0.2.2 connection from port 33074
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 33090
+[smbd] 10.0.2.2 connection from port 33092
+[smbd] 10.0.2.2 connection from port 33096
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 33110
+[smbd] 10.0.2.2 connection from port 33120
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 33130
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 33134
+[smbd] 10.0.2.2 connection from port 33150
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 33160
+[smbd] 10.0.2.2 connection from port 33170
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 33172
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 33176
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 33182
+[smbd] 10.0.2.2 connection from port 33198
+[smbd] 10.0.2.2 connection from port 33200
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 33214
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 33226
+[smbd] 10.0.2.2 connection from port 33232
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 33240
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 33252
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 33258
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 33274
+[smbd] 10.0.2.2 connection from port 33282
+[smbd] 10.0.2.2 connection from port 33294
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 33296
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 33308
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 33322
+[smbd] 10.0.2.2 connection from port 54824
+[smbd] 10.0.2.2 connection from port 54836
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 54848
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 54850
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 54864
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 54878
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 54886
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 54888
+[smbd] 10.0.2.2 connection from port 54900
+[smbd] 10.0.2.2 connection from port 54906
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 54912
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 54920
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 54926
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 54928
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 54944
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 54960
+[smbd] 10.0.2.2 connection from port 54976
+[smbd] 10.0.2.2 connection from port 54980
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 54984
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 54992
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 55008
+[smbd] 10.0.2.2 connection from port 55012
+[smbd] 10.0.2.2 connection from port 55018
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 55022
+[smbd] 10.0.2.2 connection from port 55034
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 55036
+[smbd] 10.0.2.2 connection from port 55044
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 55058
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 55074
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 55090
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 55102
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 55114
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 55130
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 55146
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 55154
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 55166
+[smbd] 10.0.2.2 connection from port 55170
+[smbd] 10.0.2.2 connection from port 55182
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 55192
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 55204
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 55212
+[smbd] 10.0.2.2 connection from port 55228
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 55236
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 55250
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 55254
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 55264
+[smbd] 10.0.2.2 connection from port 55268
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 55270
+[smbd] 10.0.2.2 connection from port 55272
+[smbd] 10.0.2.2 connection from port 55278
+[smbd] 10.0.2.2 connection from port 55288
+[smbd] 10.0.2.2 connection from port 55300
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 55302
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 55306
+[smbd] 10.0.2.2 connection from port 55316
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 55328
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 55336
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 55348
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 55362
+[smbd] 10.0.2.2 connection from port 55376
+[smbd] 10.0.2.2 connection from port 55388
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 55402
+[smbd] 10.0.2.2 connection from port 55414
+[smbd] 10.0.2.2 connection from port 55426
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 55440
+[smbd] 10.0.2.2 connection from port 55456
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 55470
+[smbd] 10.0.2.2 connection from port 55474
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 55476
+[smbd] 10.0.2.2 connection from port 55492
+[smbd] 10.0.2.2 connection from port 55498
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 55512
+[smbd] 10.0.2.2 connection from port 55514
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection from port 55524
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[smbd] 10.0.2.2 connection closed: client closed the connection
+[services] ssh: started sshd (pid 2)

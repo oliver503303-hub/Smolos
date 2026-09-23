@@ -13,6 +13,9 @@ extern void run_launch(void);
 extern void help_launch(void);
 extern void controlpanel_launch(void);
 extern void services_launch(void);
+extern void webhost_launch(void);
+extern void filesharing_launch(void);
+extern void remoteshell_launch(void);
 extern void display_launch(void);
 extern void recyclebin_launch(void);
 extern void network_launch(void);
@@ -55,6 +58,9 @@ void apps_register_all(void) {
         {"RecycleBin",    COL_GRAY,    recyclebin_launch, 0},
         {"Network",       COL_GREEN,   network_launch, 0},
         {"Services",      0x2E8B57,    services_launch, 0},
+        {"WebHosting",    0x3A6EA5,    webhost_launch, 0},
+        {"FileSharing",   0xC08020,    filesharing_launch, 0},
+        {"RemoteShell",   0x202020,    remoteshell_launch, 0},
         {"Find",          COL_YELLOW,  find_launch, 0},
         {"Tetris",        COL_BLUE,    0, "tetris"},
         {"Snake",         COL_GREEN,   0, "snake"},

@@ -13,10 +13,10 @@ typedef struct { int dummy; } sv_state_t;
 typedef struct { const char *key, *label, *detail; } sv_row_t;
 static const sv_row_t rows[] = {
     { "icmp", "Reply to ping (ICMP echo)",      "Lets LAN scanners see this PC. Recommended on." },
-    { "http", "Web server (HTTP, port 80)",     "Serves the files in C:\\www to browsers." },
+    { "http", "Web server (HTTP)",              "Serves C:\\www. Settings: Control Panel > Web Hosting." },
     { "ntp",  "Time sync (NTP client)",         "Sets the clock from the server below, hourly." },
-    { "smb",  "File sharing (SMB)",             "Not included in this version." },
-    { "ssh",  "Remote shell (SSH)",             "Not included in this version." },
+    { "smb",  "File sharing (SMB)",             "Shares C: (not C:\\system). Settings: Control Panel > File Sharing." },
+    { "ssh",  "Remote shell (SSH)",             "Logins to the command shell. Settings: Control Panel > Remote Shell." },
 };
 #define NROWS 5
 #define ROW_Y0 44

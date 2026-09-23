@@ -255,6 +255,7 @@ task_t *task_spawn_user(const char *name, uint64_t entry,
 void   task_set_proc(task_t *t, void *p);
 void  *task_get_proc(task_t *t);
 int    task_is_dead(task_t *t);
+int    task_is_blocked(task_t *t);    // v5.1: parked in task_block_current() (holds no lock)
 void   task_block_current(void);
 void   task_wake(task_t *t);
 void   task_kill_other(task_t *t);
@@ -312,6 +313,12 @@ void        proc_reap(void);
 void        proc_fault_current(const char *what) __attribute__((noreturn));
 int         proc_user_range_ok(proc_t *p, uint64_t va, uint64_t len);
 uint64_t    proc_brk(proc_t *p, uint64_t new_brk);
+void        proc_call_begin(proc_t *p, int interruptible);   // v5.1: syscall.c brackets every call
+void        proc_call_end(proc_t *p);                        // ends the process if a kill is pending
+int         proc_find(const char *name);                     // pid of a running process by name, or 0
+int         proc_alive(int pid);
+void        proc_set_status(proc_t *p, const char *text);    // v5.1: SYS_SVC_STATUS
+int         proc_status(int pid, char *out, int cap);
 struct smol_event; struct smol_win_desc;
 
 // ----- pak.c / atapi.c (v4.0 app pack) -----
@@ -394,6 +401,14 @@ void     rand_seed(uint64_t s);
 uint64_t rand64(void);
 uint32_t rand32(void);
 uint32_t rand_range(uint32_t lo, uint32_t hi);
+// v5.1: ChaCha20 CSPRNG (arc4random construction) over a SHA-512 pool
+void     rand_bytes(void *out, size_t n);
+void     explicit_bzero(void *p, size_t n);                 // v5.1: lib/crypto/smol/util.c
+int      timingsafe_bcmp(const void *a, const void *b, size_t n);
+void     rand_add(const void *data, size_t n);     // extra input, task context
+void     rand_add_irq(uint32_t irq);               // every hardware interrupt
+int      rand_entropy_ready(void);                 // enough input for long-term keys
+uint32_t rand_irq_events(void);
 
 // ----- power.c -----
 void power_off(void)    __attribute__((noreturn));
@@ -435,5 +450,8 @@ void        setup_oobe(char *user_out, int user_max);
 const char *setup_computer_name(void);
 const char *setup_account_name(void);           // 0 when no account was set up
 int         setup_check_password(const char *user, const char *pw);
+int         setup_has_password(void);            // v5.1
+int         setup_set_password(const char *account_if_new, const char *old_pw, const char *new_pw);
+int         setup_check_network_login(const char *user, const char *pw);   // 1 ok, 0 wrong, -2 no password set
 
 #endif

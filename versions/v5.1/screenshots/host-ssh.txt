@@ -1,0 +1,65 @@
+$ timeout 15 sshpass -p secret ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=known -o ConnectTimeout=5 -p 10022 Oliver@127.0.0.1 ver; echo "ssh while off: rc=$?"
+ssh while off: rc=255
+kex_exchange_identification: read: Connection reset by peer
+Connection reset by 127.0.0.1 port 10022
+[rc=0]
+$ timeout 60 sshpass -p secret ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=known -o PubkeyAuthentication=no -p 10022 Oliver@127.0.0.1 ver; echo "rc=$?"
+SmolOS Desktop Edition v5.1 (build Sep 22 2026)
+rc=0
+Warning: Permanently added '[127.0.0.1]:10022' (ED25519) to the list of known hosts.
+[rc=0]
+$ timeout 60 sshpass -p secret ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=known -o PubkeyAuthentication=no -p 10022 oliver@127.0.0.1 "dir \system\ssh"; echo "rc=$?"
+ Directory of C:\system\ssh
+           316   sshd.cfg
+           283   ssh_host_ed25519_key
+           835   sshd.log
+            99   ssh_host_ed25519_key.pub
+            52   fingerprint.txt
+  5 item(s), 1585 bytes, 12 MiB free
+rc=0
+[rc=0]
+$ timeout 60 sshpass -p secret ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=known -o PubkeyAuthentication=no -p 10022 Oliver@127.0.0.1 "cat \system\ssh\fingerprint.txt"; ssh-keygen -lf known -F "[127.0.0.1]:10022" | tail -1
+SHA256:B/esrOOJi+0fcNakXFauQUUXFROO+IWocItv35CfOj4
+
+[127.0.0.1]:10022 ED25519 SHA256:B/esrOOJi+0fcNakXFauQUUXFROO+IWocItv35CfOj4
+[rc=0]
+$ (sleep 3; printf 'mkdir remote\r'; sleep 2; printf 'cd remote\r'; sleep 2; printf 'write hello.txt typed over ssh\r'; sleep 2; printf 'dir\r'; sleep 2; printf 'services\r'; sleep 3; printf 'run Paint\r'; sleep 2; printf 'exit\r'; sleep 2) | timeout 90 sshpass -p secret ssh -tt -o StrictHostKeyChecking=yes -o UserKnownHostsFile=known -o PubkeyAuthentication=no -p 10022 Oliver@127.0.0.1 > shell.txt 2>&1; echo "rc=$?"; tr -d '\r' < shell.txt | tail -32
+rc=0
+SmolOS 5.1 remote shell on SMOLOS-PC. Type 'help' for commands, 'exit' to leave.
+C:\> mkdir remote
+C:\> cd remote
+C:\remote> write hello.txt typed over ssh
+wrote 14 bytes to hello.txt
+C:\remote> dir
+ Directory of C:\remote
+            14   hello.txt
+  1 item(s), 14 bytes, 12 MiB free
+C:\remote> services
+  icmp on   answering ping (visible on LAN scans)
+  http off  off (Control Panel > Web Hosting)
+  ntp  off  off
+  smb  off  off
+  ssh  on   on: port 22, 1 session (1 logged in)
+  usage: services <name> on|off   |   ntp sync   |   ntpserver <host>
+C:\remote> run Paint
+not available over the network: it starts a program on the desktop
+C:\remote> exit
+Connection to 127.0.0.1 closed.
+[rc=0]
+$ rm -f idkey idkey.pub; ssh-keygen -q -t ed25519 -N "" -C test@host -f idkey; timeout 60 sshpass -p secret ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=known -o PubkeyAuthentication=no -p 10022 Oliver@127.0.0.1 "write \system\ssh\authorized_keys $(cat idkey.pub)"; echo "rc=$?"
+wrote 90 bytes to \system\ssh\authorized_keys
+rc=0
+[rc=0]
+$ timeout 60 ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=known -o PasswordAuthentication=no -o IdentitiesOnly=yes -i idkey -p 10022 Oliver@127.0.0.1 "echo logged in with a key"; echo "rc=$?"
+logged in with a key
+rc=0
+[rc=0]
+$ timeout 60 sshpass -p wrong ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=known -o PubkeyAuthentication=no -p 10022 Oliver@127.0.0.1 ver; echo "wrong password: rc=$?"
+wrong password: rc=5
+Permission denied, please try again.
+[rc=0]
+$ timeout 15 sshpass -p secret ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=known -o ConnectTimeout=5 -p 10022 Oliver@127.0.0.1 ver; echo "ssh after off: rc=$?"
+ssh after off: rc=255
+kex_exchange_identification: read: Connection reset by peer
+Connection reset by 127.0.0.1 port 10022
+[rc=0]

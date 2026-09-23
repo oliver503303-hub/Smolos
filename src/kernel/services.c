@@ -1,14 +1,20 @@
 // SmolOS — network services switches (v5.0). See services.h.
+//
+// v5.1: SSH and file sharing are user processes from the app pack
+// (sshd, smbd). Switching one on starts its program; switching it off
+// ends the process (proc_kill waits for a safe point, so a daemon in the
+// middle of a disk write finishes that write first). A restart after a
+// settings change is a stop plus a start: the new process retries its
+// listen() for a few seconds while the old one is being reaped.
 #include "kernel.h"
 #include "vfs.h"
 #include "services.h"
+#include "httpd.h"
 
 #define CFG_PATH "/system/services.cfg"
 
 static struct { int http, ntp, icmp, smb, ssh; char ntp_server[64]; int loaded; } g = { 0, 0, 1, 0, 0, "pool.ntp.org", 0 };
 
-extern void httpd_set_enabled(int on);
-extern const char *httpd_status(void);
 extern void ntp_set_enabled(int on);
 extern const char *ntp_status(void);
 
@@ -41,12 +47,52 @@ int services_save(void) {
     return vfs_write_file(CFG_PATH, buf, strlen(buf)) < 0 ? -1 : 0;
 }
 
+typedef struct { const char *svc, *exe; int pid; } daemon_t;
+static daemon_t g_daemons[2] = { { "ssh", "sshd", 0 }, { "smb", "smbd", 0 } };
+
+static daemon_t *daemon_of(const char *svc) {
+    for (int i = 0; i < 2; i++) if (!strcmp(g_daemons[i].svc, svc)) return &g_daemons[i];
+    return 0;
+}
+static int daemon_present(const daemon_t *d) {
+    const uint8_t *img; uint32_t size;
+    return pak_find(d->exe, &img, &size) == 0;
+}
+static int daemon_running(daemon_t *d) {
+    if (d->pid && !proc_alive(d->pid)) d->pid = 0;
+    return d->pid != 0;
+}
+static void daemon_apply(daemon_t *d, int on) {
+    if (on && !daemon_running(d)) {
+        if (!daemon_present(d)) { kprintf("[services] %s: '%s' is not in the app pack\n", d->svc, d->exe); return; }
+        d->pid = proc_spawn(d->exe, "", 0);
+        if (d->pid < 0) d->pid = 0;
+        kprintf("[services] %s: started %s (pid %d)\n", d->svc, d->exe, d->pid);
+    } else if (!on && daemon_running(d)) {
+        kprintf("[services] %s: stopping %s (pid %d)\n", d->svc, d->exe, d->pid);
+        proc_kill(d->pid);
+        d->pid = 0;
+    }
+}
+
 static void apply(void) {
     httpd_set_enabled(g.http);
     ntp_set_enabled(g.ntp);
+    daemon_apply(daemon_of("ssh"), g.ssh);
+    daemon_apply(daemon_of("smb"), g.smb);
+}
+
+// v5.1: settings of a daemon changed (Control Panel): start it again so
+// it reads them. Does nothing while the service is switched off.
+void services_restart(const char *name) {
+    daemon_t *d = daemon_of(name);
+    if (!d || services_get(name) != 1) return;
+    daemon_apply(d, 0);
+    daemon_apply(d, 1);
 }
 
 void services_init(void) {
+    web_ensure_files();                // C:\www with README.txt, site.cfg, 404.html (v5.1)
     char buf[512];
     int64_t n = vfs_read_file(CFG_PATH, buf, sizeof(buf) - 1);
     if (n > 0) { buf[n] = 0; parse(buf); g.loaded = 1; }
@@ -64,14 +110,18 @@ int services_get(const char *name) {
     return -1;
 }
 int services_available(const char *name) {
-    return strcmp(name, "smb") && strcmp(name, "ssh");
+    daemon_t *d = daemon_of(name);
+    return d ? daemon_present(d) : services_get(name) >= 0;
 }
 int services_set(const char *name, int on) {
     on = on ? 1 : 0;
     if (!strcmp(name, "http")) g.http = on;
     else if (!strcmp(name, "ntp")) g.ntp = on;
     else if (!strcmp(name, "icmp")) g.icmp = on;
-    else if (!strcmp(name, "smb") || !strcmp(name, "ssh")) return -2;    // not in this version
+    else if (!strcmp(name, "smb") || !strcmp(name, "ssh")) {
+        if (!services_available(name)) return -2;       // program missing from the app pack
+        if (!strcmp(name, "smb")) g.smb = on; else g.ssh = on;
+    }
     else return -1;
     apply();
     return services_save();
@@ -87,5 +137,15 @@ const char *services_status(const char *name) {
     if (!strcmp(name, "http")) return httpd_status();
     if (!strcmp(name, "ntp")) return ntp_status();
     if (!strcmp(name, "icmp")) return g.icmp ? "answering ping (visible on LAN scans)" : "ignoring ping";
-    return "not included in this version";
+    daemon_t *d = daemon_of(name);
+    if (!d) return "unknown service";
+    if (!daemon_present(d)) return "not included in this build";
+    static char buf[2][160];
+    char *b = buf[d == &g_daemons[0] ? 0 : 1];
+    if (services_get(name) != 1) return daemon_running(d) ? "off (stopping)" : "off";
+    if (!daemon_running(d)) { ksnprintf(b, 160, "not running: %s stopped (see the serial log)", d->exe); return b; }
+    char st[96];
+    if (proc_status(d->pid, st, sizeof(st)) < 0 || !st[0]) strcpy(st, "starting");
+    ksnprintf(b, 160, "on: %s", st);
+    return b;
 }

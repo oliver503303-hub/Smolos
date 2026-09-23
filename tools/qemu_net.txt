@@ -1,6 +1,6 @@
 # v5.0: TCP, sockets, the HTTP server and NTP. Host side (started by the
 # test runner before the VM): python3 -m http.server 8000 in a folder
-# with big.bin + hello.txt, and tools/../ntpserver.py on UDP 1123. The VM
+# with big.bin + hello.txt, and tools/ntpserver.py 1123 (UDP). The VM
 # runs with -nic user,...,hostfwd=tcp:127.0.0.1:18080-:80 so curl on the
 # host reaches the SmolOS web server.
 sleep 9
