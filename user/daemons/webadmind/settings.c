@@ -103,6 +103,7 @@ void api_settings_get(conn_t *c, session_t *s) {
     bb_json_kv(&b, "time", tbuf);
     bb_str(&b, "\"net\":{"); cmd_json(s, &b, "net config"); bb_json_end(&b, '}'); bb_str(&b, ",");
     bb_str(&b, "\"services\":{"); cmd_json(s, &b, "services config"); bb_json_end(&b, '}'); bb_str(&b, ",");
+    bb_str(&b, "\"disk\":{"); cmd_json(s, &b, "disk"); bb_json_end(&b, '}'); bb_str(&b, ",");   // v5.5: Storage Manager
     bb_str(&b, "\"ssh\":{"); cfg_json(s, &b, SSH_CFG, ssh_keys); bb_json_end(&b, '}'); bb_str(&b, ",");
     bb_str(&b, "\"smb\":{"); cfg_json(s, &b, SMB_CFG, smb_keys); bb_json_end(&b, '}'); bb_str(&b, ",");
     bb_str(&b, "\"web\":{"); cfg_json(s, &b, SITE_CFG, web_keys); bb_json_end(&b, '}'); bb_str(&b, ",");
@@ -200,6 +201,16 @@ void api_settings_set(conn_t *c, session_t *s) {
         wa_close_tls_all();
         g_https_ok = cert_init() == 0;
         done(c, "The server name was changed.");
+        return;
+    }
+    if (!strcmp(sec, "disk")) {
+        // v5.5: Storage Manager's "Expand C:" (done at the next start: vfs_grow.c)
+        char op[16];
+        if (form_get(body, "op", op, sizeof(op)) != 1 || (strcmp(op, "grow") && strcmp(op, "cancel"))) { resp_err(c, 400, "op: grow or cancel"); return; }
+        sh(s, !strcmp(op, "grow") ? "disk grow" : "disk grow off", out, sizeof(out));
+        if (!strstr(out, "at the next restart") && !strstr(out, "will not be grown")) { resp_err(c, denied(out) ? 403 : 409, out); return; }
+        wa_log("'%s' %s", s->user, !strcmp(op, "grow") ? "asked to expand C: at the next restart" : "cancelled expanding C:");
+        done(c, out);
         return;
     }
     if (!strcmp(sec, "network")) {

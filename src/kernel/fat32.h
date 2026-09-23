@@ -35,6 +35,7 @@ int64_t  fat_read(fat_ent_t *e, uint64_t off, void *buf, uint32_t n);
 int64_t  fat_write(fat_ent_t *e, uint64_t off, const void *buf, uint32_t n);
 int      fat_truncate(fat_ent_t *e, uint64_t size);
 int      fat_sync_mtime(fat_ent_t *e);
+int      fat_set_mtime(const char *path, uint32_t unix_time);                 // v5.5 (not in the Pi-hole build)
 uint64_t fat_total_bytes(void);
 uint64_t fat_free_bytes(void);
 const char *fat_label(void);

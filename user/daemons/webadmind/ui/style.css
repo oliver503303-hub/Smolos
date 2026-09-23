@@ -487,3 +487,8 @@ a.btn.disabled { opacity: 0.5; pointer-events: none; }
 .toolbar .hint { white-space: nowrap; }
 .pkg-btns { align-items: center; }
 .pkg-btns .pill { padding: 4px 12px; }
+
+/* v5.5: a highlighted note inside a section (Storage Manager) */
+.notice { margin-top: 14px; padding: 12px 14px; border: 1px solid #b9d4f1; background: #eef5fd; border-radius: 8px; }
+.notice b { display: block; margin-bottom: 2px; }
+.notice .bar-actions { margin-top: 10px; }

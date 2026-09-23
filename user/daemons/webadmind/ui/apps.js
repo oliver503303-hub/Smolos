@@ -850,18 +850,43 @@ APPS.storage = {
   open(w) {
     const main = h('div.main');
     w.body.appendChild(main);
+    let disk = null;
+    const load = async () => { try { disk = (await api('settings')).disk || {}; } catch (e) { disk = {}; } if (S.info) draw(S.info); };
+    // v5.5: "Expand C:" after the virtual disk was made bigger (done at the next start)
+    const expand = async () => {
+      const to = fmtBytes(+disk.grow_to);
+      const ok = await confirmBox('Expand volume C:?', h('div',
+        h('p', `At the next restart C: grows from ${fmtBytes(+disk.c_bytes)} to ${to}: every file is copied to the end of the disk, C: is made again over the whole disk and the files are written back and compared.`),
+        h('p.hint.warn', 'Take a snapshot of this virtual machine first (Proxmox: Snapshots > Take Snapshot). The restart takes a little longer: about a second for every 10 MB of files.'),
+        h('p.hint', 'If the power fails meanwhile, the next start finishes the job from the copy.')), 'Expand at the next restart');
+      if (!ok) return;
+      try { await api('settings', { section: 'disk', op: 'grow' }); toast('C: grows at the next restart.'); await load(); }
+      catch (e) { toast(e.message, true); }
+    };
+    const cancel = async () => { try { await api('settings', { section: 'disk', op: 'cancel' }); toast('C: will not be grown.'); await load(); } catch (e) { toast(e.message, true); } };
     const draw = i => {
       const used = i.vol_total - i.vol_free, pct = i.vol_total ? Math.round(used * 100 / i.vol_total) : 0;
+      const d = disk || {};
       main.innerHTML = '';
+      let growBox = '';
+      if (d.grow_pending === '1') {
+        growBox = h('div.notice', h('b', 'C: grows at the next restart'), h('div.hint', `It will use the whole disk (${fmtBytes(+d.grow_to)}).`),
+          h('div.bar-actions', h('button.btn', { type: 'button', onclick: cancel }, 'Cancel'), h('button.btn.primary', { type: 'button', onclick: () => power('restart') }, 'Restart now')));
+      } else if (d.grow_possible === '1') {
+        growBox = h('div.notice', h('b', `${fmtBytes(+d.after_c)} of the disk is not used`), h('div.hint', 'The virtual disk was made bigger. C: can be expanded to use all of it.'),
+          h('div.bar-actions', h('button.btn.primary', { type: 'button', onclick: expand }, 'Expand C:...')));
+      }
       main.append(h('h2', 'Storage Manager'), h('p.desc', 'The disks and volumes of this server.'),
         section('Volume C:', h('div.vol-big', svg(icon('storage', 'icon')), h('div', h('b', 'Volume C:  ·  FAT32'), h('div.hint', h('span.pill.green', 'Healthy'), '  The system and all files.'))),
           meter('Used', pct, `${fmtBytes(used)} of ${fmtBytes(i.vol_total)} (${pct} %)`),
-          kvTable([['Capacity', fmtBytes(i.vol_total)], ['Used', fmtBytes(used)], ['Free', fmtBytes(i.vol_free)]])),
-        section('Disk 1', kvTable([['Type', 'IDE (primary master)'], ['Holds', 'SmolOS Server and volume C:']]),
-          h('p.hint', 'Adding a second virtual disk as a volume, and growing C: after the virtual disk was made bigger, come in a later version.')));
+          kvTable([['Capacity', fmtBytes(i.vol_total)], ['Used', fmtBytes(used)], ['Free', fmtBytes(i.vol_free)]]), growBox),
+        section('Disk 1', kvTable([['Type', 'IDE (primary master)'], ['Model', d.model || '-'], ['Size', d.disk_bytes ? fmtBytes(+d.disk_bytes) : '-'],
+            ['Holds', 'SmolOS Server and volume C:'], ['Not used', d.after_c !== undefined ? fmtBytes(+d.after_c) : '-']]),
+          h('p.hint', 'A second virtual disk is not used yet: SmolOS Server works on one IDE disk. To get more room, make this disk bigger in the hypervisor (Proxmox: Hardware > Hard Disk > Disk Action > Resize), then expand C: here.')));
     };
     w.onInfo = draw;
-    if (S.info) draw(S.info); else main.appendChild(loading());
+    main.appendChild(loading());
+    load();
   },
 };
 
@@ -873,7 +898,7 @@ const HELP = {
   resmon: ['Resource Monitor', 'CPU, memory, network and disk use of the last ten minutes, the running programs and the network connections.'],
   logs: ['Log Center', 'Everything the server reports: sign-ins, services starting and stopping, network changes, errors. The log is kept on the disk (C:\\system\\logs\\system.log) and shown here from earlier starts too. Filter by source or search.'],
   packages: ['Package Center', 'The built-in services. Run starts a service now and at every start; Stop ends it. Settings opens its page in Control Panel. Nothing answers the network unless you run it.'],
-  storage: ['Storage Manager', 'The disk and volume C:, how full it is and its state.'],
+  storage: ['Storage Manager', 'The disk and volume C:, how full it is and its state. After the virtual disk was made bigger in the hypervisor, Expand C: makes C: use all of it (at the next restart; a new server does it by itself at its first start).'],
   security: ['Security', 'The web admin uses HTTPS with a certificate the server made for itself: your browser warns once. Compare the fingerprint (Control Panel > Security) with the one your browser shows. Only Administrators can sign in; after failed attempts the address waits.'],
 };
 APPS.help = {

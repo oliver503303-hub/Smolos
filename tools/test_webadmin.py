@@ -351,6 +351,19 @@ def run(root):
         ok('apply: installed (the host stand-in removes the file)', r.status == 200 and r.json.get('ok') and r.json.get('version') == '5.5'
            and not os.path.exists(os.path.join(root, 'system/update.sup')), (r.status, r.body[:200]))
 
+    print('== Storage Manager (disk)')
+    r = api('settings')
+    d = r.json.get('disk', {}) if r.status == 200 else {}
+    ok('the settings carry the disk and C:', d.get('model') == 'QEMU HARDDISK' and d.get('grow_possible') == '1' and d.get('grow_pending') == '0', d)
+    r = api('settings', {'section': 'disk', 'op': 'grow'})
+    ok('expand C: at the next restart', r.status == 200 and 'next restart' in r.json.get('message', ''), (r.status, r.body[:200]))
+    ok('... then it is pending', api('settings').json.get('disk', {}).get('grow_pending') == '1')
+    r = api('settings', {'section': 'disk', 'op': 'cancel'})
+    ok('cancel expanding C:', r.status == 200 and api('settings').json.get('disk', {}).get('grow_pending') == '0', (r.status, r.body[:200]))
+    ok('a bad disk op is refused', api('settings', {'section': 'disk', 'op': 'format'}).status == 400)
+    r = req('POST', '/webapi/settings', b'section=disk&op=grow', headers={'Cookie': sid, 'Content-Type': 'application/x-www-form-urlencoded'})
+    ok('expand C: without the CSRF token is refused', r.status == 403)
+
     print('== settings')
     r = api('settings', {'section': 'portal', 'http_port': HTTP, 'https_port': HTTPS, 'redirect': 1, 'timeout': 20, 'attempts': 3, 'pause': 1, 'hosts': 'nas.example.org'})
     ok('login portal saved', r.status == 200 and b'timeout=20' in (rd(root, 'system/webadmin/webadmin.cfg') or b''), r.body)

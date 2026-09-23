@@ -794,6 +794,33 @@ int fat_truncate(fat_ent_t *e, uint64_t size) {
 
 int fat_sync_mtime(fat_ent_t *e) { return ent_sync(e); }
 
+#ifndef PIHOLE_BUILD
+// v5.5: give an entry a modification time (vfs_grow.c puts the old times
+// back on the files it copies)
+int fat_set_mtime(const char *path, uint32_t unix_time) {
+    fat_ent_t e;
+    if (fat_lookup(path, &e) < 0 || e.is_root) return -1;
+    uint32_t days = unix_time / 86400u, secs = unix_time % 86400u;
+    // civil date from days since 1970-01-01 (H. Hinnant's algorithm)
+    uint32_t z = days + 719468u, era = z / 146097u, doe = z - era * 146097u;
+    uint32_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    uint32_t y = yoe + era * 400, doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    uint32_t mp = (5 * doy + 2) / 153, d = doy - (153 * mp + 2) / 5 + 1, m = mp < 10 ? mp + 3 : mp - 9;
+    if (m <= 2) y++;
+    if (y < 1980) { y = 1980; m = 1; d = 1; secs = 0; }
+    if (y > 2107) { y = 2107; m = 12; d = 31; secs = 86399; }
+    uint16_t dd = (uint16_t)(((y - 1980) << 9) | (m << 5) | d);
+    uint16_t tt = (uint16_t)(((secs / 3600) << 11) | (((secs / 60) % 60) << 5) | ((secs % 60) / 2));
+    fat_ent_t dir; memset(&dir, 0, sizeof(dir)); dir.first = e.dir_first; dir.attr = ATTR_DIR;
+    if (dir.first == V.root) dir.is_root = 1;
+    uint8_t *p; uint32_t lba;
+    if (dir_slot_ptr(&dir, e.slot, &p, &lba, 0) < 0) return -1;
+    dirent_raw_t *r = (dirent_raw_t *)p;
+    r->mtime = tt; r->mdate = dd; r->adate = dd;
+    return wr_sec(lba, p - ((uintptr_t)p % SEC));
+}
+#endif
+
 uint64_t fat_total_bytes(void) { return V.mounted ? (uint64_t)V.nclusters * V.cs : 0; }
 uint64_t fat_free_bytes(void) {
     if (!V.mounted) return 0;

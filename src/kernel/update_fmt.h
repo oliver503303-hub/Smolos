@@ -39,4 +39,8 @@ typedef struct {
 // negative number and a sentence for the person in err.
 int upd_verify(const uint8_t *file, uint32_t len, const char *edition,
                upd_info_t *out, char *err, int errcap);
+
+// SHA-256 (the vendored OpenBSD code), for kernel files that cannot
+// include its header next to kernel.h
+void upd_sha256(const void *p, uint32_t n, uint8_t out[32]);
 #endif

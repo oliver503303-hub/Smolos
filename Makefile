@@ -115,6 +115,7 @@ DESKTOP_C := $(SRC)/kernel/wm.c \
              $(SRC)/kernel/qga.c \
              $(SRC)/kernel/update.c \
              $(SRC)/kernel/update_fmt.c \
+             $(SRC)/kernel/vfs_grow.c \
              $(wildcard $(SRC)/kernel/app_*.c) \
              $(wildcard $(SRC)/kernel/asset_*.c)
 

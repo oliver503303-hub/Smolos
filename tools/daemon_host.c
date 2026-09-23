@@ -197,6 +197,7 @@ static long host_update(const char *line, char *out, size_t cap) {
                     u.edition, u.version, u.build, u.kernel_bytes, u.pack_bytes, apply ? "The update is installed. Restart to start the new version.\n" : "");
 }
 
+static int g_grow;                         // v5.5: "disk grow" asked (host stand-in)
 long plat_shell(const char *line, char *out, size_t cap, char *cwd) {
     long n = 0;
     if (!strncmp(line, "update check ", 13) || !strncmp(line, "update apply ", 13)) {
@@ -214,6 +215,9 @@ long plat_shell(const char *line, char *out, size_t cap, char *cwd) {
     else if (!strcmp(line, "big")) { for (n = 0; n < 20000 && (size_t)n + 1 < cap; n++) out[n] = (n % 64 == 63) ? '\n' : (char)('a' + n % 26); }
     else if (!strcmp(line, "clear")) n = snprintf(out, cap, "\x1b[2J\x1b[H");
     else if (!strcmp(line, "net config")) n = snprintf(out, cap, "mode=dhcp\ncfg_ip=\ncfg_mask=\ncfg_gateway=\ncfg_dns=\nfallback=192.168.1.250/24\nmdns=1\nmdns_name=hosttest.local\nsource=dhcp\nip=127.0.0.1\nmask=255.0.0.0\ngateway=\ndns=\nmac=52:54:00:12:34:56\nlink=1\nstatus=online\n");
+    else if (!strcmp(line, "disk")) n = snprintf(out, cap, "model=QEMU HARDDISK\ndisk_bytes=1073741824\nc_start=3145728\nc_bytes=13631488\nc_total=13404160\nc_free=9000000\nafter_c=1056964096\ngrow_possible=1\ngrow_to=1070595584\ngrow_pending=%d\nvolume=FAT32 on IDE disk\n", g_grow);
+    else if (!strcmp(line, "disk grow")) { g_grow = 1; n = snprintf(out, cap, "C: grows to 1021 MiB at the next restart.\n"); }
+    else if (!strcmp(line, "disk grow off")) { g_grow = 0; n = snprintf(out, cap, "C: will not be grown.\n"); }
     else if (!strcmp(line, "services config")) n = snprintf(out, cap, "icmp=1\nicmp_status=answering ping\nhttp=0\nhttp_status=off\nhttps=0\nhttps_status=off\nntp=0\nntp_status=off\nntp_server=pool.ntp.org\nsmb=0\nsmb_status=off\nssh=0\nssh_status=off\nwebadmin=1\nwebadmin_status=on\ntz=0\n");
     else n = snprintf(out, cap, "unknown command: %s (try 'help')\n", line);
     if (n > (long)cap) n = (long)cap;

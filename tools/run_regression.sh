@@ -4,7 +4,7 @@
 #   bash tools/run_regression.sh OUTDIR [suite...]
 #
 # Suites: smoke libc proc fs kill mem8g install users net web https
-# webpages pihole server vm lan ssh sftp share account browser browser2 (default: all). Each suite gets OUTDIR/<suite>/
+# webpages pihole server vm lan grow ssh sftp share account browser browser2 (default: all). Each suite gets OUTDIR/<suite>/
 # with screenshots, serial.log, driver.log and host.log; OUTDIR/summary.txt
 # lists PASS / FAIL with the reason. A suite fails when the driver stops
 # on an error (a "wait" that never matched, QMP trouble), when the serial
@@ -21,7 +21,7 @@ OUT=${1:?usage: run_regression.sh OUTDIR [suite...]}
 shift
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
-ALL="smoke libc proc fs kill mem8g install users net web https webpages pihole server vm lan ssh sftp share account browser browser2"
+ALL="smoke libc proc fs kill mem8g install users net web https webpages pihole server vm lan grow ssh sftp share account browser browser2"
 SUITES=${*:-$ALL}
 IMG=$top/build/smolos.img
 ISO=$top/build/smolos.iso
@@ -129,6 +129,18 @@ suite_lan() {
     python3 "$top/tools/test_lan.py" "$OUT/lan.img" "$OUT/lan" > "$OUT/lan/driver.log" 2>&1; local r=$?
     if [ $r != 0 ]; then result lan FAIL "$(grep -m1 '^FAIL' "$OUT/lan/checks.txt" 2>/dev/null | cut -c1-150)"; return; fi
     check lan 0 want lan "test_lan: [0-9]* passed, 0 failed" checks.txt
+}
+suite_grow() {
+    # v5.5: C: grows over a disk that was made bigger (a new server by
+    # itself; when asked, also from the web admin in Chromium; after a
+    # power cut in the middle); tools/test_grow.py checks the files on the host
+    local simg; simg=$(ls "$top"/build-server/smolos-*-server.img 2>/dev/null | head -1)
+    if [ -z "$simg" ]; then result grow FAIL "build-server/*.img missing (make BUILD=build-server SERVER=1)"; return; fi
+    mkdir -p "$OUT/grow"
+    python3 "$top/tools/test_grow.py" "$simg" "$OUT/grow" > "$OUT/grow/driver.log" 2>&1; local r=$?
+    cat "$OUT"/grow/*/serial.log > "$OUT/grow/serial.log" 2>/dev/null
+    if [ $r != 0 ]; then result grow FAIL "$(grep -m1 '^FAIL' "$OUT/grow/checks.txt" 2>/dev/null | cut -c1-150)"; return; fi
+    check grow 0 want grow "test_grow: [0-9]* passed, 0 failed" checks.txt
 }
 suite_https() {
     cp "$IMG" "$OUT/https.img"

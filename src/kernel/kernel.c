@@ -208,6 +208,11 @@ void kmain(boot_info_t *bi) {
     if (setup_should_run(bi)) setup_run(bi);
 
     syscall_init();
+#ifndef PIHOLE_BUILD
+    // v5.5: finish growing C: if a power cut interrupted it (vfs_grow.c)
+    extern void vfs_grow_recover(void);
+    vfs_grow_recover();
+#endif
     fs_init();
 
 #ifndef PIHOLE_BUILD
@@ -216,6 +221,14 @@ void kmain(boot_info_t *bi) {
     // Administrator's password itself (tshell.c); the desktop's Welcome
     // screen is part of the window manager (logon.c).
     users_init();
+    // v5.5: C: made again over a disk that was made bigger: on a new
+    // server by itself, otherwise when an Administrator asked (vfs_grow.c)
+    extern void vfs_grow_at_boot(int new_server);
+#ifdef SERVER_BUILD
+    vfs_grow_at_boot(users_demo());            // (no account was ever made: a new server)
+#else
+    vfs_grow_at_boot(0);
+#endif
 #ifdef SERVER_BUILD
     // v5.5: the Server edition is set up from a web browser (webadmind's
     // setup wizard), not on its own screen

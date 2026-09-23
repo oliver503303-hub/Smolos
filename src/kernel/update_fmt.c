@@ -59,6 +59,9 @@ static void sha256_upd(const uint8_t *p, uint32_t n, uint8_t out[32]) {
     SHA256Final(out, &c);
 }
 
+// (also for the kernel's other users of SHA-256: vfs_grow.c)
+void upd_sha256(const void *p, uint32_t n, uint8_t out[32]) { sha256_upd((const uint8_t *)p, n, out); }
+
 static void say(char *err, int cap, const char *text) {
     if (!err || cap <= 0) return;
     int i = 0;
