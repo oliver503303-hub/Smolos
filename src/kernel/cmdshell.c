@@ -337,7 +337,9 @@ static void run_locked(cmd_ctx_t *c, char *line) {
             if (i + 1 < argc && n < FS_MAX_SIZE - 1) buf[n++] = ' ';
         }
         char canon[VFS_PATH_MAX];
-        if (t_path(c, argv[1], canon) < 0 || fs_write(canon, buf, n) < 0) { cmd_out(c, "write failed"); return; }
+        if (t_path(c, argv[1], canon) < 0) { cmd_out(c, "bad path"); return; }
+        int wr = vfs_write_file(canon, buf, (uint64_t)n);
+        if (wr < 0) { cmd_out(c, vfs_strerror(wr)); return; }          // v5.4: say why ("access is denied")
         char b[64];
         ksnprintf(b, sizeof(b), "wrote %d bytes to %s", n, argv[1]);
         cmd_out(c, b);

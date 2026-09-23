@@ -3,8 +3,8 @@
 #
 #   bash tools/run_regression.sh OUTDIR [suite...]
 #
-# Suites: smoke libc proc fs kill mem8g install net web https webpages
-# pihole ssh sftp share account browser browser2 (default: all). Each suite gets OUTDIR/<suite>/
+# Suites: smoke libc proc fs kill mem8g install users net web https
+# webpages pihole ssh sftp share account browser browser2 (default: all). Each suite gets OUTDIR/<suite>/
 # with screenshots, serial.log, driver.log and host.log; OUTDIR/summary.txt
 # lists PASS / FAIL with the reason. A suite fails when the driver stops
 # on an error (a "wait" that never matched, QMP trouble), when the serial
@@ -21,7 +21,7 @@ OUT=${1:?usage: run_regression.sh OUTDIR [suite...]}
 shift
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
-ALL="smoke libc proc fs kill mem8g install net web https webpages pihole ssh sftp share account browser browser2"
+ALL="smoke libc proc fs kill mem8g install users net web https webpages pihole ssh sftp share account browser browser2"
 SUITES=${*:-$ALL}
 IMG=$top/build/smolos.img
 ISO=$top/build/smolos.iso
@@ -129,6 +129,32 @@ ok = (fs.read_file('/incoming/big.bin') == big and fs.read_file('/incoming/scp.b
       fs.read_file('/incoming/otree/sub/b.bin') == b and fs.read_file('/incoming/renamed.bin') == open(d + '/one.bin', 'rb').read() and
       fs.read_file('/incoming/empty.bin') == b'')
 print('files on the disk', 'match' if ok else 'DIFFER')
+sys.exit(0 if ok else 1)
+PY
+}
+suite_users() {
+    # v5.4: two accounts (Oliver Administrator, bob Standard user), log on, off and on again
+    cp "$IMG" "$OUT/users.img"
+    python3 "$top/tools/fatput.py" "$OUT/users.img" --users "Oliver:adminpw1:admin:share1,bob:bobpw123:standard" > /dev/null
+    run users "$OUT/users.img" "$top/tools/qemu_users.txt"
+    check users $? users_checks
+}
+users_checks() {
+    local L=$OUT/users/serial.log
+    grep -q "login ok, user='bob' (Standard user)" "$L" && grep -q "login ok, user='Oliver' (Administrator)" "$L" &&
+    grep -q "\[session\] 'bob' is logging off" "$L" && grep -q "wrong password for 'Oliver'" "$L" &&
+    grep -q "access denied: user 1001 may not read /system/users.cfg" "$L" &&
+    grep -q "access denied: user 1001 may not write /evil.txt" "$L" &&
+    grep -q "access denied: user 1001 may not look /Users/Oliver" "$L" &&
+    ! grep -q "listening on port 22" "$L" &&
+    python3 - "$top/tools" "$OUT/users.img" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from fat32 import Fat32
+fs = Fat32(open(sys.argv[2], 'rb'), 6144)
+notes = fs.read_file('/Users/bob/notes.txt')
+ok = notes is not None and b'written by bob' in notes and fs.resolve('/evil.txt')[1] is None
+print('users disk', 'ok' if ok else 'WRONG')
 sys.exit(0 if ok else 1)
 PY
 }

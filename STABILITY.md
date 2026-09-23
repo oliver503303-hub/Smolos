@@ -1050,3 +1050,126 @@ so the SSH login is also a file-access login. The rules:
   the reproduction then passed. Rule: nothing outside `vfs.c` touches
   `fat_*`, and nothing in `vfs.c` calls `fat_*` without `vlock()`.
 
+
+## v5.4 — user accounts, and a security check of the whole system
+
+**Accounts are enforced by the kernel, in one place.** Every task carries a
+user id (`task.c`: 0 = SYSTEM, 1 = nobody, 1000+ = accounts). `vfs.c` asks
+`acc.c` about every path operation (open for read / write / create /
+truncate, stat, readdir, mkdir, unlink, rmdir, rename) for
+`cred_current()`, inside the VFS lock, before touching FAT32, so no
+program and no kernel app can go around it. `acc.c` is pure code (no
+kernel calls): `tools/test_access.c` checks 931 fixed cases and 4 000 000
+random ones against an independent reference implementation of the rules.
+The rules are path-based (FAT has no owners or ACLs): SYSTEM may do
+anything; Administrators everything except reading the account list,
+`setup.cfg`, the SMB password file and the private keys, and removing a
+home folder by hand; Standard users change only their home and
+`C:\Users\Public` (`C:\www` too if "www editors" is on) and never see
+another home or `C:\system`. Names are checked for canonical form first
+(no `.`/`..`, no trailing dots or spaces, no wildcard or device
+characters), so no second spelling of a protected path exists; the FAT
+driver does not match 8.3 aliases when a long name exists.
+
+- **The account list survives crashes.** `C:\system\users.cfg` ends with
+  a CRC-32 line and is written as `users.new`, then renamed, with the
+  previous copy kept as `users.bak`; a file cut short by a crash reads as
+  damaged, not as a shorter list, and the next copy is used. If no copy
+  can be read, nobody can log on (rather than falling back to a
+  password-less account). `tools/test_users.c` fuzzes the parser against
+  a reference parser written from the format description (959 table
+  checks, 3 000 000 mutated files, 4 planted parser bugs all caught).
+- **Kernel code that needs system files for a user** (writing the log,
+  reading a user's `authorized_keys` for sshd) elevates with
+  `cred_enter_system()` / `cred_leave()`; these call sites act on fixed
+  paths, never on names a user chose.
+- **Network services run as SYSTEM and switch per connection.** sshd,
+  sftp/scp and smbd call `plat_become(uid)` (`SYS_SETUSER`, SYSTEM only)
+  around everything they do for a logged-on account, so the kernel's
+  rules apply to them exactly as to a local program. Passwords are
+  checked by the kernel (`SYS_AUTH`, SYSTEM only: an ordinary program
+  cannot guess passwords at PBKDF2 speed); file sharing gets per-account
+  NT hashes through `SYS_SHAREHASH` (SYSTEM only).
+- **Log Off** ends the user's programs (`proc_kill_user`), closes every
+  window, and sets the window manager task back to "nobody" before the
+  Welcome screen returns.
+
+**The audit (v5.4).** The whole system was read again for security
+problems. Found and fixed, each with a test that fails without the fix:
+
+- `SYS_BIND` checked "a port below 1024 needs an Administrator" before
+  cutting the number to 16 bits: port 65616 became port 80 for anyone.
+- `vfs_lseek` accepted any positive offset. On the RAM disk (CD boot) a
+  write there made `rfs_write`'s buffer doubling wrap to 0 and loop
+  forever with the file system locked: every program could stop the
+  computer. Offsets now end at 4 GiB - 1 (FAT32's limit) and the RAM disk
+  checks its 16 MiB limit before growing.
+- Window back-buffers mapped into a program were cleared only up to the
+  window's pixels: up to 4 KiB of whatever the frames held before (another
+  program's data) was readable. `pmm_alloc_contig_user` zeroes now.
+- The scp wildcard matcher and smbd's search-pattern matcher backtracked
+  exponentially: `*a*a*a*a*...b` against a long file name froze the
+  whole server (one process serves everyone) for one authenticated user.
+  Both are linear now; a differential test against the old matchers over
+  1 000 000 cases shows no difference in results.
+- Resource exhaustion: a process had 32 handles, the system 64 open files
+  and 32 sockets; one sftp session could hold 32 files and one SMB
+  connection 64, so one user could take every handle of the server
+  process and with it new logins. Now 128 / 256 / 64, sftp allows 12
+  open files per connection, smbd 16 per connection and 48 in all
+  (`STATUS_TOO_MANY_OPENED_FILES`), and an address keeps at most 3
+  connections that have not logged in yet (a newer one replaces its
+  oldest), so one computer cannot hold every slot for the login time.
+- TCP: a SYN flood could fill the whole connection table with half-open
+  connections (32 slots, 10 s each). Half-open connections are now
+  limited (16 per listener, 32 in all, table 64); at the limit one older
+  than a second makes room, otherwise the SYN is dropped and resent by
+  the client. A reset in the receive window ended the connection
+  wherever it pointed; now only one at exactly the next expected
+  sequence number does (RFC 5961), the rest draw a challenge ACK.
+- The browser's "Always trust" added the server's certificate to the
+  system's trust anchors: a self-signed certificate that says it is a
+  CA then vouched for every web site, for every user. It is now a pin
+  (SHA-256 of that certificate, for that host name) in the user's own
+  `C:\Users\<name>\.browser`. Certificates saved by v5.2 / v5.3 into
+  `C:\system\certs` stay authorities until deleted.
+- FAT32: a folder whose cluster chain loops back with no end marker (a
+  damaged or crafted disk) made every scan of that folder endless.
+  Folders now stop at 65 536 entries (FAT's own limit), and listing a
+  folder carries on from the previous entry instead of rescanning from
+  the start (listings were quadratic). `tools/fuzz_fat32.c` builds a
+  volume with the driver itself, damages it (boot sector, FAT, folder
+  entries, loops, joined chains, extreme sizes) and walks it under
+  ASan/UBSan with a watchdog.
+- `vfs_normalize` kept a 16 KiB array on the 32 KiB kernel stack; it
+  works on slices of the path now (3 000 000 paths, same results).
+- Kernel tasks got their user id after they became runnable; now before.
+- The rest of the system was checked and found sound: every syscall that
+  takes a pointer validates the whole range before use (lengths are
+  capped before any 32-bit cast), the ELF loader range-checks segments
+  and catches wrapped addresses, the random number generator is a
+  ChaCha20 design seeded from hardware and interrupt timing, and the
+  IPv4/ICMP/UDP/DHCP/DNS/TCP parsers (still fuzzed by
+  `tools/fuzz_netproto.c`, now with deterministic SYN-flood and reset
+  checks) validate lengths and checksums.
+
+**The web server serves many visitors at once.** The kernel web server
+handled one connection at a time; a visitor who connected and sent
+nothing stalled every other visitor for 5 seconds per connection. It is a
+set of per-connection state machines in one task now (16 slots, reading
+the request head, then sending the head, a generated page or the file in
+8 KiB pieces), woken by `tcp_watch()` + `task_nap_ms()` when any of its
+connections has news, with HTTP/1.1 keep-alive; when every slot is busy
+and someone new is waiting, the connection that waited longest for a
+request is closed. Content types come from one table shared with
+`httpsd` (`include/smolos/mime.h`); `.mjs` was `application/octet-stream`
+before, which browsers refuse for module scripts. The QEMU suite
+`webpages` loads a test site in headless Chromium through both servers
+(84 checks: types, UTF-8, style sheets and `@import`, classic, large and
+module scripts, `fetch()`, storage, images, links, phone width, a silent
+and a slow client, 12 parallel downloads).
+
+**Known limits.** No disk quotas; files have no owners (rules are by
+path); an Administrator can do anything a program can except read the
+password and key files; the TCP window is 8 KiB, so one connection moves
+about 1 MB/s under QEMU's user network.

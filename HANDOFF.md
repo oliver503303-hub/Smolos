@@ -5,7 +5,7 @@ it first, then `NOTES_FROM_LAST_AI.md` (how the code is organised, one
 addendum per release) and `STABILITY.md` (the rules each release
 follows). This file is about **what is left to do**.
 
-## Where things stand (2026-09-23)
+## Where things stand (2026-09-23, v5.4)
 
 The owner asked for five things, in this order, **each one tested
 properly** before moving on:
@@ -15,14 +15,47 @@ properly** before moving on:
 | 1 | Web browser | **done** — v5.2 (`user/browser`) |
 | 2 | HTTPS / TLS: browser + web server https mode | **done** — v5.2 (BearSSL, `user/daemons/httpsd`) |
 | 3 | SFTP / scp over SSH | **done** — v5.3 (`user/daemons/sshd/sftp.c`, `scp.c`) |
-| 4 | User accounts and permissions | **to do** — see below |
-| 5 | Drivers: sound, USB, AHCI | **to do** — see below |
+| 4 | User accounts and permissions | **done** — v5.4 (see `NOTES_FROM_LAST_AI.md`, v5.4 addendum) |
+| 5 | Drivers: sound, USB, AHCI | **later** — only when the owner asks; see below |
 
-v5.2 is merged into `main` (PR #43). v5.3 is on branch
-`claude/pensive-davinci-ufeepd`, draft PR #44 ("v5.3: file transfer
-over SSH"). If #44 is merged when you start, begin a new branch from
-`main`; otherwise continue on that branch.
-Releases are in `versions/v5.2/` and `versions/v5.3/`.
+Then the owner asked for a security audit of the whole OS and for the
+web pages SmolOS serves on the LAN to work properly in real browsers:
+both are in v5.4 (`STABILITY.md`, "v5.4").
+
+**Now: the Server edition** (the owner's words: "a QEMU server OS: boot
+it as a new VM, go to its IP and set it up from there, just like
+Synology DSM, but as a server, not a NAS"). The owner answered 20
+questions; the plan built from them is `docs/SERVER_PLAN.md`:
+
+| # | Question | Owner's answer |
+| - | -------- | -------------- |
+| 1 | How it boots | Headless by default; the desktop can be switched on later from the web UI |
+| 2 | Finding it | DHCP; the IP on the VM console; a `.local` name (mDNS); a fixed fallback IP without DHCP |
+| 3 | Protecting first setup | No code: the first visitor sets it up |
+| 4 | HTTP / HTTPS | HTTP for setup, HTTPS afterwards |
+| 5 | Ports | 5000 / 5001, like DSM |
+| 6 | Setup wizard | "Just like what DSM would say" |
+| 7 | Who may log in | Administrators only |
+| 8 | Look | A DSM-like desktop in the browser |
+| 9 | Dashboard | Status, live graphs and logs |
+| 10 | What it controls | "Every single small setting, the admin UI controls the whole machine" |
+| 11 | Files | A full File Station |
+| 12 | Command line | A web terminal for Administrators |
+| 13 | Package Center | Built-in services as apps now; your own programs later |
+| 14 | Updates | Upload an update file |
+| 15 | Backup | Export / import settings now; scheduled backups later |
+| 16 | Phones | Desktop browsers only |
+| 17 | VM support | ACPI shutdown, QEMU guest agent and serial console |
+| 18 | Storage | Grow C: into a bigger virtual disk, and extra data disks |
+| 19 | Order | Release v5.4 first, then build this (overnight, without stopping, checking for bugs, making it look like DSM, screenshots in the chat) |
+| 20 | Delivery | A written plan first (`docs/SERVER_PLAN.md`) |
+
+The Pi-hole edition: **do not work on it unless the owner asks** (it
+must still build and fit, ≤ 587 776 bytes; `tools/run_regression.sh`
+suite `pihole` checks its admin page).
+
+Branch: `claude/modest-turing-masnrh` (PRs #45, #46 merged into `main`).
+Releases are in `versions/v5.2/` … `versions/v5.4/`.
 
 ## Standing rules from the owner (do not break these)
 
@@ -56,10 +89,13 @@ make CC=gcc LD=ld OBJCOPY=objcopy NM=nm -j8
 make CC=gcc LD=ld OBJCOPY=objcopy NM=nm BUILD=build-pihole PIHOLE=1
 # after changing a header: rm -f build/*.o build-pihole/*.o (and rm -rf build/user for user headers)
 
-bash tools/run_regression.sh OUTDIR        # all 16 QEMU suites, writes OUTDIR/summary.txt
+bash tools/run_regression.sh OUTDIR        # all 19 QEMU suites, writes OUTDIR/summary.txt
 bash tools/run_regression.sh OUTDIR ssh sftp   # just some suites
-sh tools/test_browser.sh                   # browser code on Linux, ASan: 83 checks
-bash tools/test_sftp.sh                    # sftp/scp against real OpenSSH clients, ASan: 64 checks
+sh tools/test_browser.sh                   # browser code on Linux, ASan: 88 checks
+bash tools/test_sftp.sh                    # sftp/scp against real OpenSSH clients, ASan: 107 checks
+bash tools/test_smb.sh                     # file sharing against real smbclient, ASan: 50 checks
+# rules, parsers and fuzzers (build lines at the top of each file):
+#   tools/test_access.c tools/test_users.c tools/fuzz_xfer.c tools/fuzz_fat32.c tools/fuzz_netproto.c
 ```
 
 - QEMU scripts are `tools/qemu_*.txt`, run by `tools/qemu_drive.py`
@@ -99,66 +135,16 @@ bash tools/test_sftp.sh                    # sftp/scp against real OpenSSH clien
 7. Commit (end the message with the attribution lines the session
    gives you), push to the branch, keep the draft PR up to date.
 
-## Item 4 — user accounts and permissions (next)
+## Item 4 — user accounts and permissions (done in v5.4)
 
-Today SmolOS has **one account**, made by Setup and stored in
-`C:\system\setup.cfg` (`src/kernel/setup.c`: `setup_account_name()`,
-`setup_check_password()`, PBKDF2-SHA256 record
-`pbkdf2-sha256$iter$salt$key`). The login screen is `do_login()` in
-`src/kernel/kernel.c`. Everything that logs in (desktop, sshd via
-`SYS_AUTH`, smbd with its own NT-hash password in
-`C:\system\smb\smb.cfg`) acts as that one owner, and nothing in the
-file system checks permissions. Most apps (Explorer, Terminal,
-Notepad, Control Panel) run **inside the kernel** (`src/kernel/app_*.c`),
-while other programs are ring-3 processes (`src/kernel/proc.c`).
+Done as suggested here: several accounts (Administrator / Standard) in
+`C:\system\users.cfg`, homes `C:\Users\<name>`, a Welcome screen
+with Log Off, and path rules enforced by the kernel for every file
+access (desktop, Terminal, programs, SSH/SFTP/scp, file sharing). Where
+the code is and how it is tested: `NOTES_FROM_LAST_AI.md`, v5.4
+addendum; the rules and their reasons: `STABILITY.md`, "v5.4".
 
-What "accounts and permissions" should mean here (a suggested design;
-the point is that it is enforced by the kernel and tested):
-
-- **Several accounts**, each *Administrator* or *Standard*, in one file
-  (for example `C:\system\users.cfg`, PBKDF2 records like today's).
-  Upgrade path: the existing Setup account becomes the first
-  Administrator; old images must keep working (there is already an
-  upgrade of old password records to learn from, and
-  `tools/fatput.py --account / --legacy-account` for tests).
-- **Login screen** picks the user (list or typed name); a wrong
-  password still takes time; **Log off / switch user** from the Start
-  menu.
-- **Home folders** `C:\Users\<name>` (Documents, Desktop, Downloads);
-  a Standard user can write only in their own home, `C:\www` if
-  allowed, and shared places you define. `C:\system` is
-  Administrator-only (some files, like password records, not even
-  readable by them through normal file calls). Other users' homes are
-  private.
-- **Enforced by the kernel**, not the apps: the session (and every
-  process it starts) carries the user; the file-system facade
-  (`src/kernel/fs.c` / `vfs.c`) checks each open / create / delete /
-  rename / list against the rules. FAT32 has no ACLs, so the rules are
-  path-based and live in code (or a small admin-only rules file). Do
-  not rely on the FAT read-only bit.
-- **Admin-only actions**: Control Panel pages that change the system
-  (network services, web hosting, file sharing, remote shell, user
-  accounts), `services ... on|off`, installing, setting the time.
-  Standard users see them read-only or get "Ask an administrator".
-- **Control Panel > User Accounts**: add / remove users, change
-  password, change type; you cannot remove or demote the last
-  Administrator.
-- **Network logins use the same accounts**: sshd (shell, sftp, scp)
-  and smbd log in as that user and get that user's permissions. Their
-  file access must go through the same checks (sshd and smbd call the
-  kernel through `plat_smol.c`; make the kernel enforce the rules for
-  the calling process, and keep `xfer_path()` / smbd's `hidden()` as an
-  extra layer). SMB needs an NT hash per user: keep a separate sharing
-  password per user, as today.
-- **Tests**: host unit tests for the rule checker (every path and
-  operation, `..`, case, trailing dots, `C:\SYSTEM~1`-style aliases);
-  QEMU suites for making users, logging in as each, Standard users
-  being refused (desktop, Terminal, ssh, sftp, smb), admin actions,
-  the upgrade of an old single-account image, the installer. All
-  existing suites must still pass (they log in as the Setup account,
-  which becomes an Administrator).
-
-## Item 5 — drivers: sound, USB, AHCI (after item 4)
+## Item 5 — drivers: sound, USB, AHCI (when the owner asks)
 
 Only the legacy devices exist today: IDE disk + ATAPI CD
 (`src/kernel/ata.c`, `atapi.c`), PS/2 keyboard/mouse, PC speaker

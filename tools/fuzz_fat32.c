@@ -22,27 +22,33 @@
 #include <stdarg.h>
 #include <stdint.h>
 #include <setjmp.h>
+#include <signal.h>
+#include <sys/time.h>
 
 #define IMG_SECTORS (8 * 1024)             // 4 MiB
 #define IO_LIMIT    2000000L
 
 static uint8_t *g_img;
 static long g_io;
-static jmp_buf g_hang;
+static sigjmp_buf g_hang;
 static long g_hangs;
+// The sector cache means a loop can spin without touching the "disk":
+// a timer catches a round that takes more than 2 seconds.
+static volatile int g_in_round;
+static void on_alarm(int sig) { (void)sig; if (g_in_round) siglongjmp(g_hang, 1); }
 
 int ata_read_sectors(uint32_t lba, uint32_t count, void *buf);
 int ata_write_sectors(uint32_t lba, uint32_t count, const void *buf);
 int ata_read_sectors(uint32_t lba, uint32_t count, void *buf) {
     g_io += count;
-    if (g_io > IO_LIMIT) longjmp(g_hang, 1);
+    if (g_io > IO_LIMIT) siglongjmp(g_hang, 1);
     if ((uint64_t)lba + count > IMG_SECTORS) return -1;
     memcpy(buf, g_img + (uint64_t)lba * 512, (size_t)count * 512);
     return 0;
 }
 int ata_write_sectors(uint32_t lba, uint32_t count, const void *buf) {
     g_io += count;
-    if (g_io > IO_LIMIT) longjmp(g_hang, 1);
+    if (g_io > IO_LIMIT) siglongjmp(g_hang, 1);
     if ((uint64_t)lba + count > IMG_SECTORS) return -1;
     memcpy(g_img + (uint64_t)lba * 512, buf, (size_t)count * 512);
     return 0;
@@ -79,6 +85,23 @@ static void put_dir(const char *path) {
     if (fat_create(path, 1, &e) < 0) { printf("seed: cannot mkdir %s\n", path); exit(2); }
 }
 
+// A folder listed in order (fat_readdir resumes where the last call
+// stopped) must give the same names as asking for each index alone,
+// last to first (every call a full scan).
+static long g_listing_diffs;
+static void check_listing(const char *path) {
+    static fat_dirent_t fwd[600];
+    uint32_t n = 0;
+    while (n < 600 && fat_readdir(path, n, &fwd[n]) == 0) n++;
+    for (uint32_t i = n; i-- > 0; ) {
+        fat_dirent_t d;
+        if (fat_readdir(path, i, &d) != 0 || strcmp(d.name, fwd[i].name) || d.size != fwd[i].size) {
+            if (g_listing_diffs++ < 5) printf("FAIL: listing of %s differs at %u: '%s' vs '%s'\n", path, i, fwd[i].name, d.name);
+            return;
+        }
+    }
+}
+
 // Walk a folder: list it, read its files, go into its folders (depth-bounded).
 static long g_files, g_dirs, g_bytes;
 static void walk_dir(const char *path, int depth) {
@@ -96,7 +119,7 @@ static void walk_dir(const char *path, int depth) {
         if (fat_lookup(sub, &e) != 0) continue;
         g_files++;
         uint8_t buf[8192];
-        uint64_t size = e.size > (1u << 20) ? (1u << 20) : e.size;   // the first MiB of each file
+        uint64_t size = e.size > (64u << 10) ? (64u << 10) : e.size;  // the first 64 KiB of each file
         for (uint64_t off = 0; off < size; ) {
             int64_t r = fat_read(&e, off, buf, sizeof(buf));
             if (r <= 0) break;
@@ -176,6 +199,8 @@ static void damage(uint8_t *img, const uint8_t *seed) {
 int main(int argc, char **argv) {
     long iters = argc > 1 ? atol(argv[1]) : 20000;
     if (argc > 2) g_rng ^= (uint64_t)atoll(argv[2]) * 0x2545F4914F6CDD1Dull;
+    setvbuf(stdout, 0, _IOLBF, 0);
+    signal(SIGALRM, on_alarm);
     g_img = (uint8_t *)calloc(IMG_SECTORS, 512);
     uint8_t *seed = (uint8_t *)malloc((size_t)IMG_SECTORS * 512);
     // the seed volume, made and filled by the driver itself
@@ -194,25 +219,66 @@ int main(int argc, char **argv) {
     // the seed itself must walk cleanly
     g_io = 0;
     if (fat_mount(0, IMG_SECTORS) < 0) { printf("seed does not mount\n"); return 2; }
+    check_listing("/"); check_listing("/Users/bob");
     walk_dir("/", 0);
     printf("seed: %ld folders, %ld files, %ld bytes read\n", g_dirs, g_files, g_bytes);
     fat_unmount();
+
+    // Fixed case first: the root folder's cluster chain loops back on
+    // itself and the cluster holds only entries (no end marker), so a
+    // folder scan never reaches an end; looking up a missing name must
+    // still return.
+    {
+        memcpy(g_img, seed, (size_t)IMG_SECTORS * 512);
+        uint16_t reserved; memcpy(&reserved, seed + 14, 2);
+        uint32_t fatsz; memcpy(&fatsz, seed + 36, 4);
+        uint8_t spc = seed[13];
+        uint32_t fat_off = reserved * 512u, data_off = fat_off + 2 * fatsz * 512u;
+        uint32_t self = 2; memcpy(g_img + fat_off + 2 * 4, &self, 4);
+        memcpy(g_img + fat_off + fatsz * 512u + 2 * 4, &self, 4);
+        for (uint32_t k = 0; k < spc * 512u / 32; k++) {
+            uint8_t *d = g_img + data_off + k * 32;
+            memset(d, 0, 32); memset(d, 'A' + (int)(k % 26), 8); memcpy(d + 8, "TXT", 3); d[11] = 0x20;
+        }
+        struct itimerval tv = { {0, 0}, {5, 0} };
+        if (sigsetjmp(g_hang, 1)) {
+            g_in_round = 0; fat_unmount();
+            printf("FAIL: a folder whose clusters loop hangs the lookup\n");
+            g_hangs++;
+        } else {
+            g_io = 0; g_in_round = 1; setitimer(ITIMER_REAL, &tv, 0);
+            fat_ent_t e;
+            int m = fat_mount(0, IMG_SECTORS);
+            int r = m == 0 ? fat_lookup("/no-such-file.txt", &e) : 0;
+            fat_dirent_t d; uint32_t n = 0;
+            while (m == 0 && n < 1000000 && fat_readdir("/", n, &d) == 0) n++;
+            g_in_round = 0;
+            { struct itimerval off = { {0, 0}, {0, 0} }; setitimer(ITIMER_REAL, &off, 0); }
+            fat_unmount();
+            printf("  ok   a folder whose clusters loop: lookup %s, listing stops after %u entries\n", r < 0 ? "fails" : "found?!", n);
+        }
+    }
 
     long mounted = 0, refused = 0;
     for (long it = 0; it < iters; it++) {
         damage(g_img, seed);
         g_io = 0;
-        if (setjmp(g_hang)) {
+        struct itimerval tv = { {0, 0}, {2, 0} };
+        if (sigsetjmp(g_hang, 1)) {
+            g_in_round = 0;
             if (g_hangs++ < 5) {
                 char name[64]; snprintf(name, sizeof(name), "build/fuzz_fat32_hang_%ld.img", it);
                 FILE *f = fopen(name, "wb"); if (f) { fwrite(g_img, 512, IMG_SECTORS, f); fclose(f); }
-                printf("HANG: round %ld needed more than %ld sector accesses (image saved as %s)\n", it, IO_LIMIT, name);
+                printf("HANG: round %ld took more than 2 s or %ld sector accesses (image saved as %s)\n", it, IO_LIMIT, name);
             }
             fat_unmount();
             continue;
         }
-        if (fat_mount(0, IMG_SECTORS) < 0) { refused++; continue; }
+        g_in_round = 1;
+        setitimer(ITIMER_REAL, &tv, 0);
+        if (fat_mount(0, IMG_SECTORS) < 0) { g_in_round = 0; refused++; continue; }
         mounted++;
+        if (rn(4) == 0) { check_listing("/"); check_listing("/Users/bob"); }
         walk_dir("/", 0);
         fat_ent_t e;
         static const char *const paths[] = { "/Users/bob/small.txt", "/nope/x", "/Users/bob/Documents", "/big.bin", "/deep0/deep1/deep2" };
@@ -230,11 +296,14 @@ int main(int argc, char **argv) {
             fat_create("/Users/bob/newdir", 1, &e);
             fat_free_bytes();
         }
+        g_in_round = 0;
+        { struct itimerval off = { {0, 0}, {0, 0} }; setitimer(ITIMER_REAL, &off, 0); }
         fat_unmount();
-        if ((it + 1) % 2000 == 0) { printf("fuzz_fat32 %ld/%ld\n", it + 1, iters); fflush(stdout); }
+        if ((it + 1) % 500 == 0) { printf("fuzz_fat32 %ld/%ld\n", it + 1, iters); fflush(stdout); }
     }
     printf("fuzz_fat32: %ld rounds: %ld mounted, %ld refused, %ld hangs; %ld folders, %ld files, %ld bytes read\n",
            iters, mounted, refused, g_hangs, g_dirs, g_files, g_bytes);
     free(seed); free(g_img);
-    return g_hangs ? 1 : 0;
+    if (g_listing_diffs) printf("fuzz_fat32: %ld listings differed\n", g_listing_diffs);
+    return g_hangs || g_listing_diffs ? 1 : 0;
 }

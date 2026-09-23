@@ -5,6 +5,8 @@
 #       --nic "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:10022-:22"
 # Host tools: ssh, sftp, scp (OpenSSH), sshpass, ssh-keygen.
 # run_regression.sh (suite "sftp") then checks the files on the disk image.
+# v5.4: the key goes into the account's own C:\Users\Oliver\.ssh; sftp
+# starts in the home folder, so the transfers use the absolute /incoming.
 sleep 9
 type secret
 key ret
@@ -25,8 +27,8 @@ key ret
 wait listening on port 22 90
 sleep 2
 host head -c 3000000 /dev/urandom > big.bin; head -c 1 /dev/urandom > one.bin; : > empty.bin; mkdir -p tree/sub; echo a > tree/a.txt; head -c 70000 /dev/urandom > tree/sub/b.bin; sha256sum big.bin one.bin tree/sub/b.bin > sums.txt; echo made
-host rm -f idkey idkey.pub known; ssh-keygen -q -t ed25519 -N "" -C test@host -f idkey; timeout 60 sshpass -p secret ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=known -o PubkeyAuthentication=no -p 10022 Oliver@127.0.0.1 "write \system\ssh\authorized_keys $(cat idkey.pub)"; echo "rc=$?"
-host printf 'pwd\nls -l\nmkdir incoming\nput big.bin incoming/big.bin\nput one.bin incoming/one.bin\nput empty.bin incoming/empty.bin\nput -r tree incoming/tree\nls -l incoming\nget incoming/big.bin big.back\nget -r incoming/tree tree.back\nrename incoming/one.bin incoming/renamed.bin\ndf -h\n' > batch1; timeout 300 sftp -o StrictHostKeyChecking=yes -o UserKnownHostsFile=known -o PasswordAuthentication=no -o IdentitiesOnly=yes -i idkey -P 10022 -b batch1 Oliver@127.0.0.1 > sftp1.txt 2>&1; echo "sftp rc=$?"; cat sftp1.txt | tail -30
+host rm -f idkey idkey.pub known; ssh-keygen -q -t ed25519 -N "" -C test@host -f idkey; timeout 60 sshpass -p secret ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=known -o PubkeyAuthentication=no -p 10022 Oliver@127.0.0.1 "mkdir \Users\Oliver\.ssh"; timeout 60 sshpass -p secret ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=known -o PubkeyAuthentication=no -p 10022 Oliver@127.0.0.1 "write \Users\Oliver\.ssh\authorized_keys $(cat idkey.pub)"; echo "rc=$?"
+host printf 'pwd\nls -l\nmkdir /incoming\nput big.bin /incoming/big.bin\nput one.bin /incoming/one.bin\nput empty.bin /incoming/empty.bin\nput -r tree /incoming/tree\nls -l /incoming\nget /incoming/big.bin big.back\nget -r /incoming/tree tree.back\nrename /incoming/one.bin /incoming/renamed.bin\ndf -h\n' > batch1; timeout 300 sftp -o StrictHostKeyChecking=yes -o UserKnownHostsFile=known -o PasswordAuthentication=no -o IdentitiesOnly=yes -i idkey -P 10022 -b batch1 Oliver@127.0.0.1 > sftp1.txt 2>&1; echo "sftp rc=$?"; cat sftp1.txt | tail -30
 host cmp big.bin big.back && cmp tree/sub/b.bin tree.back/sub/b.bin && echo "sftp round trip OK"
 shot 140_terminal_during_sftp
 host for c in "get /system/ssh/sshd.cfg x1" "ls /system" "put one.bin /system/evil.bin" "get ../system/ssh/sshd.cfg x2" "get C:/system/ssh/sshd.cfg x3"; do echo "$c" | timeout 60 sftp -o StrictHostKeyChecking=yes -o UserKnownHostsFile=known -o PasswordAuthentication=no -o IdentitiesOnly=yes -i idkey -P 10022 -b - Oliver@127.0.0.1 > r.txt 2>&1; echo "refused($c): rc=$?"; done; ls x1 x2 x3 2>/dev/null | wc -l | sed 's/^/leaked files: /'

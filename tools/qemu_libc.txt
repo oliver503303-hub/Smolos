@@ -15,6 +15,9 @@ sleep 1
 move 100 422
 click
 sleep 2
+# v5.4: the Terminal starts in the user's home; these checks work from C:\
+type cd \
+key ret
 type run libctest
 key ret
 wait libctest] 30
