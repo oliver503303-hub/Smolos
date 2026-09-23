@@ -18,8 +18,10 @@ properly** before moving on:
 | 4 | User accounts and permissions | **to do** — see below |
 | 5 | Drivers: sound, USB, AHCI | **to do** — see below |
 
-All of it is on branch `claude/pensive-davinci-ufeepd` (draft PR #43,
-"v5.2: Web Browser and HTTPS web hosting", which also carries v5.3).
+v5.2 is merged into `main` (PR #43). v5.3 is on branch
+`claude/pensive-davinci-ufeepd`, draft PR #44 ("v5.3: file transfer
+over SSH"). If #44 is merged when you start, begin a new branch from
+`main`; otherwise continue on that branch.
 Releases are in `versions/v5.2/` and `versions/v5.3/`.
 
 ## Standing rules from the owner (do not break these)
