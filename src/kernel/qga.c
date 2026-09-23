@@ -78,6 +78,7 @@ static volatile int g_isr_on;            // qga_isr() may read the device's ISR
 static int g_present, g_port = -1, g_port_ready, g_host_open;
 static vq_t g_crx, g_ctx, g_prx, g_ptx;   // control rx/tx, agent port rx/tx
 static uint32_t g_requests;
+static uint64_t g_freeze_tick, g_fs_total, g_fs_free;   // fsfreeze (a backup)
 
 static uint8_t  in8(uint16_t o)  { return inb((uint16_t)(g_io + o)); }
 static uint16_t in16(uint16_t o) { return inw((uint16_t)(g_io + o)); }
@@ -323,7 +324,8 @@ static void answer(const char *req, int len) {
         int m = services_tz();
         sb_fmt(&s, "{\"return\": {\"offset\": %d, \"zone\": \"UTC%c%02d:%02d\"}}\n", m * 60, m < 0 ? '-' : '+', (m < 0 ? -m : m) / 60, (m < 0 ? -m : m) % 60);
     } else if (!strcmp(cmd, "guest-get-fsinfo")) {
-        uint64_t total = vfs_total_bytes(), used = total - vfs_free_bytes();
+        uint64_t total = vfs_frozen() ? g_fs_total : vfs_total_bytes();
+        uint64_t used = total - (vfs_frozen() ? g_fs_free : vfs_free_bytes());
         sb_fmt(&s, "{\"return\": [{\"name\": \"C:\", \"mountpoint\": \"C:\\\\\", \"type\": \"vfat\", \"used-bytes\": %lu, \"total-bytes\": %lu, \"disk\": []}]}\n",
                (unsigned long)used, (unsigned long)total);
     } else if (!strcmp(cmd, "guest-get-vcpus")) {
@@ -331,11 +333,21 @@ static void answer(const char *req, int len) {
     } else if (!strcmp(cmd, "guest-get-users")) {
         sb_put(&s, "{\"return\": []}\n");
     } else if (!strcmp(cmd, "guest-fsfreeze-status")) {
-        sb_put(&s, "{\"return\": \"thawed\"}\n");
-    } else if (!strcmp(cmd, "guest-fsfreeze-freeze") || !strcmp(cmd, "guest-fsfreeze-freeze-list") || !strcmp(cmd, "guest-fsfreeze-thaw")) {
-        // every write goes straight to the disk (no write-back cache): a
-        // snapshot is consistent without freezing, so nothing is frozen
-        sb_put(&s, "{\"return\": 0}\n");
+        sb_put(&s, vfs_frozen() ? "{\"return\": \"frozen\"}\n" : "{\"return\": \"thawed\"}\n");
+    } else if (!strcmp(cmd, "guest-fsfreeze-freeze") || !strcmp(cmd, "guest-fsfreeze-freeze-list")) {
+        // A backup: the file operation in progress ends, no other starts
+        // until the thaw (a file operation writes several sectors: a
+        // snapshot between them would be as consistent as a power cut).
+        // The sizes guest-get-fsinfo reports are read first: while frozen
+        // nothing here may touch the file system. Thawed after 60 s at
+        // the latest, or when the machine shuts down.
+        g_fs_total = vfs_total_bytes(); g_fs_free = vfs_free_bytes();
+        if (!vfs_frozen()) { vfs_freeze(); g_freeze_tick = pit_ticks(); kprintf("[qga] C: frozen for a backup\n"); }
+        sb_put(&s, "{\"return\": 1}\n");
+    } else if (!strcmp(cmd, "guest-fsfreeze-thaw")) {
+        int was = vfs_thaw();
+        if (was) kprintf("[qga] C: thawed\n");
+        sb_put(&s, was ? "{\"return\": 1}\n" : "{\"return\": 0}\n");
     } else if (!strcmp(cmd, "guest-fstrim")) {
         sb_put(&s, "{\"return\": {\"paths\": []}}\n");
     } else if (!strcmp(cmd, "guest-shutdown")) {
@@ -344,6 +356,7 @@ static void answer(const char *req, int len) {
         if (args && js_member(args, alen, "mode", &mv, &ml)) { js_t j = { mv, mv + ml, 0 }; js_string(&j, mode, sizeof(mode)); }
         extern int system_shutdown_now(int reboot);
         kprintf("[qga] the hypervisor asked for a %s\n", !strcmp(mode, "reboot") ? "restart" : "shutdown");
+        if (vfs_thaw()) kprintf("[qga] C: thawed\n");
         system_shutdown_now(!strcmp(mode, "reboot"));
         return;                                      // no answer on success (as qemu-ga)
     } else {
@@ -418,6 +431,11 @@ static void qga_task(void *arg) {
     control(0, C_DEVICE_READY, 1);
     for (;;) {
         task_sleep_ms(50);
+        // a freeze nobody thawed (the backup went wrong): not for ever
+        if (vfs_frozen() && g_freeze_tick && pit_ticks() - g_freeze_tick > 60 * 100) {
+            vfs_thaw();
+            kprintf("[qga] C: thawed after 60 s without a thaw from the hypervisor\n");
+        }
         (void)in8(VIO_ISR);                                // ack (we poll)
         uint32_t len;
         uint8_t *b;

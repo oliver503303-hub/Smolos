@@ -177,11 +177,20 @@ def agent_boot(img, out):
         r = a.call('guest-fsfreeze-status')
         ok(r.get('return') == 'thawed', 'guest-fsfreeze-status', r)
         r = a.call('guest-fsfreeze-freeze')
-        ok(isinstance(r.get('return'), int), 'guest-fsfreeze-freeze', r)
+        ok(r.get('return') == 1 and '[qga] C: frozen for a backup' in vm.serial(), 'guest-fsfreeze-freeze freezes C:', r)
         r = a.call('guest-fsfreeze-status')
-        ok(r.get('return') in ('frozen', 'thawed'), 'guest-fsfreeze-status while frozen', r)
+        ok(r.get('return') == 'frozen', 'guest-fsfreeze-status while frozen', r)
+        r = a.call('guest-get-fsinfo')
+        ok(r.get('return') and r['return'][0].get('total-bytes', 0) > 0, 'guest-get-fsinfo answers while frozen (no deadlock)', r)
         r = a.call('guest-fsfreeze-thaw')
-        ok(isinstance(r.get('return'), int), 'guest-fsfreeze-thaw', r)
+        ok(r.get('return') == 1 and a.call('guest-fsfreeze-status').get('return') == 'thawed', 'guest-fsfreeze-thaw', r)
+        # a freeze without a thaw ends by itself after 60 s
+        a.call('guest-fsfreeze-freeze')
+        vm.wait_serial('thawed after 60 s without a thaw', 75)
+        ok(a.call('guest-fsfreeze-status').get('return') == 'thawed', 'a forgotten freeze is thawed after 60 s')
+        # a shutdown while frozen still stops the services cleanly
+        a.call('guest-fsfreeze-freeze')
+        ok(a.call('guest-fsfreeze-status').get('return') == 'frozen', 'frozen again (for the shutdown below)')
         r = a.call('guest-fstrim')
         ok('return' in r, 'guest-fstrim', r)
         r = a.call('guest-exec', {'path': '/bin/sh'})
@@ -214,6 +223,8 @@ def agent_boot(img, out):
            vm.serial()[-400:])
         ok('shutting down' in vm.serial().lower() or 'power' in vm.serial().lower(),
            'the shutdown was the clean one', vm.serial()[-400:])
+        ok('[qga] C: thawed' in vm.serial() and '[power] the disk is idle' in vm.serial(),
+           'the freeze was lifted before the shutdown finished', vm.serial()[-400:])
     finally:
         with open(os.path.join(out, 'agent-serial.log'), 'w') as f:
             f.write(vm.serial())
@@ -434,6 +445,13 @@ def serial_boot(img, out):
         t.expect('Password: ')
         t.send('secret\r')
         t.expect(P, 20)
+        # the previous session's commands are not recallable
+        t.drop()
+        t.send('\x1b[A')
+        time.sleep(0.5)
+        got = t.quiet_for(1)
+        ok('ver' not in got and 'serialtest' not in got, 'a new session starts with an empty history', got)
+        t.send('\x15')
         t.send('services serial off\r')
         got = t.expect('The serial console was turned off.', 20)
         ok('saved' in got, 'services serial off: the session ends', got[-200:])

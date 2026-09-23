@@ -94,6 +94,14 @@ void vfs_init(void) {
 int vfs_uses_disk(void) { return g_uses_disk; }
 
 #ifndef PIHOLE_BUILD
+// v5.5: the QEMU guest agent's fsfreeze (qga.c): wait for the file
+// operation in progress, then hold every other one off until vfs_thaw(),
+// while the hypervisor snapshots the disk for a backup. The lock has no
+// owner, so the shutdown path may thaw too.
+static volatile int g_frozen;
+int  vfs_freeze(void) { if (g_frozen) return 0; vlock(); g_frozen = 1; return 1; }
+int  vfs_thaw(void)   { if (!g_frozen) return 0; g_frozen = 0; vunlock(); return 1; }
+int  vfs_frozen(void) { return g_frozen; }
 // v5.5: where C: is on the disk (vfs_grow.c)
 void vfs_partition(uint32_t *lba, uint32_t *len) { *lba = g_uses_disk ? g_part_lba : 0; *len = g_uses_disk ? g_part_len : 0; }
 // v5.5: make C: again over [lba, lba+len): format and mount (vfs_grow.c,

@@ -18,6 +18,8 @@ static int g_reboot;
 static void shutdown_task(void *arg) {
     (void)arg;
     task_sleep_ms(300);                          // let the caller's answer reach the network
+    // a backup's freeze (qga.c) must not keep the services from stopping
+    if (vfs_thaw()) kprintf("[power] C: was frozen for a backup: thawed\n");
     kprintf("[power] %s: stopping the services and programs\n", g_reboot ? "restart" : "shut down");
     services_stop_all();
     for (int round = 0; round < 60; round++) {  // up to 6 s

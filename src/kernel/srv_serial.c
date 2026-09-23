@@ -98,6 +98,9 @@ static void sign_out(const char *why) {
     if (why) { out(why); out("\r\n"); }
     kprintf("[console] %s signed out of the serial console\n", g_user);
     task_set_uid(task_current(), 0);
+    // the next person to sign in must not recall these commands
+    explicit_bzero(g_hist, sizeof(g_hist));
+    g_hist_n = g_hist_pos = 0;
     to_idle();
     out("\r\n");
 }
