@@ -47,6 +47,7 @@ struct task {
     void        *proc;              // v4.0: owning process (user tasks), else 0
     int          has_fpu;           // v4.0: save/restore the SSE/x87 state on switch
     uint32_t     uid;               // v5.4: the user its file calls act as (0 = SYSTEM)
+    int          nap;               // v5.4: sleeping in task_nap_ms(): task_wake() ends it early
     uint8_t      fx[512] __attribute__((aligned(16)));
 };
 
@@ -190,11 +191,11 @@ task_t *task_spawn_kernel(const char *name, void (*entry)(void *), void *arg) {
     *--sp = 0;                              // r15
 
     t->rsp     = (uint64_t)sp;
-    t->state   = TASK_READY;
     t->pml4_pa = g_kernel_pml4 ? g_kernel_pml4 : vmm_kernel_pml4();
     t->proc    = 0;
     t->has_fpu = 0;
-    t->uid     = 0;                         // v5.4: kernel tasks act as SYSTEM
+    t->uid     = 0;                         // v5.4: kernel tasks act as SYSTEM (set before the task can run)
+    t->state   = TASK_READY;
 
     kprintf("[sched] spawn '%s' id=%d\n", t->name, t->id);
     return t;
@@ -285,7 +286,7 @@ void task_block_current(void) {
 void task_wake(task_t *t) {
     if (!t) return;
     uint64_t fl = irq_save_cli();
-    if (t->state == TASK_BLOCKED) t->state = TASK_READY;
+    if (t->state == TASK_BLOCKED || (t->state == TASK_SLEEPING && t->nap)) t->state = TASK_READY;
     irq_restore(fl);
 }
 
@@ -436,6 +437,22 @@ void task_sleep_ms(uint32_t ms) {
     t->wake_tick = pit_ticks() + ticks;
     t->state = TASK_SLEEPING;
     sched_yield();
+}
+
+// v5.4: sleep for up to `ms`, or until task_wake() is called for this
+// task (a server waiting for any of its connections: tcp_watch()).
+void task_nap_ms(uint32_t ms) {
+    task_t *t = task_current();
+    if (!t || !g_started) { task_sleep_ms(ms); return; }
+    uint64_t ticks = ((uint64_t)ms * 100 + 999) / 1000;
+    if (ticks == 0) ticks = 1;
+    uint64_t fl = irq_save_cli();
+    t->wake_tick = pit_ticks() + ticks;
+    t->nap = 1;
+    t->state = TASK_SLEEPING;
+    irq_restore(fl);
+    sched_yield();
+    t->nap = 0;
 }
 
 void task_exit(void) {

@@ -15,7 +15,7 @@ int plat_listen(uint16_t port) {
     // A restarted daemon may find its old self still holding the port
     // for a moment (the kernel reaps the old process first): retry.
     for (int i = 0; r == 0 && i < 50; i++) {
-        r = sys_listen(fd, 8);
+        r = sys_listen(fd, 16);
         if (r == 0) return fd;
         if (r != -98) break;             // EADDRINUSE
         r = 0;

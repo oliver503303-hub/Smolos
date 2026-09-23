@@ -116,6 +116,7 @@ int64_t rfs_read(rfs_node_t *n, uint64_t off, void *buf, uint64_t len) {
 
 int64_t rfs_write(rfs_node_t *n, uint64_t off, const void *buf, uint64_t len) {
     if (!n || n->is_dir) return -1;
+    if (off > RFS_LIMIT || len > RFS_LIMIT || off + len > RFS_LIMIT) return -1;   // also keeps the doubling below from wrapping to 0
     uint64_t need = off + len;
     if (need > n->cap) {
         uint64_t nc = n->cap ? n->cap : 4096;

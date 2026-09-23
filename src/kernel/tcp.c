@@ -30,6 +30,9 @@
 #define RTX_MAX        6
 #define TIME_WAIT_TICKS 200          // 2 s
 #define SYN_RCVD_TIMEOUT 1000        // 10 s
+#define HALF_OPEN_PER_LISTENER 16    // v5.4: SYN_RCVD connections of one listener
+#define HALF_OPEN_MAX    32          // ... and of all listeners together
+#define HALF_OPEN_MIN_AGE 100        // ticks (1 s) before one may be pushed out for a new SYN
 
 #define F_FIN 0x01
 #define F_SYN 0x02
@@ -62,6 +65,7 @@ typedef struct {
     int      accepted;
     task_t  *waiter;
     uint32_t peer_mss;
+    uint64_t last_challenge; // v5.4: tick of the last challenge ACK (RFC 5961), at most 10 a second
 } conn_t;
 
 typedef struct {
@@ -275,6 +279,27 @@ int tcp_rx(uint32_t src_ip, const uint8_t *seg, uint32_t len) {
         }
         // passive open
         if (l->qn >= l->backlog) { irq_restore(irq); return 1; }     // backlog full: let them retry
+        // v5.4: half-open connections are limited per listener and in all,
+        // so a flood of SYNs cannot take every connection in the table. At
+        // the limit, a half-open connection older than a second (a real
+        // client finishes its handshake in one round trip) makes room;
+        // otherwise this SYN is dropped and the client sends it again.
+        {
+            int mine = 0, all = 0, ls = (int)(l - g_l);
+            conn_t *old_mine = 0, *old_all = 0;
+            for (int i = 0; i < TCP_MAX_CONNS; i++) {
+                conn_t *o = &g_c[i];
+                if (!o->used || o->state != TCPS_SYN_RCVD) continue;
+                all++;
+                if (!old_all || o->expire < old_all->expire) old_all = o;
+                if (o->listener == ls) { mine++; if (!old_mine || o->expire < old_mine->expire) old_mine = o; }
+            }
+            conn_t *victim = mine >= HALF_OPEN_PER_LISTENER ? old_mine : all >= HALF_OPEN_MAX ? old_all : 0;
+            if (victim) {
+                if (victim->expire - SYN_RCVD_TIMEOUT + HALF_OPEN_MIN_AGE > pit_ticks()) { irq_restore(irq); return 1; }
+                release(victim);
+            }
+        }
         c = alloc_conn();
         if (!c) { send_rst_for(src_ip, h, dlen); irq_restore(irq); return 1; }
         c->rip = src_ip; c->rport = sport; c->lport = dport;
@@ -292,8 +317,17 @@ int tcp_rx(uint32_t src_ip, const uint8_t *seg, uint32_t len) {
     }
 
     if (fl & F_RST) {
+        // v5.4 (RFC 5961 3.2): only a reset at exactly the next expected
+        // sequence number ends the connection; one elsewhere in the window
+        // gets a "challenge" ACK, which a real peer answers with an exact
+        // reset. A blind attacker must now guess the number exactly.
         if (c->state == TCPS_SYN_SENT) { if (ack == c->snd_nxt) finish(c, TCP_ECONNREFUSED); }
-        else if (seq_le(c->rcv_nxt, seq) && seq_lt(seq, c->rcv_nxt + TCP_BUF + 1)) finish(c, TCP_ECONNRESET);
+        else if (seq == c->rcv_nxt) finish(c, TCP_ECONNRESET);
+        else if (seq_lt(c->rcv_nxt, seq) && seq_lt(seq, c->rcv_nxt + TCP_BUF + 1) &&
+                 c->state != TCPS_SYN_RCVD && c->state != TCPS_CLOSED && pit_ticks() - c->last_challenge >= 10) {
+            c->last_challenge = pit_ticks();
+            send_ack(c);
+        }
         irq_restore(irq);
         return 1;
     }
@@ -589,6 +623,22 @@ int tcp_state(int cid) { conn_t *c = get(cid); return c ? c->state : TCPS_CLOSED
 int tcp_peer(int cid, uint32_t *ip, uint16_t *port) { conn_t *c = get(cid); if (!c) return -1; if (ip) *ip = c->rip; if (port) *port = c->rport; return 0; }
 int tcp_local_port(int cid) { conn_t *c = get(cid); return c ? c->lport : -1; }
 int tcp_readable(int cid) { conn_t *c = get(cid); if (!c) return -1; return c->rx_len ? (int)c->rx_len : (c->fin_rcvd || c->state == TCPS_CLOSED) ? 1 : 0; }
+// v5.4: a task that serves several connections without blocking (the
+// web server) is woken (task_wake, which also ends a task_nap_ms) when
+// this connection or listener has news. Cleared with on = 0 and when
+// the connection is released.
+void tcp_watch(int cid, int on) {
+    uint64_t irq = irq_save_cli();
+    conn_t *c = get(cid);
+    if (c) c->waiter = on ? task_current() : 0;
+    irq_restore(irq);
+}
+void tcp_listen_watch(int lid, int on) {
+    uint64_t irq = irq_save_cli();
+    listener_t *l = listener_of(lid, 0);
+    if (l) l->waiter = on ? task_current() : 0;
+    irq_restore(irq);
+}
 int tcp_writable(int cid) { conn_t *c = get(cid); if (!c) return -1; return (c->state == TCPS_ESTABLISHED || c->state == TCPS_CLOSE_WAIT) ? (int)(TCP_BUF - c->tx_len) : 0; }
 int tcp_conn_count(void) { int n = 0; for (int i = 0; i < TCP_MAX_CONNS; i++) if (g_c[i].used) n++; return n; }
 

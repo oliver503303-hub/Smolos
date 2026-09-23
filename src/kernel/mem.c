@@ -309,8 +309,9 @@ int pmm_addr_in_range(uint64_t pa) {
 // ----------------------------------------------------------------------
 // Contiguous runs. The kernel heap (kheap.c) takes 64 KiB arenas and
 // large blocks straight from here (low zone), window back-buffers take
-// theirs with the _user variant (high zone first). Frames are NOT zeroed
-// here; kheap zero-fills the payload it hands out.
+// theirs with the _user variant (high zone first, zeroed). The kernel
+// heap's frames are NOT zeroed here; kheap zero-fills the payload it
+// hands out.
 // ----------------------------------------------------------------------
 uint64_t pmm_alloc_contig(uint64_t n) {
     uint64_t flags = irq_save_cli();
@@ -324,6 +325,10 @@ uint64_t pmm_alloc_contig_user(uint64_t n) {
     uint64_t pa = zone_alloc_contig(&g_high, n);
     if (!pa) pa = zone_alloc_contig(&g_low, n);
     irq_restore(flags);
+    // v5.4: these frames are mapped into a process (window back-buffers):
+    // never hand it what an earlier owner left in them (the part of the
+    // last page past the window's pixels was not cleared before).
+    if (pa) memset(pmm_p2v(pa), 0, n * PAGE_SIZE);
     return pa;
 }
 

@@ -80,7 +80,7 @@ static int build_tcp(uint8_t *f, uint32_t src, uint16_t sport, uint16_t dport, u
     h->sport = tbs16(sport); h->dport = tbs16(dport); h->seq = tbs32(seq); h->ack = tbs32(ack);
     h->off = 5 << 4; h->flags = flags; h->win = tbs16(8192); h->check = 0; h->urg = 0;
     if (dlen > 1400) dlen = 1400;
-    memcpy(seg + 20, data, dlen);
+    if (dlen > 0) memcpy(seg + 20, data, dlen);
     if (good_sum) h->check = tbs16(tcp_csum(seg, 20 + dlen, tcp_pseudo(src, 0x0A00020F, 20 + dlen)));
     return build_ipv4(f, 6, src, 0x0A00020F, seg, 20 + dlen);
 }
@@ -131,6 +131,62 @@ static void mutate(uint8_t *f, int len) {
     }
 }
 
+// v5.4: deterministic TCP checks before the random part. A flood of SYNs
+// must not take the whole connection table (half-open ones are limited
+// and the oldest makes room after a second); a reset only counts at
+// exactly the next expected sequence number (RFC 5961), one elsewhere in
+// the window only draws a challenge ACK.
+static uint32_t last_tx_seq(void) {                    // seq of the last segment we sent (0 if it was no TCP segment)
+    if (g_last_tx_len < 14 + 40 || g_last_tx[12] != 0x08 || g_last_tx[13] != 0x00 || g_last_tx[14 + 9] != 6) return 0;
+    const uint8_t *t = g_last_tx + 14 + 20 + 4;
+    return (uint32_t)t[0] << 24 | (uint32_t)t[1] << 16 | (uint32_t)t[2] << 8 | t[3];
+}
+static int tcp_checks(void) {
+    int fails = 0;
+    uint8_t f[2048];
+    int lid = tcp_listen(8080, 16);
+    for (int i = 0; i < 500; i++) {                     // 500 SYNs from 200 addresses, nobody completes
+        int len = build_tcp(f, 0x0A000100 + (uint32_t)(i % 200) + 1, (uint16_t)(10000 + i), 8080, 1000u + (uint32_t)i, 0, 0x02, 0, 0, 1);
+        net_proto_rx(f, (uint32_t)len);
+    }
+    int half = 0, used = 0;
+    for (int i = 0; i < TCP_MAX_CONNS; i++) if (g_c[i].used) { used++; if (g_c[i].state == TCPS_SYN_RCVD) half++; }
+    if (half > HALF_OPEN_PER_LISTENER || used >= TCP_MAX_CONNS) { printf("FAIL: SYN flood: %d half-open, %d of %d used\n", half, used, TCP_MAX_CONNS); fails++; }
+    else printf("  ok   SYN flood: %d half-open, %d of %d connections used\n", half, used, TCP_MAX_CONNS);
+    // a second later a real client gets in although the flood goes on
+    g_ticks += 150;
+    for (int i = 0; i < 50; i++) {
+        int len = build_tcp(f, 0x0A000100 + (uint32_t)(i % 200) + 1, (uint16_t)(20000 + i), 8080, 5000u + (uint32_t)i, 0, 0x02, 0, 0, 1);
+        net_proto_rx(f, (uint32_t)len);
+    }
+    g_ticks += 150;
+    uint32_t cip = 0x0A000209, cseq = 777000;              // on our subnet: its MAC is learnt from the SYN
+    int len = build_tcp(f, cip, 5555, 8080, cseq, 0, 0x02, 0, 0, 1);
+    net_proto_rx(f, (uint32_t)len);
+    uint32_t sseq = last_tx_seq();
+    len = build_tcp(f, cip, 5555, 8080, cseq + 1, sseq + 1, 0x10, 0, 0, 1);
+    net_proto_rx(f, (uint32_t)len);
+    int cid = tcp_accept(lid, 0);
+    if (cid < 0 || tcp_state(cid) != TCPS_ESTABLISHED) { printf("FAIL: a real client could not connect during the flood (%d)\n", cid); fails++; }
+    else printf("  ok   a real client connects during the flood\n");
+    if (cid >= 0) {
+        uint64_t sent0 = g_sent;
+        len = build_tcp(f, cip, 5555, 8080, cseq + 1 + 100, 0, 0x04, 0, 0, 1);        // RST inside the window
+        net_proto_rx(f, (uint32_t)len);
+        if (tcp_state(cid) != TCPS_ESTABLISHED || g_sent == sent0) { printf("FAIL: an inexact reset: state %d, challenge ACK %s\n", tcp_state(cid), g_sent == sent0 ? "missing" : "sent"); fails++; }
+        else printf("  ok   an inexact reset only draws a challenge ACK\n");
+        len = build_tcp(f, cip, 5555, 8080, cseq + 1, 0, 0x04, 0, 0, 1);              // RST at exactly rcv_nxt
+        net_proto_rx(f, (uint32_t)len);
+        if (tcp_state(cid) != TCPS_CLOSED) { printf("FAIL: an exact reset did not close (state %d)\n", tcp_state(cid)); fails++; }
+        else printf("  ok   an exact reset closes the connection\n");
+        tcp_abort(cid);
+    }
+    tcp_listen_close(lid);
+    g_ticks += 2000;
+    tcp_tick();
+    return fails;
+}
+
 int main(int argc, char **argv) {
     long iters = argc > 1 ? atol(argv[1]) : 2000000;
     unsigned seed = argc > 2 ? (unsigned)atol(argv[2]) : 1;
@@ -140,6 +196,7 @@ int main(int argc, char **argv) {
     g_ip = 0x0A00020F; g_netmask = 0xFFFFFF00; g_gateway = 0x0A000202; g_dns = 0x0A000203;
     g_dhcp_state = 3;
     tcp_init();
+    if (tcp_checks()) { printf("fuzz_netproto: TCP checks failed\n"); return 1; }
     int lid = tcp_listen(80, 4);
     int cli = tcp_connect(0x0A000202, 8000, 0);       // a SYN_SENT client too
     (void)lid; (void)cli;

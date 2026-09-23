@@ -20,6 +20,7 @@
 #define VFS_SEEK_END 2
 
 #define VFS_PATH_MAX 260
+#define VFS_MAX_FILE 0xFFFFFFFFull     // the largest file (FAT32); seeks past it are refused
 #define VFS_NAME_MAX 255
 
 // errors (negative returns), same numbers as the libc errno

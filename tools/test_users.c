@@ -1,6 +1,6 @@
 // SmolOS v5.4 — host test for the account list parser (src/kernel/users_db.c).
 //
-//   gcc -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc/kernel \
+//   gcc -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc/kernel
 //       tools/test_users.c -lz -o build/test_users
 //   build/test_users [ITERATIONS] [SEED]
 //

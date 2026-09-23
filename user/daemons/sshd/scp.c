@@ -96,13 +96,19 @@ static int ieqc(char a, char b) {
     if (b >= 'A' && b <= 'Z') b = (char)(b + 32);
     return a == b;
 }
-// "*" and "?" (case does not matter, as on FAT)
+// "*" and "?" (case does not matter, as on FAT). v5.4: iterative, going
+// back only to the last "*": time grows with length x length, never
+// exponentially ("*a*a*a*a*b" against a long name froze the server).
 static int match(const char *p, const char *n) {
-    if (!*p) return !*n;
-    if (*p == '*') { for (;; n++) { if (match(p + 1, n)) return 1; if (!*n) return 0; } }
-    if (!*n) return 0;
-    if (*p == '?' || ieqc(*p, *n)) return match(p + 1, n + 1);
-    return 0;
+    const char *star = 0, *resume = 0;
+    while (*n) {
+        if (*p == '*') { star = p++; resume = n; continue; }
+        if (*p && (*p == '?' || ieqc(*p, *n))) { p++; n++; continue; }
+        if (!star) return 0;
+        p = star + 1; n = ++resume;
+    }
+    while (*p == '*') p++;
+    return !*p;
 }
 
 // ------------------------------------------------------------------ command line
