@@ -18,6 +18,8 @@ back with the same size, contents and time:
             formatting starts; the next start must finish it from the
             copy at the end of the disk
   again     a grown disk boots without growing again
+  forged    C: covers the disk's last sector (as Setup makes it) and a
+            valid-looking grow header is planted there: ignored
   web       accounts, no flag: in the web admin (headless Chromium,
             tools/storage_ui_check.js) Storage Manager shows the unused
             space; Expand C:, Restart now; the next start grows C:
@@ -153,6 +155,35 @@ def check_grown(img, mib, what):
     ok(L['last'] == b'\0' * 512, what + ': the grow header is cleared')
 
 
+def forged_case(src, out):
+    import zlib
+    img = os.path.join(out, 'forged.img')
+    prepare(src, img, users=True, flag=False)
+    before = tree(img)
+    L = layout(img)
+    ok(L['start'] + L['len'] == L['total'], 'forged: C: runs to the last sector of the disk', L)
+    # a "copy of C:" holding one planted file, and a header that is valid
+    # in every way (magic, version, SHA-256s) in the last sector
+    path = b'/system/owned.txt'
+    data = b'planted by a forged grow header\n'
+    arch = bytes([2, len(path) & 255, len(path) >> 8]) + struct.pack('<II', 0, len(data)) + path + data + b'\0'
+    last = L['total'] - 1
+    alba = last - 8
+    h = bytearray(512)
+    h[0:8] = b'SMOLGROW'
+    struct.pack_into('<IIIII', h, 8, 1, alba, len(arch), L['start'], last - L['start'])
+    h[28:60] = hashlib.sha256(arch).digest()
+    h[60:92] = hashlib.sha256(bytes(h[:60])).digest()
+    with open(img, 'r+b') as f:
+        f.seek(alba * 512); f.write(arch.ljust(8 * 512, b'\0'))
+        f.seek(last * 512); f.write(bytes(h))
+    log = boot(img, out, 'forged', 'listening on port 5000')
+    ok('interrupted grow' not in log and '[storage] formatting' not in log, 'forged: the header inside C: is ignored', log[-500:])
+    after = tree(img)
+    ok('/system/owned.txt' not in after, 'forged: nothing planted')
+    expect_same(before, after, 'forged')
+
+
 def web_case(src, out):
     import urllib.request
     img = os.path.join(out, 'web.img')
@@ -227,6 +258,10 @@ def main():
            'set-up server, asked: C: grows; the accounts load', log[-800:])
         check_grown(img, 1536, 'asked')
         expect_same(before, tree(img), 'asked', flag_gone=True)
+        # forged: C: runs to the disk's end (as Setup makes it), and a
+        # file's data in the last sector looks like a grow header with its
+        # own archive: the next start must ignore it
+        forged_case(src, out)
         # web: an Administrator presses Expand C: in Storage Manager
         web_case(src, out)
         # cut: the power fails during the grow

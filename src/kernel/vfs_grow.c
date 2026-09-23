@@ -215,8 +215,14 @@ static int rebuild(const uint8_t *arch, uint32_t abytes, uint32_t plba, uint32_t
 }
 
 // a grow that the power interrupted: finish it (before C: is mounted)
-static void recover(uint32_t disk_last, uint32_t cur_lba) {
+static void recover(uint32_t disk_last, uint32_t cur_lba, uint32_t cur_len) {
     uint8_t h[512], sum[32];
+    // The header is trusted only in a sector outside C:, which no file can
+    // reach: a grow keeps the disk's last sector out of C: before and
+    // after. On a disk where C: runs to the end (made by Setup), the last
+    // sector may hold anybody's file: a forged header there must not
+    // make the next start replace C: with the forger's files.
+    if ((uint64_t)cur_lba + cur_len > disk_last) return;
     if (ata_read_sectors(disk_last, 1, h) < 0 || memcmp(h, GROW_MAGIC, 8)) return;
     upd_sha256(h, 60, sum);
     if (memcmp(sum, h + 60, 32) || rd32(h + 8) != 1) { kprintf("[storage] the grow header at the end of the disk is damaged: ignored\n"); return; }
@@ -246,7 +252,7 @@ static void recover(uint32_t disk_last, uint32_t cur_lba) {
 // mounted, and the accounts must be read from the finished C:.
 void vfs_grow_recover(void) {
     uint32_t disk_last, lba, len;
-    if (disk_layout(&disk_last, &lba, &len) == 0) recover(disk_last, lba);
+    if (disk_layout(&disk_last, &lba, &len) == 0) recover(disk_last, lba, len);
 }
 
 void vfs_grow_at_boot(int new_server) {
