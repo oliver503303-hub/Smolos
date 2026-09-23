@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""VM integration test for the Server edition (tools/test_vm.py, v5.5).
+
+    python3 tools/test_vm.py IMG OUTDIR
+
+Boots IMG the way Proxmox does (virtio-serial with the QEMU guest agent
+port "org.qemu.guest_agent.0", an ACPI machine) and checks, as the
+hypervisor would:
+
+  1. the guest agent answers guest-sync-delimited, guest-ping,
+     guest-info, guest-get-osinfo, guest-get-host-name,
+     guest-network-get-interfaces (the address Proxmox shows),
+     guest-get-time, guest-get-timezone, guest-get-fsinfo,
+     guest-get-vcpus, guest-get-users, guest-fsfreeze-* (backups),
+     guest-fstrim; an unknown command gets CommandNotFound; broken
+     JSON gets an error and the agent keeps working;
+  2. guest-shutdown turns the VM off cleanly (QEMU exits).
+
+A second boot checks the ACPI power button: QMP system_powerdown (what
+Proxmox's "Shutdown" sends without an agent) must power the VM off.
+
+Writes OUTDIR/checks.txt; the last line reads
+"test_vm: N passed, 0 failed" when everything worked.
+"""
+import json, os, socket, sys, tempfile, time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from qemu_drive import VM  # noqa: E402
+
+passed = failed = 0
+lines = []
+
+
+def ok(cond, what, detail=''):
+    global passed, failed
+    if cond:
+        passed += 1
+        lines.append('PASS ' + what)
+    else:
+        failed += 1
+        lines.append('FAIL ' + what + (': ' + str(detail)[:300] if detail else ''))
+    print(lines[-1], flush=True)
+
+
+class Agent:
+    """A minimal QEMU guest agent client, as Proxmox's qm agent uses it."""
+
+    def __init__(self, path):
+        self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        for _ in range(100):
+            try:
+                self.s.connect(path)
+                break
+            except (FileNotFoundError, ConnectionRefusedError):
+                time.sleep(0.1)
+        self.s.settimeout(10)
+        self.buf = b''
+
+    def send_raw(self, data):
+        self.s.sendall(data)
+
+    def read_json(self, timeout=10):
+        end = time.time() + timeout
+        while True:
+            # one JSON document per line
+            nl = self.buf.find(b'\n')
+            if nl >= 0:
+                line, self.buf = self.buf[:nl], self.buf[nl + 1:]
+                line = line.strip(b'\xff \r')
+                if line:
+                    return json.loads(line)
+                continue
+            if time.time() > end:
+                raise TimeoutError('no answer from the guest agent')
+            self.s.settimeout(max(0.1, end - time.time()))
+            try:
+                d = self.s.recv(65536)
+            except socket.timeout:
+                continue
+            if not d:
+                raise EOFError('the guest agent socket closed')
+            self.buf += d
+
+    def sync(self, ident):
+        # guest-sync-delimited: the answer comes after a 0xFF byte, which
+        # also tells us everything older in the stream can be dropped
+        self.send_raw(b'\xff' + json.dumps({'execute': 'guest-sync-delimited',
+                                             'arguments': {'id': ident}}).encode() + b'\n')
+        end = time.time() + 15
+        while time.time() < end:
+            i = self.buf.find(b'\xff')
+            if i >= 0:
+                self.buf = self.buf[i + 1:]
+                r = self.read_json(max(0.5, end - time.time()))
+                if r.get('return') == ident:
+                    return True
+                continue
+            try:
+                d = self.s.recv(65536)
+            except socket.timeout:
+                continue
+            if not d:
+                raise EOFError('the guest agent socket closed')
+            self.buf += d
+        return False
+
+    def call(self, name, args=None, timeout=10):
+        msg = {'execute': name}
+        if args is not None:
+            msg['arguments'] = args
+        self.send_raw(json.dumps(msg).encode() + b'\n')
+        return self.read_json(timeout)
+
+
+def agent_boot(img, out):
+    d = tempfile.mkdtemp(prefix='sg')
+    sock = os.path.join(d, 'qga.sock')
+    vm = VM(img, os.path.join(out, 'agent'), extra=[
+        '-chardev', f'socket,path={sock},server=on,wait=off,id=qga0',
+        '-device', 'virtio-serial-pci',
+        '-device', 'virtserialport,chardev=qga0,name=org.qemu.guest_agent.0'])
+    vm.start()
+    try:
+        vm.wait_serial('[qga] guest agent', 90)
+        ok(True, 'the guest agent found its virtio-serial port')
+        a = Agent(sock)
+        ok(a.sync(4242), 'guest-sync-delimited answers with the id')
+        r = a.call('guest-ping')
+        ok(r == {'return': {}}, 'guest-ping', r)
+        r = a.call('guest-info')
+        cmds = {c.get('name') for c in r.get('return', {}).get('supported_commands', [])}
+        ok('version' in r.get('return', {}) and {'guest-ping', 'guest-shutdown',
+                                                 'guest-network-get-interfaces'} <= cmds,
+           'guest-info lists the version and commands', r)
+        r = a.call('guest-get-osinfo')
+        oi = r.get('return', {})
+        ok(oi.get('id') == 'smolos' and 'SmolOS' in oi.get('pretty-name', '')
+           and oi.get('machine') == 'x86_64', 'guest-get-osinfo', r)
+        r = a.call('guest-get-host-name')
+        ok(isinstance(r.get('return', {}).get('host-name'), str)
+           and r['return']['host-name'] != '', 'guest-get-host-name', r)
+        # the address Proxmox shows in the VM summary
+        r = a.call('guest-network-get-interfaces')
+        addrs = []
+        for itf in r.get('return', []):
+            for ad in itf.get('ip-addresses', []):
+                addrs.append((itf.get('name'), ad.get('ip-address-type'),
+                              ad.get('ip-address'), ad.get('prefix')))
+        ok(any(t == 'ipv4' and a_ == '10.0.2.15' and p == 24 for _, t, a_, p in addrs),
+           'guest-network-get-interfaces shows 10.0.2.15/24', r)
+        ok(any(t == 'ipv4' and a_ == '127.0.0.1' for _, t, a_, p in addrs),
+           'guest-network-get-interfaces shows the loopback', r)
+        hw = [i.get('hardware-address', '') for i in r.get('return', [])]
+        ok(any(len(h) == 17 and h.count(':') == 5 and h != '00:00:00:00:00:00' for h in hw),
+           'the network card has its MAC address', r)
+        r = a.call('guest-get-time')
+        t = r.get('return')
+        ok(isinstance(t, int) and abs(t / 1e9 - time.time()) < 36 * 3600,
+           'guest-get-time is nanoseconds near now', r)
+        r = a.call('guest-get-timezone')
+        ok(isinstance(r.get('return', {}).get('offset'), int), 'guest-get-timezone', r)
+        r = a.call('guest-get-fsinfo')
+        fs = r.get('return', [])
+        ok(isinstance(fs, list) and fs and fs[0].get('type') == 'vfat'
+           and fs[0].get('total-bytes', 0) > 0, 'guest-get-fsinfo shows C:', r)
+        r = a.call('guest-get-vcpus')
+        ok(r.get('return') and r['return'][0].get('online') is True, 'guest-get-vcpus', r)
+        r = a.call('guest-get-users')
+        ok(isinstance(r.get('return'), list), 'guest-get-users', r)
+        # what a Proxmox backup does around its snapshot
+        r = a.call('guest-fsfreeze-status')
+        ok(r.get('return') == 'thawed', 'guest-fsfreeze-status', r)
+        r = a.call('guest-fsfreeze-freeze')
+        ok(isinstance(r.get('return'), int), 'guest-fsfreeze-freeze', r)
+        r = a.call('guest-fsfreeze-status')
+        ok(r.get('return') in ('frozen', 'thawed'), 'guest-fsfreeze-status while frozen', r)
+        r = a.call('guest-fsfreeze-thaw')
+        ok(isinstance(r.get('return'), int), 'guest-fsfreeze-thaw', r)
+        r = a.call('guest-fstrim')
+        ok('return' in r, 'guest-fstrim', r)
+        r = a.call('guest-exec', {'path': '/bin/sh'})
+        ok(r.get('error', {}).get('class') == 'CommandNotFound',
+           'guest-exec is not offered (CommandNotFound)', r)
+        r = a.call('no-such-command')
+        ok(r.get('error', {}).get('class') == 'CommandNotFound',
+           'an unknown command gets CommandNotFound', r)
+        # rubbish must not stop the agent
+        a.send_raw(b'{"execute": ' + b'x' * 3000 + b'\n')
+        a.send_raw(b'\x00\x01\x02 not json at all }}}\n')
+        a.send_raw(b'{"execute": "guest-ping", "arguments": {"a": "\\u00' + b'\n')
+        ok(a.sync(777), 'the agent still syncs after broken JSON')
+        r = a.call('guest-ping')
+        ok(r == {'return': {}}, 'guest-ping after broken JSON', r)
+        # a long burst, as polling does
+        good = 0
+        for i in range(50):
+            if a.call('guest-ping') == {'return': {}}:
+                good += 1
+        ok(good == 50, '50 pings in a row', good)
+        ok('[fault]' not in vm.serial() and 'panic' not in vm.serial().lower(),
+           'no kernel fault while the agent worked')
+        # the hypervisor's "Shutdown" with the agent: no answer, the VM goes off
+        a.send_raw(json.dumps({'execute': 'guest-shutdown'}).encode() + b'\n')
+        t0 = time.time()
+        while vm.proc.poll() is None and time.time() - t0 < 60:
+            time.sleep(0.2)
+        ok(vm.proc.poll() is not None, 'guest-shutdown powers the VM off',
+           vm.serial()[-400:])
+        ok('shutting down' in vm.serial().lower() or 'power' in vm.serial().lower(),
+           'the shutdown was the clean one', vm.serial()[-400:])
+    finally:
+        with open(os.path.join(out, 'agent-serial.log'), 'w') as f:
+            f.write(vm.serial())
+        vm.stop()
+
+
+def button_boot(img, out):
+    vm = VM(img, os.path.join(out, 'button'))
+    vm.start()
+    try:
+        vm.wait_serial('[acpi] power button ready', 90)
+        ok(True, 'the ACPI power button is ready')
+        vm.wait_serial('listening on port 5000', 60)
+        time.sleep(2)
+        vm.cmd('system_powerdown')
+        t0 = time.time()
+        while vm.proc.poll() is None and time.time() - t0 < 60:
+            time.sleep(0.2)
+        ok(vm.proc.poll() is not None, 'system_powerdown (the power button) powers the VM off',
+           vm.serial()[-400:])
+        ok('power button was pressed' in vm.serial(), 'the guest saw the button press')
+    finally:
+        with open(os.path.join(out, 'button-serial.log'), 'w') as f:
+            f.write(vm.serial())
+        vm.stop()
+
+
+def main():
+    img, out = sys.argv[1], sys.argv[2]
+    os.makedirs(out, exist_ok=True)
+    for step in (agent_boot, button_boot):
+        try:
+            step(img, out)
+        except Exception as e:  # a wait that never matched, a dead socket...
+            ok(False, step.__name__, repr(e))
+    lines.append('test_vm: %d passed, %d failed' % (passed, failed))
+    print(lines[-1])
+    with open(os.path.join(out, 'checks.txt'), 'w') as f:
+        f.write('\n'.join(lines) + '\n')
+    return 0 if failed == 0 else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

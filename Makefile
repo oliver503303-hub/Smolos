@@ -111,6 +111,8 @@ DESKTOP_C := $(SRC)/kernel/wm.c \
              $(SRC)/kernel/netcfg.c \
              $(SRC)/kernel/mdns.c \
              $(SRC)/kernel/shutdown.c \
+             $(SRC)/kernel/acpi.c \
+             $(SRC)/kernel/qga.c \
              $(wildcard $(SRC)/kernel/app_*.c) \
              $(wildcard $(SRC)/kernel/asset_*.c)
 

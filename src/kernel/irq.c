@@ -26,6 +26,16 @@ void irq_dispatch(isr_frame_t *f) {
     if (irq == 15 && !(pic_isr(1) & 0x80)) { outb(0x20, 0x20); return; }
 
     rand_add_irq(irq);          // v5.1: interrupt timing feeds the entropy pool
+#ifndef PIHOLE_BUILD
+    // v5.5: the ACPI power button (SCI, usually IRQ 9, may share its line)
+    extern int acpi_sci_irq(void);
+    extern void acpi_sci(void);
+    if (irq == acpi_sci_irq()) acpi_sci();
+    // v5.5: the guest agent's virtio-serial (polled; clear its line)
+    extern int qga_irq(void);
+    extern void qga_isr(void);
+    if (irq == qga_irq()) qga_isr();
+#endif
 
     switch (irq) {
         case 0:                 // PIT

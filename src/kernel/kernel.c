@@ -311,6 +311,10 @@ void kmain(boot_info_t *bi) {
 #else
     netcfg_init();                // v5.5: DHCP or a fixed address, the fallback address, mDNS (C:\\system\\network.cfg)
     services_init();              // v5.0: network services (off by default) from C:\\system\\services.cfg
+    extern void acpi_init(void);
+    acpi_init();                  // v5.5: the hypervisor's Shutdown (ACPI power button) shuts down cleanly
+    extern void qga_init(void);
+    qga_init();                   // v5.5: the QEMU guest agent (Proxmox shows the address, shuts down through it)
 #ifdef SERVER_BUILD
     // v5.5: the screen shows the web admin's address; the desktop only
     // when an Administrator turned it on

@@ -27,6 +27,8 @@ script lines:
     host <cmd>                   run a host shell command in the outdir (output in host.log)
     shot <name>                  screenshot -> OUTDIR/<name>.png
     regs                         dump registers
+    qmp <command>                a QMP command without arguments (system_powerdown = the power button)
+    waitexit <sec>               the guest must turn the VM off within that time (ends the script)
 """
 import json, os, socket, subprocess, sys, tempfile, time
 
@@ -302,6 +304,20 @@ def run_script(vm, lines):
             print('  ->', vm.shot(rest))
         elif op == 'regs':
             print(vm.regs())
+        elif op == 'qmp':
+            # v5.5: a QMP command without arguments, e.g. system_powerdown
+            # (the hypervisor's ACPI power button)
+            print('  ->', vm.cmd(rest.strip()))
+        elif op == 'waitexit':
+            # v5.5: the guest must turn the machine off within the time
+            t0 = time.time()
+            while vm.proc.poll() is None:
+                if time.time() - t0 > float(rest):
+                    raise TimeoutError('the VM did not power off within %s s' % rest)
+                time.sleep(0.2)
+            print('  -> QEMU exited with', vm.proc.returncode)
+            vm.exited = True
+            return
         elif op == 'host':
             # run a host shell command while the VM runs (cwd = outdir);
             # its output goes to <outdir>/host.log
