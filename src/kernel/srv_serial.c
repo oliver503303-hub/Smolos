@@ -18,6 +18,7 @@
 #include "net.h"
 #include "users.h"
 #include "cmdshell.h"
+#include "services.h"
 #include "smolos/version.h"
 
 void serial_quiet(int on);
@@ -261,6 +262,14 @@ static void con_task(void *arg) {
     (void)arg;
     for (;;) {
         task_sleep_ms(POLL_MS);
+        if (services_get("serial") != 1) {
+            // switched off (Control Panel > Terminal & SSH): end a session,
+            // and let what is typed go by
+            if (g_state == S_SHELL) sign_out("\r\nThe serial console was turned off.");
+            else if (g_state != S_IDLE) { out("\r\n"); to_idle(); }
+            while (serial_rx() >= 0) { }
+            continue;
+        }
         int ch, k = 0;
         while (k < 512 && (ch = serial_rx()) >= 0) { k++; on_byte((uint8_t)ch); }
         uint64_t idle = pit_ticks() - g_last;

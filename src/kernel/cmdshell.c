@@ -384,11 +384,11 @@ static void run_locked(cmd_ctx_t *c, char *line) {
         if (!n) cmd_out(c, "  (no listeners or connections)");
     } else if (!strcmp(argv[0], "services")) {
 #ifdef SERVER_BUILD
-        static const char *names[] = { "icmp", "http", "https", "ntp", "smb", "ssh", "webadmin" };
-        const int nnames = 7;
+        static const char *names[] = { "icmp", "http", "https", "ntp", "smb", "ssh", "webadmin", "serial", "qga" };
+        const int nnames = 9;
 #else
-        static const char *names[] = { "icmp", "http", "https", "ntp", "smb", "ssh" };
-        const int nnames = 6;
+        static const char *names[] = { "icmp", "http", "https", "ntp", "smb", "ssh", "qga" };
+        const int nnames = 7;
 #endif
         if (argc == 2 && !strcmp(argv[1], "config")) {
             // v5.5: key=value lines for the web admin
@@ -421,7 +421,11 @@ static void run_locked(cmd_ctx_t *c, char *line) {
             int r = services_set(argv[1], on);
             if (r == SERVICES_EDENIED) cmd_out(c, DENIED);
             else if (r == -2) cmd_out(c, "that service is not included in this version");
-            else if (r < 0) cmd_out(c, "unknown service (icmp, http, https, ntp, smb, ssh)");
+            else if (r < 0) cmd_out(c, "unknown service (icmp, http, https, ntp, smb, ssh, qga"
+#ifdef SERVER_BUILD
+                                       ", webadmin, serial"
+#endif
+                                       ")");
             else cmd_out(c, "saved to C:\\system\\services.cfg");
         } else if (argc == 2 && !strcmp(argv[1], "ntpserver")) {
             cmd_out(c, "usage: services ntpserver <host[:port]>");

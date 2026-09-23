@@ -198,6 +198,8 @@ static long host_update(const char *line, char *out, size_t cap) {
 }
 
 static int g_grow;                         // v5.5: "disk grow" asked (host stand-in)
+static const char *const g_svc_names[] = { "icmp", "http", "https", "ntp", "smb", "ssh", "webadmin", "serial", "qga", 0 };
+static int g_svc[] = { 1, 0, 0, 0, 0, 0, 1, 1, 1 };
 long plat_shell(const char *line, char *out, size_t cap, char *cwd) {
     long n = 0;
     if (!strncmp(line, "update check ", 13) || !strncmp(line, "update apply ", 13)) {
@@ -218,7 +220,24 @@ long plat_shell(const char *line, char *out, size_t cap, char *cwd) {
     else if (!strcmp(line, "disk")) n = snprintf(out, cap, "model=QEMU HARDDISK\ndisk_bytes=1073741824\nc_start=3145728\nc_bytes=13631488\nc_total=13404160\nc_free=9000000\nafter_c=1056964096\ngrow_possible=1\ngrow_to=1070595584\ngrow_pending=%d\nvolume=FAT32 on IDE disk\n", g_grow);
     else if (!strcmp(line, "disk grow")) { g_grow = 1; n = snprintf(out, cap, "C: grows to 1021 MiB at the next restart.\n"); }
     else if (!strcmp(line, "disk grow off")) { g_grow = 0; n = snprintf(out, cap, "C: will not be grown.\n"); }
-    else if (!strcmp(line, "services config")) n = snprintf(out, cap, "icmp=1\nicmp_status=answering ping\nhttp=0\nhttp_status=off\nhttps=0\nhttps_status=off\nntp=0\nntp_status=off\nntp_server=pool.ntp.org\nsmb=0\nsmb_status=off\nssh=0\nssh_status=off\nwebadmin=1\nwebadmin_status=on\ntz=0\n");
+    else if (!strcmp(line, "services config")) {
+        n = 0;
+        for (int i = 0; g_svc_names[i]; i++)
+            n += snprintf(out + n, cap - (size_t)n, "%s=%d\n%s_status=%s\n", g_svc_names[i], g_svc[i], g_svc_names[i], g_svc[i] ? "on" : "off");
+        n += snprintf(out + n, cap - (size_t)n, "ntp_server=pool.ntp.org\ntz=0\n");
+    }
+    else if (!strncmp(line, "services ", 9) && strchr(line + 9, ' ')) {
+        // "services NAME on|off" (v5.5 stand-in; Administrators only, as in the kernel)
+        char nm[16] = ""; const char *sp = strchr(line + 9, ' ');
+        size_t l = (size_t)(sp - (line + 9)); if (l >= sizeof(nm)) l = sizeof(nm) - 1;
+        memcpy(nm, line + 9, l); nm[l] = 0;
+        int i = 0; while (g_svc_names[i] && strcmp(g_svc_names[i], nm)) i++;
+        load_accounts();
+        int k = (int)g_cur_uid - 1000;
+        if (!g_svc_names[i]) n = snprintf(out, cap, "unknown service\n");
+        else if (!(g_cur_uid == 0 || (k >= 0 && k < g_nacct && g_acct[k].admin))) n = snprintf(out, cap, "Access is denied: only an Administrator can do that.\n");
+        else { g_svc[i] = !strcmp(sp + 1, "on"); n = snprintf(out, cap, "saved to C:\\system\\services.cfg\n"); }
+    }
     else n = snprintf(out, cap, "unknown command: %s (try 'help')\n", line);
     if (n > (long)cap) n = (long)cap;
     return n;

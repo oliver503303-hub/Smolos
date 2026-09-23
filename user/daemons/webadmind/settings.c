@@ -244,7 +244,7 @@ void api_settings_set(conn_t *c, session_t *s) {
         return;
     }
     if (!strcmp(sec, "services")) {
-        static const char *const names[] = { "ssh", "smb", "http", "https", "icmp", "ntp", 0 };
+        static const char *const names[] = { "ssh", "smb", "http", "https", "icmp", "ntp", "serial", "qga", 0 };
         int changed = 0;
         for (int i = 0; names[i]; i++) {
             if (form_get(body, names[i], v, sizeof(v)) != 1) continue;

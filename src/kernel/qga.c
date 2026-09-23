@@ -427,8 +427,9 @@ static void qga_task(void *arg) {
             notify(2);
         }
         if (!g_port_ready) continue;
+        int on = services_get("qga") == 1;                 // (off: the hypervisor sees no agent)
         while ((b = vq_get(&g_prx, &len)) != 0) {
-            if (len <= RXBUF) feed(b, len);
+            if (on && len <= RXBUF) feed(b, len);
             vq_put(&g_prx, b, RXBUF, 1);
             notify(rxq(g_port));
         }

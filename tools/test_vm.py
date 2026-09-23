@@ -220,6 +220,37 @@ def agent_boot(img, out):
         vm.stop()
 
 
+def agent_off_boot(img, out):
+    """services.cfg with qga=0 (Hardware & Power's switch): no answer"""
+    import shutil, subprocess
+    oimg = os.path.join(out, 'agent-off.img')
+    shutil.copy(img, oimg)
+    subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fatput.py'), oimg, 'system/',
+                    'system/services.cfg:"icmp=1\\nwebadmin=1\\nqga=0\\n"'], check=True, stdout=subprocess.DEVNULL)
+    d = tempfile.mkdtemp(prefix='sg')
+    sock = os.path.join(d, 'qga.sock')
+    vm = VM(oimg, os.path.join(out, 'agent-off'), extra=[
+        '-chardev', f'socket,path={sock},server=on,wait=off,id=qga0',
+        '-device', 'virtio-serial-pci',
+        '-device', 'virtserialport,chardev=qga0,name=org.qemu.guest_agent.0'])
+    vm.start()
+    try:
+        vm.wait_serial('[qga] guest agent', 90)
+        a = Agent(sock)
+        a.send_raw(b'\xff' + json.dumps({'execute': 'guest-sync-delimited', 'arguments': {'id': 5}}).encode() + b'\n')
+        a.s.settimeout(1)
+        got = b''
+        t0 = time.time()
+        while time.time() - t0 < 6:
+            try:
+                got += a.s.recv(4096)
+            except socket.timeout:
+                pass
+        ok(got == b'' and 'qga=0' not in vm.serial(), 'the guest agent switched off does not answer', got[:100])
+    finally:
+        vm.stop()
+
+
 def button_boot(img, out):
     vm = VM(img, os.path.join(out, 'button'))
     vm.start()
@@ -395,6 +426,22 @@ def serial_boot(img, out):
         ok('SmolOS 5' not in got and 'login: ' in got, 'after signing out commands need a new sign-in', got)
         t.send('\x04')
         time.sleep(1)
+        # Control Panel's switch, here from the console itself: the session ends
+        t.drop()
+        t.send('\r')
+        t.expect('login: ')
+        t.send('Oliver\r')
+        t.expect('Password: ')
+        t.send('secret\r')
+        t.expect(P, 20)
+        t.send('services serial off\r')
+        got = t.expect('The serial console was turned off.', 20)
+        ok('saved' in got, 'services serial off: the session ends', got[-200:])
+        time.sleep(0.5)
+        t.drop()
+        t.send('\r')
+        got = t.quiet_for(2)
+        ok('login:' not in got, 'switched off: Enter shows no sign-in prompt', got)
         ok('[fault]' not in vm.serial() and 'panic' not in vm.serial().lower(), 'no kernel fault on the serial console')
     finally:
         vm.stop()
@@ -546,7 +593,7 @@ def update_boot(img, out):
 def main():
     img, out = sys.argv[1], sys.argv[2]
     os.makedirs(out, exist_ok=True)
-    for step in (agent_boot, button_boot, serial_boot, noserial_boot, update_boot):
+    for step in (agent_boot, agent_off_boot, button_boot, serial_boot, noserial_boot, update_boot):
         try:
             step(img, out)
         except Exception as e:  # a wait that never matched, a dead socket...

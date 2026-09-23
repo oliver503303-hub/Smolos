@@ -351,6 +351,16 @@ def run(root):
         ok('apply: installed (the host stand-in removes the file)', r.status == 200 and r.json.get('ok') and r.json.get('version') == '5.5'
            and not os.path.exists(os.path.join(root, 'system/update.sup')), (r.status, r.body[:200]))
 
+    print('== services switches (Package Center, Security, Terminal & SSH, Hardware & Power)')
+    sv = api('settings').json.get('services', {})
+    ok('the settings carry serial and qga (on by default)', sv.get('serial') == '1' and sv.get('qga') == '1', sv)
+    r = api('settings', {'section': 'services', 'serial': '0', 'qga': '0'})
+    sv = api('settings').json.get('services', {})
+    ok('the serial console and the guest agent switched off', r.status == 200 and sv.get('serial') == '0' and sv.get('qga') == '0', (r.status, sv))
+    r = api('settings', {'section': 'services', 'serial': '1', 'qga': '1', 'icmp': '1'})
+    sv = api('settings').json.get('services', {})
+    ok('... and on again', r.status == 200 and sv.get('serial') == '1' and sv.get('qga') == '1', (r.status, sv))
+
     print('== Storage Manager (disk)')
     r = api('settings')
     d = r.json.get('disk', {}) if r.status == 200 else {}

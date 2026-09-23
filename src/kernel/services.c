@@ -22,7 +22,9 @@
 #else
 #define WEBADMIN_DEFAULT 0
 #endif
-static struct { int http, ntp, icmp, smb, ssh, https, webadmin; char ntp_server[64]; int loaded; } g = { 0, 0, 1, 0, 0, 0, WEBADMIN_DEFAULT, "pool.ntp.org", 0 };
+// v5.5: serial (the serial console's sign-in) and qga (the QEMU guest
+// agent) are switched here too, both on by default
+static struct { int http, ntp, icmp, smb, ssh, https, webadmin; char ntp_server[64]; int loaded; int serial, qga; } g = { 0, 0, 1, 0, 0, 0, WEBADMIN_DEFAULT, "pool.ntp.org", 0, 1, 1 };
 
 extern void ntp_set_enabled(int on);
 extern void ntp_set_tz(int minutes);
@@ -44,6 +46,8 @@ static void parse(const char *text) {
                 else if (!strcmp(line, "ssh")) g.ssh = v[0] == '1';
                 else if (!strcmp(line, "https")) g.https = v[0] == '1';
                 else if (!strcmp(line, "webadmin")) g.webadmin = v[0] == '1';
+                else if (!strcmp(line, "serial")) g.serial = v[0] == '1';
+                else if (!strcmp(line, "qga")) g.qga = v[0] == '1';
                 else if (!strcmp(line, "tz")) {                    // v5.5: minutes east of UTC
                     int neg = v[0] == '-', m = 0;
                     for (const char *q = v + (v[0] == '-' || v[0] == '+'); *q >= '0' && *q <= '9' && m < 100000; q++) m = m * 10 + (*q - '0');
@@ -58,9 +62,9 @@ static void parse(const char *text) {
 }
 
 int services_save(void) {
-    char buf[320];
-    ksnprintf(buf, sizeof(buf), "# SmolOS network services (1 = on)\nicmp=%d\nhttp=%d\nhttps=%d\nntp=%d\nntp_server=%s\nsmb=%d\nssh=%d\nwebadmin=%d\ntz=%d\n",
-              g.icmp, g.http, g.https, g.ntp, g.ntp_server, g.smb, g.ssh, g.webadmin, ntp_tz());
+    char buf[360];
+    ksnprintf(buf, sizeof(buf), "# SmolOS network services (1 = on)\nicmp=%d\nhttp=%d\nhttps=%d\nntp=%d\nntp_server=%s\nsmb=%d\nssh=%d\nwebadmin=%d\ntz=%d\nserial=%d\nqga=%d\n",
+              g.icmp, g.http, g.https, g.ntp, g.ntp_server, g.smb, g.ssh, g.webadmin, ntp_tz(), g.serial, g.qga);
     uint32_t old = cred_enter_system();              // v5.4: the kernel's own file
     vfs_mkdir_p("/system");
     int r = vfs_write_file(CFG_PATH, buf, strlen(buf)) < 0 ? -1 : 0;
@@ -141,6 +145,8 @@ int services_get(const char *name) {
     if (!strcmp(name, "ssh")) return g.ssh;
     if (!strcmp(name, "https")) return g.https;
     if (!strcmp(name, "webadmin")) return g.webadmin;
+    if (!strcmp(name, "serial")) return g.serial;
+    if (!strcmp(name, "qga")) return g.qga;
     return -1;
 }
 int services_available(const char *name) {
@@ -155,6 +161,8 @@ int services_set(const char *name, int on) {
     if (!strcmp(name, "http")) g.http = on;
     else if (!strcmp(name, "ntp")) g.ntp = on;
     else if (!strcmp(name, "icmp")) g.icmp = on;
+    else if (!strcmp(name, "serial")) g.serial = on;
+    else if (!strcmp(name, "qga")) g.qga = on;
     else if (!strcmp(name, "smb") || !strcmp(name, "ssh") || !strcmp(name, "https") || !strcmp(name, "webadmin")) {
         if (!services_available(name)) return -2;       // program missing from the app pack
         if (!strcmp(name, "smb")) g.smb = on; else if (!strcmp(name, "ssh")) g.ssh = on;
@@ -184,6 +192,8 @@ const char *services_status(const char *name) {
     if (!strcmp(name, "http")) return httpd_status();
     if (!strcmp(name, "ntp")) return ntp_status();
     if (!strcmp(name, "icmp")) return g.icmp ? "answering ping (visible on LAN scans)" : "ignoring ping";
+    if (!strcmp(name, "serial")) return g.serial ? "on: Administrators can sign in on the serial port" : "off";
+    if (!strcmp(name, "qga")) return g.qga ? "on: answering the hypervisor's guest agent" : "off";
     daemon_t *d = daemon_of(name);
     if (!d) return "unknown service";
     if (!daemon_present(d)) return "not included in this build";

@@ -241,6 +241,7 @@ CP_PAGES.terminal = (m, st) => {
   const port = input(ssh.port || '22', { type: 'number', min: 1, max: 65535 });
   const pwl = sw(ssh.password_login !== '0');
   const max = input(ssh.max_sessions || '4', { type: 'number', min: 1, max: 8 });
+  const serial = sw(svc.serial !== '0');
   m.append(h('h2', 'Terminal & SSH'), h('p.desc', 'Log on to this server with SSH (any account with a password), and copy files with sftp or scp. Keys go in C:\\Users\\name\\.ssh\\authorized_keys.'),
     section('SSH',
       setrow('Enable SSH service', statusText(svc.ssh_status), on),
@@ -252,7 +253,12 @@ CP_PAGES.terminal = (m, st) => {
         const ok = await saveSection({ section: 'ssh', port: port.value, password_login: swVal(pwl), max_sessions: max.value });
         if (ok) await saveSection({ section: 'services', ssh: swVal(on) });
         CP_reload();
-      })));
+      })),
+    // v5.5: the serial console (COM1): Proxmox's Console > xterm.js, qm terminal, virsh console
+    section('Serial console',
+      setrow('Allow sign-in on the serial port', 'Administrators sign in with their password on the VM\'s serial port (Proxmox: add a Serial Port, then Console > xterm.js). The kernel log is written there too.', serial),
+      h('p.hint', statusText(svc.serial_status || '')),
+      applyBar(async () => { await saveSection({ section: 'services', serial: swVal(serial) }); CP_reload(); })));
 };
 
 CP_PAGES.info = async (m) => {
@@ -333,13 +339,19 @@ CP_PAGES.regional = (m, st) => {
 
 CP_PAGES.power = (m, st) => {
   const desk = sw(st.services.desktop === '1');
+  const qga = sw(st.services.qga !== '0');
   m.append(h('h2', 'Hardware & Power'), h('p.desc', 'The server\'s own screen and turning it off.'),
     section('Screen', setrow('Show the desktop on the server\'s screen', 'Off: the screen shows the address of this web admin. On: the SmolOS desktop with its Welcome screen (starts at once; turning it off takes effect after a restart).', desk),
       applyBar(async () => { await saveSection({ section: 'desktop', on: swVal(desk) }); })),
     section('Power',
       setrow('Restart', 'Stops every service and program, then starts again.', h('button.btn', { type: 'button', onclick: () => power('restart') }, 'Restart')),
       setrow('Shut down', 'Stops every service and program, then turns the server off.', h('button.btn.danger', { type: 'button', onclick: () => power('shutdown') }, 'Shut down')),
-      h('p.hint', 'The hypervisor\'s Shutdown button (ACPI) and the QEMU guest agent do the same.')));
+      h('p.hint', 'The hypervisor\'s Shutdown button (ACPI) and the QEMU guest agent do the same.')),
+    // v5.5: the QEMU guest agent (virtio-serial port org.qemu.guest_agent.0)
+    section('Virtual machine',
+      setrow('Answer the QEMU guest agent', 'With the agent on in Proxmox (Options > QEMU Guest Agent) Proxmox shows this server\'s address, shuts it down cleanly and freezes the disk for backups. The agent never runs programs or changes files.', qga),
+      h('p.hint', statusText(st.services.qga_status || '')),
+      applyBar(async () => { await saveSection({ section: 'services', qga: swVal(qga) }); CP_reload(); })));
 };
 
 CP_PAGES.update = (m, st) => {
