@@ -33,6 +33,7 @@ void     net_proto_tick(void);             // called ~10 Hz from net task
 void     net_proto_rx(const uint8_t *frame, uint32_t len);
 
 uint32_t net_local_ip(void);               // 0 until DHCP completes
+int      net_rx_loopback(void);            // v5.2: the frame being handled came from our own loopback queue
 uint32_t net_gateway_ip(void);
 uint32_t net_subnet(void);
 uint32_t net_dns_ip(void);

@@ -17,6 +17,7 @@
 
 extern void notepad_open_file(const char *name);
 extern void hexview_open_file(const char *name);
+extern void browser_open_file(const char *name);
 
 typedef struct { char name[64]; uint64_t size; uint32_t mtime; uint8_t is_dir; } ex_item_t;
 
@@ -102,6 +103,15 @@ static void ex_open(window_t *w, ex_state_t *s, int idx) {
     }
     char disp[VFS_PATH_MAX + 4];
     vfs_display(path, disp, sizeof(disp));               // "C:\folder\file" in the app's title
+    // v5.2: web pages and pictures open in the Web Browser
+    const char *dot = 0;
+    for (const char *q = it->name; *q; q++) if (*q == '.') dot = q;
+    static const char *const web[] = { ".html", ".htm", ".png", ".jpg", ".jpeg", ".gif", ".bmp", 0 };
+    for (int i = 0; dot && web[i]; i++) {
+        const char *a = dot, *b = web[i];
+        while (*a && *b && (*a | 32) == *b) { a++; b++; }
+        if (!*a && !*b) { browser_open_file(disp); return; }
+    }
     if (file_looks_like_text(path)) notepad_open_file(disp);
     else hexview_open_file(disp);
 }

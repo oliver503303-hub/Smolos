@@ -924,3 +924,77 @@ log in to. The rules they follow:
 - **Timeouts compare time safely.** Both servers first computed
   `now - t` with `t` read after `now`, which wrapped around and closed
   fresh connections as "idle for 15 minutes"; `since()` clamps it.
+
+## v5.2 — a browser that reads the internet, and HTTPS hosting
+
+The browser is the first SmolOS program that parses data from anywhere
+on the internet: HTML, pictures, compressed bodies, cookies, TLS
+records. The HTTPS server is the second login-free service. The rules:
+
+- **TLS is not home-made either.** Both use BearSSL (`lib/bearssl`,
+  upstream git 7bea48e = the 0.6 release plus its 39 later fixes,
+  files unchanged; `lib/bearssl/SMOLOS.txt` says how to check). It is
+  small, has no dynamic allocation, and is constant-time; its own test
+  programs (testcrypto, testx509) pass on the host. It speaks TLS 1.2
+  only: that is the honest limit, the browser says so when a server
+  wants 1.3.
+- **Only strong TLS 1.2.** The browser offers ECDHE with AES-GCM or
+  ChaCha20-Poly1305 first, then ECDHE/RSA with AES-CBC-SHA2/SHA1 for
+  old servers; never RC4, 3DES, export or NULL suites, never SSL 3 /
+  TLS 1.0 / 1.1. The server offers only ECDHE with AES-GCM or
+  ChaCha20-Poly1305 (forward secrecy, AEAD); checked with
+  `openssl s_client` for every cipher OpenSSL knows.
+- **Certificates are checked, and trust is explicit.** Chains end at
+  Mozilla's 121 roots (curl's `cacert.pem`, `lib/certs/README.txt`
+  has its checksum and the cross-check) or at a certificate the user
+  put into `C:\system\certs`. The date comes from the RTC; the host
+  name from the URL (SNI + name check). The only error a user can
+  override is "no trusted authority" — and only from the warning page,
+  whose links carry a random one-time token (a web page cannot link to
+  "continue anyway"). Expired, wrong-name, bad-signature errors cannot
+  be overridden. "Continue" lasts for the window; "always trust"
+  saves the certificate itself into `C:\system\certs`. Adding a root
+  drops the TLS session cache so no resumed session skips a check.
+- **Never build TLS from the host.** The CA list is taken from curl's
+  published bundle, never from the build machine: the sandbox this was
+  built in has TLS-intercepting proxy roots in its system store, and
+  shipping those would let that proxy read every SmolOS connection.
+- **Everything from the network is bounded.** Pages and pictures stop
+  at 8 MiB / 4 MiB, downloads at 256 MiB (streamed to disk), headers at
+  64 KiB, a gzip body inflates into a buffer that never exceeds the
+  page limit, pictures larger than 4096x4096 are refused before any
+  memory is reserved and all pictures of one page share a 96 MiB
+  budget. The HTML tree is capped at 250 000 nodes and depth 200, the
+  layout at 400 000 boxes and 5 nested tables. Every network wait has
+  a timeout and a Stop button; a picture server that does not answer
+  is not asked again for that page.
+- **Parsers were fuzzed with sanitizers.** The browser's portable code
+  (URL, cookies, HTTP, TLS glue, HTML, layout, pictures, gzip) builds
+  on Linux (`tools/test_browser.sh`): 83 unit checks (all RFC 3986
+  resolution examples, cookie domain/secure rules, entities, UTF-8)
+  and 2 000 000 mutated inputs under ASan + UBSan without a report.
+  stb_image's JPEG decoder overflows `int` on corrupt data; its file is
+  built with `-fwrapv` so that is defined behaviour (the values are
+  clamped anyway). The server was fuzzed the same way
+  (`tools/fuzz_httpsd.py`: garbage, mutated ClientHellos, broken HTTP,
+  held connections, path tricks) with both an EC and an RSA key.
+- **Downloads cannot pick their path.** A server-suggested file name
+  is reduced to one plain name (no folders, no drive, no ".") and
+  never overwrites: `name (1).ext` and so on in `C:\Downloads`.
+- **The HTTPS server only serves C:\www.** It maps each request path
+  itself: `%xx` is decoded once, then every segment is checked — no
+  `.`/`..`, no `\`, `:`, NUL or wildcard characters, no trailing dot or
+  space (FAT would read `site.cfg.` as `site.cfg`) — before the path
+  reaches the file system; `site.cfg` is refused in any case. It is a
+  ring-3 program like sshd/smbd, with 12 connections (6 per address),
+  a 20 s limit for the handshake and request head and 15 s for idle
+  keep-alive connections.
+- **Self-made keys use the kernel CSPRNG** and are made only once the
+  random pool is ready (the same rule as the SSH host key). The
+  certificate is P-256/ECDSA, CA:FALSE, serverAuth, valid 825 days; it
+  is remade automatically when the computer's name or address changes.
+- **Loopback does not open a spoofing hole.** TCP still drops segments
+  that claim to come from our own address — unless they came through
+  the new in-kernel loopback queue (`net_rx_loopback()`), which only
+  our own sends can fill. 127.x is mapped to our own address at
+  `connect()`.

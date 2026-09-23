@@ -197,10 +197,31 @@ $(USER_BUILD)/libc_start.o: $(USER_DIR)/libc/start.c $(USER_HDRS) | dirs
 $(foreach p,$(USER_PROGS),$(eval $(USER_BUILD)/$(p).elf: $(USER_BUILD)/$(p).prog.o $(USER_BUILD)/libc_start.o $(USER_BUILD)/crt0.o $(USER_RT_OBJS) $(USER_DIR)/user.ld ; \
 	$(LD) $(USER_LDFLAGS) -o $$@ $(USER_BUILD)/crt0.o $(USER_BUILD)/$(p).prog.o $(USER_BUILD)/libc_start.o $(USER_RT_OBJS) && cp $$@ $$@.dbg && $(OBJCOPY) --strip-all $$@))
 
+# v5.2: BearSSL (lib/bearssl, upstream sources unchanged, see SMOLOS.txt)
+# built for user space into one archive; a program links only the
+# objects it uses. No OS random source or clock: programs inject entropy
+# from SYS_GETRANDOM and pass the RTC date to the X.509 engine.
+ifeq ($(origin AR),default)
+AR := $(patsubst %gcc,%ar,$(CC))
+endif
+BEARSSL_SRCS := $(shell find lib/bearssl/src -name '*.c' | sort)
+BEARSSL_OBJS := $(patsubst lib/bearssl/src/%.c,$(USER_BUILD)/bearssl/%.o,$(BEARSSL_SRCS))
+BEARSSL_LIB  := $(USER_BUILD)/libbearssl.a
+BEARSSL_DEFS := -DBR_USE_URANDOM=0 -DBR_USE_GETENTROPY=0 -DBR_USE_WIN32_RAND=0 -DBR_RDRAND=0 \
+                -DBR_USE_UNIX_TIME=0 -DBR_USE_WIN32_TIME=0 -DBR_AES_X86NI=0 -DBR_SSE2=0 -DBR_POWER8=0
+BEARSSL_CFLAGS := $(USER_CFLAGS) -Ilib/bearssl/inc -Ilib/bearssl/src $(BEARSSL_DEFS) \
+                  -Wno-shadow -Wno-sign-compare -Wno-unused-parameter -Wno-implicit-fallthrough
+$(USER_BUILD)/bearssl/%.o: lib/bearssl/src/%.c | dirs
+	@mkdir -p $(dir $@)
+	$(CC) $(BEARSSL_CFLAGS) -c $< -o $@
+$(BEARSSL_LIB): $(BEARSSL_OBJS)
+	rm -f $@
+	$(AR) rcs $@ $^
+
 # v5.1: network daemons (user/daemons/<name>/*.c). They link the crypto
 # vendored from OpenSSH 9.9p2 (lib/crypto/openssh, unchanged files) and
 # SmolOS's own helpers (lib/crypto/smol), compiled for user space.
-USER_DAEMONS := sshd smbd
+USER_DAEMONS := sshd smbd httpsd
 UCRYPTO_SRCS := lib/crypto/openssh/chacha.c lib/crypto/openssh/poly1305.c \
                 lib/crypto/openssh/smult_curve25519_ref.c lib/crypto/openssh/ed25519.c \
                 lib/crypto/openssh/hash.c lib/crypto/openssh/cipher-chachapoly.c \
@@ -225,15 +246,33 @@ $(1)_SRCS := $$(wildcard $(USER_DIR)/daemons/$(1)/*.c)
 $(1)_OBJS := $$(patsubst $(USER_DIR)/daemons/$(1)/%.c,$(USER_BUILD)/$(1)_%.o,$$($(1)_SRCS)) $(DAEMON_COMMON_OBJS)
 $(USER_BUILD)/$(1)_%.o: $(USER_DIR)/daemons/$(1)/%.c $(USER_HDRS) $$(wildcard $(USER_DIR)/daemons/$(1)/*.h) $(DAEMON_HDRS) | dirs
 	@mkdir -p $(USER_BUILD)
-	$$(CC) $$(UCRYPTO_CFLAGS) -I$(USER_DIR)/daemons/$(1) -I$(USER_DIR)/daemons/common -c $$< -o $$@
-$(USER_BUILD)/$(1).elf: $$($(1)_OBJS) $(USER_BUILD)/libc_start.o $(USER_BUILD)/crt0.o $(USER_RT_OBJS) $(UCRYPTO_OBJS) $(USER_DIR)/user.ld
-	$$(LD) $$(USER_LDFLAGS) -o $$@ $(USER_BUILD)/crt0.o $$($(1)_OBJS) $(USER_BUILD)/libc_start.o $(USER_RT_OBJS) $(UCRYPTO_OBJS) && cp $$@ $$@.dbg && $$(OBJCOPY) --strip-all $$@
+	$$(CC) $$(UCRYPTO_CFLAGS) -Ilib/bearssl/inc -I$(USER_DIR)/daemons/$(1) -I$(USER_DIR)/daemons/common -c $$< -o $$@
+$(USER_BUILD)/$(1).elf: $$($(1)_OBJS) $(USER_BUILD)/libc_start.o $(USER_BUILD)/crt0.o $(USER_RT_OBJS) $(UCRYPTO_OBJS) $$(BEARSSL_LIB) $(USER_DIR)/user.ld
+	$$(LD) $$(USER_LDFLAGS) -o $$@ $(USER_BUILD)/crt0.o $$($(1)_OBJS) $(USER_BUILD)/libc_start.o $(USER_RT_OBJS) $(UCRYPTO_OBJS) $$(BEARSSL_LIB) && cp $$@ $$@.dbg && $$(OBJCOPY) --strip-all $$@
 endef
 $(foreach d,$(USER_DAEMONS),$(eval $(call DAEMON_RULE,$(d))))
 USER_ELFS += $(patsubst %,$(USER_BUILD)/%.elf,$(USER_DAEMONS))
 
+# v5.2: the Web Browser (user/browser): http/https/file, HTML layout,
+# pictures (stb_image, lib/stb), forms. roots.c is generated from
+# lib/certs/cacert.pem by tools/gen_trust_anchors.sh.
+BROWSER_SRCS := $(wildcard $(USER_DIR)/browser/*.c)
+BROWSER_OBJS := $(patsubst $(USER_DIR)/browser/%.c,$(USER_BUILD)/browser_%.o,$(BROWSER_SRCS))
+$(USER_BUILD)/browser_%.o: $(USER_DIR)/browser/%.c $(USER_HDRS) $(wildcard $(USER_DIR)/browser/*.h) lib/stb/stb_image.h | dirs
+	@mkdir -p $(USER_BUILD)
+	$(CC) $(USER_CFLAGS) $(BROWSER_CFLAGS_$*) -Ilib/bearssl/inc -c $< -o $@
+# stb_image's JPEG IDCT can overflow int on corrupt data (the result is
+# clamped anyway): make that wrap-around defined instead of undefined.
+BROWSER_CFLAGS_image := -fwrapv
+$(USER_BUILD)/browser.elf: $(BROWSER_OBJS) $(USER_BUILD)/libc_start.o $(USER_BUILD)/crt0.o $(USER_RT_OBJS) $(BEARSSL_LIB) $(USER_DIR)/user.ld
+	$(LD) $(USER_LDFLAGS) -o $@ $(USER_BUILD)/crt0.o $(BROWSER_OBJS) $(USER_BUILD)/libc_start.o $(USER_RT_OBJS) $(BEARSSL_LIB)
+	cp $@ $@.dbg
+	$(OBJCOPY) --strip-all $@
+USER_PROGRAMS_EXTRA := browser
+USER_ELFS += $(USER_BUILD)/browser.elf
+
 $(BUILD)/apps.pak: $(USER_ELFS) tools/mkpak.py
-	python3 tools/mkpak.py $@ $(foreach a,$(USER_APPS) $(USER_PROGS) $(USER_DAEMONS),$(a)=$(USER_BUILD)/$(a).elf)
+	python3 tools/mkpak.py $@ $(foreach a,$(USER_APPS) $(USER_PROGS) $(USER_DAEMONS) $(USER_PROGRAMS_EXTRA),$(a)=$(USER_BUILD)/$(a).elf)
 
 .PHONY: all run run-img run-disk clean dirs apps
 

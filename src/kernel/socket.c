@@ -103,7 +103,9 @@ int sock_accept(int s, sock_addr_t *peer, int block) {
     return ns;
 }
 
-int sock_connect(int s, uint32_t ip, uint16_t port) {
+// v5.2: block = 0 starts the handshake and returns at once; poll() reports
+// OUT when it is established, HUP|IN when it failed (recv gives the error).
+int sock_connect(int s, uint32_t ip, uint16_t port, int block) {
     sock_t *k = S(s);
     if (!k) return -TCP_EINVAL;
     if (k->type == SOCK_DGRAM_T) {
@@ -113,7 +115,9 @@ int sock_connect(int s, uint32_t ip, uint16_t port) {
         return 0;
     }
     if (k->cid >= 0 || k->lid >= 0) return -TCP_EINVAL;
-    int cid = tcp_connect(ip, port, 1);
+    // v5.2: 127.x.x.x is this computer: our own address, over the loopback path
+    if ((ip >> 24) == 127) { ip = net_local_ip(); if (!ip) return -TCP_ENETDOWN; }
+    int cid = tcp_connect(ip, port, block);
     if (cid < 0) return cid;
     k->cid = cid; k->lport = (uint16_t)tcp_local_port(cid);
     return 0;

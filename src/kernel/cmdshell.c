@@ -244,19 +244,19 @@ static void run_locked(cmd_ctx_t *c, char *line) {
         }
         if (!n) cmd_out(c, "  (no listeners or connections)");
     } else if (!strcmp(argv[0], "services")) {
-        static const char *names[] = { "icmp", "http", "ntp", "smb", "ssh" };
+        static const char *names[] = { "icmp", "http", "https", "ntp", "smb", "ssh" };
         if (argc >= 3 && !strcmp(argv[1], "ntpserver")) {
             if (services_set_ntp_server(argv[2]) < 0) cmd_out(c, "bad server name"); else cmd_out(c, "saved");
         } else if (argc >= 3) {
             int on = !strcmp(argv[2], "on") || !strcmp(argv[2], "1");
             int r = services_set(argv[1], on);
             if (r == -2) cmd_out(c, "that service is not included in this version");
-            else if (r < 0) cmd_out(c, "unknown service (icmp, http, ntp, smb, ssh)");
+            else if (r < 0) cmd_out(c, "unknown service (icmp, http, https, ntp, smb, ssh)");
             else cmd_out(c, "saved to C:\\system\\services.cfg");
         } else if (argc == 2 && !strcmp(argv[1], "ntpserver")) {
             cmd_out(c, "usage: services ntpserver <host[:port]>");
         } else {
-            for (int i = 0; i < 5; i++) {
+            for (int i = 0; i < 6; i++) {
                 char b[160];
                 int v = services_get(names[i]);
                 ksnprintf(b, sizeof(b), "  %s%s %s  %s", names[i], strlen(names[i]) < 4 ? " " : "", v ? "on " : "off", services_status(names[i]));
@@ -379,7 +379,19 @@ static void run_locked(cmd_ctx_t *c, char *line) {
         cmd_out(c, b);
     } else if (!strcmp(argv[0], "open") && argc >= 2) {
         extern void notepad_open_file(const char *);
-        notepad_open_file(argv[1]);
+        extern void browser_open_file(const char *);
+        // v5.2: addresses, web pages and pictures open in the Web Browser
+        const char *a = argv[1], *dot = 0;
+        for (const char *q = a; *q; q++) if (*q == '.') dot = q;
+        int web = !strncmp(a, "http://", 7) || !strncmp(a, "https://", 8);
+        static const char *const ext[] = { ".html", ".htm", ".png", ".jpg", ".jpeg", ".gif", ".bmp", 0 };
+        for (int i = 0; !web && dot && ext[i]; i++) {
+            const char *x = dot, *y = ext[i];
+            while (*x && *y && (*x | 32) == *y) { x++; y++; }
+            web = !*x && !*y;
+        }
+        if (web) browser_open_file(a);
+        else notepad_open_file(a);
     } else if (!strcmp(argv[0], "run") && argc >= 2) {
         const wm_app_t *app = wm_app_find(argv[1]);
         if (app && wm_app_launch(app) == 0) { cmd_out(c, "started"); return; }

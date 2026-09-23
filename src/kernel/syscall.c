@@ -565,7 +565,7 @@ void syscall_dispatch(isr_frame_t *f) {
         case SYS_BIND:      ret = g_p ? (sockfd((int)a0) < 0 ? -VFS_EBADF : sock_bind(sockfd((int)a0), (uint16_t)a1)) : -1; break;
         case SYS_LISTEN:    ret = g_p ? (sockfd((int)a0) < 0 ? -VFS_EBADF : sock_listen(sockfd((int)a0), (int)a1)) : -1; break;
         case SYS_ACCEPT:    ret = g_p ? sys_accept((int)a0, (smol_sockaddr_t *)a1, (int)a2) : -1; break;
-        case SYS_CONNECT:   ret = g_p ? (sockfd((int)a0) < 0 ? -VFS_EBADF : sock_connect(sockfd((int)a0), (uint32_t)a1, (uint16_t)a2)) : -1; break;
+        case SYS_CONNECT:   ret = g_p ? (sockfd((int)a0) < 0 ? -VFS_EBADF : sock_connect(sockfd((int)a0), (uint32_t)a1, (uint16_t)a2, !(a3 & SMOL_MSG_DONTWAIT))) : -1; break;
         case SYS_SEND:      ret = g_p ? (sockfd((int)a0) < 0 ? -VFS_EBADF : !uok((void *)a1, a2) ? -VFS_EINVAL : sock_send(sockfd((int)a0), (const void *)a1, (uint32_t)a2, !(a3 & SMOL_MSG_DONTWAIT))) : -1; break;
         case SYS_RECV:      ret = g_p ? (sockfd((int)a0) < 0 ? -VFS_EBADF : !uok((void *)a1, a2) ? -VFS_EINVAL : sock_recv(sockfd((int)a0), (void *)a1, (uint32_t)a2, !(a3 & SMOL_MSG_DONTWAIT))) : -1; break;
         case SYS_SENDTO:    ret = g_p ? sys_sendto((int)a0, (const void *)a1, a2, (const smol_sockaddr_t *)a3) : -1; break;

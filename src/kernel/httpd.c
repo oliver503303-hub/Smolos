@@ -12,6 +12,7 @@
 //   not_found=404.html      page sent for missing files ("" = built-in)
 //   listing=0               1 = list folders without a home page
 //   log=1                   1 = append requests to C:\system\web.log
+//   https_port=443          v5.2: port of the secure web server (httpsd)
 //
 // C:\www\README.txt explains this to the user; web_ensure_files()
 // creates the folder, the README, a starter site.cfg and 404.html when
@@ -59,6 +60,7 @@ void web_defaults(site_cfg_t *c) {
     strcpy(c->not_found, "404.html");
     c->listing = 0;
     c->log = 1;
+    c->https_port = 443;
 }
 
 static void trim(char *s) {
@@ -102,6 +104,11 @@ void web_load_config(site_cfg_t *c) {
             else if (!k_casecmp(k, "not_found")) copy_val(c->not_found, sizeof(c->not_found), v);
             else if (!k_casecmp(k, "listing")) c->listing = v[0] == '1' || !k_casecmp(v, "yes") || !k_casecmp(v, "on");
             else if (!k_casecmp(k, "log")) c->log = v[0] == '1' || !k_casecmp(v, "yes") || !k_casecmp(v, "on");
+            else if (!k_casecmp(k, "https_port")) {
+                uint32_t p = 0; int ok = *v != 0;
+                for (const char *q = v; *q; q++) { if (*q < '0' || *q > '9') { ok = 0; break; } p = p * 10 + (uint32_t)(*q - '0'); if (p > 65535) { ok = 0; break; } }
+                if (ok && p) c->https_port = (uint16_t)p;
+            }
         }
         line = next;
     }
@@ -115,6 +122,8 @@ static int name_ok(const char *s) {
 
 int web_config_error(const site_cfg_t *c, char *msg, int cap) {
     if (c->port == 0) { ksnprintf(msg, cap, "The port must be a number from 1 to 65535."); return -1; }
+    if (c->https_port == 0) { ksnprintf(msg, cap, "The HTTPS port must be a number from 1 to 65535."); return -1; }
+    if (c->https_port == c->port) { ksnprintf(msg, cap, "The web server and the secure web server need different ports."); return -1; }
     if (!c->home[0] || !name_ok(c->home)) { ksnprintf(msg, cap, "The home page must be a file name such as index.html (no folders)."); return -1; }
     if (!name_ok(c->not_found)) { ksnprintf(msg, cap, "The not-found page must be a file name such as 404.html, or empty."); return -1; }
     for (const char *p = c->name; *p; p++) if ((unsigned char)*p < 0x20 || *p == '<' || *p == '>') { ksnprintf(msg, cap, "The site name cannot contain < > or control characters."); return -1; }
@@ -147,8 +156,12 @@ int web_save_config(const site_cfg_t *c) {
         "listing=%d\n"
         "\n"
         "# 1 = write every request to C:\\system\\web.log\n"
-        "log=%d\n",
-        c->name, (unsigned)c->port, c->home, c->not_found, c->listing ? 1 : 0, c->log ? 1 : 0);
+        "log=%d\n"
+        "\n"
+        "# Port of the secure web server (HTTPS; Control Panel > Web Hosting >\n"
+        "# \"Also serve it securely\"). 443 is the normal secure web port.\n"
+        "https_port=%u\n",
+        c->name, (unsigned)c->port, c->home, c->not_found, c->listing ? 1 : 0, c->log ? 1 : 0, (unsigned)c->https_port);
     return vfs_write_file(WEB_CFG_PATH, buf, (uint64_t)n) < 0 ? -1 : 0;
 }
 
@@ -183,7 +196,20 @@ static const char README_TXT[] =
     "    off and on) so it is read again. Pages you edit are live at once.\n"
     "  * File names are not case sensitive: Index.HTML is index.html.\n"
     "  * Requests are logged to C:\\system\\web.log when log=1.\n"
-    "  * From the Terminal: services http on | services http off\n";
+    "  * From the Terminal: services http on | services http off\n"
+    "\n"
+    "Secure web site (HTTPS)\n"
+    "-----------------------\n"
+    "  * Web Hosting > \"Also serve it securely\" publishes the same files over\n"
+    "    https:// (port https_port= in site.cfg, normally 443), TLS 1.2.\n"
+    "  * The first time, this computer makes its own certificate. Browsers\n"
+    "    warn once because nobody vouches for it: compare the SHA-256\n"
+    "    fingerprint they show with the one on the Web Hosting page, then\n"
+    "    accept it (the SmolOS browser can remember it for good).\n"
+    "  * To use a certificate from a certificate authority instead, put it\n"
+    "    (with its chain) into C:\\system\\https\\cert.pem and its key into\n"
+    "    C:\\system\\https\\key.pem, then switch HTTPS off and on.\n"
+    "  * From the Terminal: services https on | services https off\n";
 
 static const char INDEX_HTML[] =
     "<!DOCTYPE html>\n<html>\n<head><meta charset=\"utf-8\"><title>SmolOS</title></head>\n"

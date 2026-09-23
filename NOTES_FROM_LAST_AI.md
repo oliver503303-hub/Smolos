@@ -339,3 +339,57 @@ Read `versions/v5.1/changes.md` and `STABILITY.md` ("v5.1").
   its QMP connection, so several VMs can run at once.
 - **Message boxes** word-wrap and size themselves; keep texts in pages
   under ~60 characters per line anyway.
+
+## v5.2 addendum — web browser, HTTPS hosting (roadmap items 1 and 2 of the v5.1 list)
+
+Read `versions/v5.2/changes.md` and `STABILITY.md` ("v5.2").
+
+- **Third-party code, unchanged**: `lib/bearssl` (TLS; `SMOLOS.txt`),
+  `lib/stb/stb_image.h` (pictures), `lib/certs/cacert.pem` (Mozilla
+  roots via curl). Never edit them; never regenerate the CA list from
+  the build machine's store (this sandbox's store contains proxy CAs).
+  `sh tools/gen_trust_anchors.sh` turns `cacert.pem` into
+  `user/browser/roots.c` with BearSSL's own `brssl ta`.
+- **Makefile**: `$(BEARSSL_LIB)` (`build/user/libbearssl.a`, every
+  BearSSL source, `BEARSSL_DEFS` turn off OS entropy/time/SSE) is linked
+  into the browser and every daemon (`--gc-sections` keeps it out of
+  those that do not use it). `BROWSER_CFLAGS_<file>` gives one browser
+  file extra flags (`image`: `-fwrapv`). The app pack region of the
+  disk image is 2 MiB (`PACK_LBA`..`PART1_LBA`); it is 1.66 MiB now —
+  moving `PART1_LBA` changes the installer's layout, so do it with care.
+- **Browser layout** (`user/browser/`): `browser.h` is the map.
+  Portable: `url.c cookies.c http.c tls.c html.c layout.c image.c
+  util.c roots.c`; SmolOS only: `plat_smol.c` (sockets, poll, clock,
+  random) and `main.c paint.c ui.h` (window). `tools/browser_host.c` is
+  the Linux platform; `sh tools/test_browser.sh` builds everything with
+  ASan/UBSan and runs 83 unit checks; `build/host_browser fetch URL`
+  loads and prints a page; `build/host_browser fuzz N seeds...` fuzzes
+  (`FUZZ_SEED=n` varies the run). Loading never runs inside an event
+  handler: handlers call `nav_request()`, the main loop runs
+  `do_navigate()` / `load_next_image()`, and every network wait calls
+  `bp_pump()` (events + repaint; returns non-zero for Stop / close).
+- **Kernel**: `SYS_CONNECT` takes `SMOL_MSG_DONTWAIT` in its 4th
+  argument (non-blocking connect; poll OUT = connected, HUP = failed).
+  Loopback: `eth_send_ip` queues frames for our own address,
+  `net_proto_tick` delivers them; `tcp_rx` accepts our own source only
+  while `net_rx_loopback()`; `sock_connect` maps 127/8 to our address.
+- **httpsd** (`user/daemons/httpsd/httpsd.c`): service `https`
+  (`services.c`, Network Services row, Web Hosting page section,
+  `site.cfg` `https_port=`). Files in `C:\system\https`: `cert.pem`,
+  `key.pem`, `auto.txt` (present = made here; remade on name/IP
+  change), `info.txt` (description + fingerprint for the Web Hosting
+  page). Host build like sshd: `gcc -fsanitize=address,undefined
+  -DSMOL_HOST_TEST -Ilib/bearssl/inc -Iuser/daemons/common
+  user/daemons/httpsd/httpsd.c tools/daemon_host.c
+  build/hostbr/libbearssl_host.a` (the archive comes from
+  `tools/test_browser.sh`), `https_port=19443` in
+  `SMOL_ROOT/www/site.cfg`, then `python3 tools/fuzz_httpsd.py
+  127.0.0.1 19443`.
+- **Tests**: `bash tools/run_regression.sh OUT` runs every QEMU script
+  (15 suites, port-sharing ones in sequence, 4 VMs at a time) and
+  writes `OUT/summary.txt`; `tools/browser_testsite.py` is the web site
+  the browser tests use (http + four https variants + a test CA).
+  New driver ops: `mark` / `waitmark`. The Start menu grows upward:
+  adding a pinned item moves every item (scripts click Terminal at
+  100,422), so v5.2 replaced Solitaire (still under Games) with the
+  browser instead of adding a row.

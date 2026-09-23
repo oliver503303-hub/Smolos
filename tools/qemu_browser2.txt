@@ -1,0 +1,70 @@
+# v5.2: the Web Browser, part 2 (same set-up as qemu_browser.txt; the
+# saved pages TS/hn.html and TS/wiki.html are served as /real/...):
+# "always trust" a self-signed certificate and find it trusted after a
+# restart of the browser; two real-world pages; "open" from the Terminal.
+sleep 9
+key ret
+wait login ok 60
+sleep 4
+home
+move 714 533
+click
+sleep 1
+move 50 753
+click
+sleep 1
+move 100 422
+click
+sleep 2
+type run browser https://10.0.2.2:18444/
+key ret
+sleep 10
+key tab
+key tab
+key tab
+sleep 1
+shot c00_focus_always_trust
+key ret
+sleep 8
+shot c01_trusted_green
+move 500 96
+click
+type about:certificates
+key ret
+sleep 2
+shot c02_certs_list
+move 925 65
+click
+sleep 3
+move 400 320
+click
+type run browser https://10.0.2.2:18444/
+key ret
+sleep 10
+shot c03_trusted_after_restart
+move 500 96
+click
+type 10.0.2.2:18090/real/hn.html
+key ret
+sleep 15
+shot c04_hn
+move 500 96
+click
+type 10.0.2.2:18090/real/wiki.html
+key ret
+sleep 60
+shot c05_wiki
+key pgdn
+key pgdn
+key pgdn
+sleep 2
+shot c06_wiki_down
+move 925 65
+click
+sleep 3
+move 400 320
+click
+type open C:\www\index.html
+key ret
+sleep 6
+shot c07_open_from_terminal

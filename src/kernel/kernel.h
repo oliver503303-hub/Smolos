@@ -206,7 +206,8 @@ extern const smol_img_t icon_mycomputer_16, icon_mydocs_16, icon_recycle_16,
     icon_minesweeper_16, icon_solitaire_16, icon_terminal_16,
     icon_controlpanel_16, icon_help_16, icon_run_16, icon_search_16,
     icon_logoff_16, icon_poweroff_16, icon_games_16, icon_user_16,
-    icon_clock_16, icon_wordpad_16;
+    icon_clock_16, icon_wordpad_16,
+    icon_browser_32, icon_browser_16;
 
 // ----- mouse.c / cursor.c -----
 // Written by the IRQ12 handler, read by the WM task: every field is

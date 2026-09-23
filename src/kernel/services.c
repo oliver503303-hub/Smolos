@@ -13,7 +13,7 @@
 
 #define CFG_PATH "/system/services.cfg"
 
-static struct { int http, ntp, icmp, smb, ssh; char ntp_server[64]; int loaded; } g = { 0, 0, 1, 0, 0, "pool.ntp.org", 0 };
+static struct { int http, ntp, icmp, smb, ssh, https; char ntp_server[64]; int loaded; } g = { 0, 0, 1, 0, 0, 0, "pool.ntp.org", 0 };
 
 extern void ntp_set_enabled(int on);
 extern const char *ntp_status(void);
@@ -31,6 +31,7 @@ static void parse(const char *text) {
                 else if (!strcmp(line, "icmp")) g.icmp = v[0] == '1';
                 else if (!strcmp(line, "smb")) g.smb = v[0] == '1';
                 else if (!strcmp(line, "ssh")) g.ssh = v[0] == '1';
+                else if (!strcmp(line, "https")) g.https = v[0] == '1';
                 else if (!strcmp(line, "ntp_server") && v[0]) { strncpy(g.ntp_server, v, sizeof(g.ntp_server) - 1); g.ntp_server[sizeof(g.ntp_server) - 1] = 0; }
             }
             n = 0;
@@ -41,17 +42,19 @@ static void parse(const char *text) {
 
 int services_save(void) {
     char buf[256];
-    ksnprintf(buf, sizeof(buf), "# SmolOS network services (1 = on)\nicmp=%d\nhttp=%d\nntp=%d\nntp_server=%s\nsmb=%d\nssh=%d\n",
-              g.icmp, g.http, g.ntp, g.ntp_server, g.smb, g.ssh);
+    ksnprintf(buf, sizeof(buf), "# SmolOS network services (1 = on)\nicmp=%d\nhttp=%d\nhttps=%d\nntp=%d\nntp_server=%s\nsmb=%d\nssh=%d\n",
+              g.icmp, g.http, g.https, g.ntp, g.ntp_server, g.smb, g.ssh);
     vfs_mkdir_p("/system");
     return vfs_write_file(CFG_PATH, buf, strlen(buf)) < 0 ? -1 : 0;
 }
 
 typedef struct { const char *svc, *exe; int pid; } daemon_t;
-static daemon_t g_daemons[2] = { { "ssh", "sshd", 0 }, { "smb", "smbd", 0 } };
+// v5.2: https (the secure web server, user/daemons/httpsd)
+#define NDAEMONS 3
+static daemon_t g_daemons[NDAEMONS] = { { "ssh", "sshd", 0 }, { "smb", "smbd", 0 }, { "https", "httpsd", 0 } };
 
 static daemon_t *daemon_of(const char *svc) {
-    for (int i = 0; i < 2; i++) if (!strcmp(g_daemons[i].svc, svc)) return &g_daemons[i];
+    for (int i = 0; i < NDAEMONS; i++) if (!strcmp(g_daemons[i].svc, svc)) return &g_daemons[i];
     return 0;
 }
 static int daemon_present(const daemon_t *d) {
@@ -80,6 +83,7 @@ static void apply(void) {
     ntp_set_enabled(g.ntp);
     daemon_apply(daemon_of("ssh"), g.ssh);
     daemon_apply(daemon_of("smb"), g.smb);
+    daemon_apply(daemon_of("https"), g.https);
 }
 
 // v5.1: settings of a daemon changed (Control Panel): start it again so
@@ -96,8 +100,8 @@ void services_init(void) {
     char buf[512];
     int64_t n = vfs_read_file(CFG_PATH, buf, sizeof(buf) - 1);
     if (n > 0) { buf[n] = 0; parse(buf); g.loaded = 1; }
-    kprintf("[services] icmp=%d http=%d ntp=%d (server %s) smb=%d ssh=%d%s\n",
-            g.icmp, g.http, g.ntp, g.ntp_server, g.smb, g.ssh, n > 0 ? "" : " [defaults: no services.cfg]");
+    kprintf("[services] icmp=%d http=%d https=%d ntp=%d (server %s) smb=%d ssh=%d%s\n",
+            g.icmp, g.http, g.https, g.ntp, g.ntp_server, g.smb, g.ssh, n > 0 ? "" : " [defaults: no services.cfg]");
     apply();
 }
 
@@ -107,6 +111,7 @@ int services_get(const char *name) {
     if (!strcmp(name, "icmp")) return g.icmp;
     if (!strcmp(name, "smb")) return g.smb;
     if (!strcmp(name, "ssh")) return g.ssh;
+    if (!strcmp(name, "https")) return g.https;
     return -1;
 }
 int services_available(const char *name) {
@@ -118,9 +123,9 @@ int services_set(const char *name, int on) {
     if (!strcmp(name, "http")) g.http = on;
     else if (!strcmp(name, "ntp")) g.ntp = on;
     else if (!strcmp(name, "icmp")) g.icmp = on;
-    else if (!strcmp(name, "smb") || !strcmp(name, "ssh")) {
+    else if (!strcmp(name, "smb") || !strcmp(name, "ssh") || !strcmp(name, "https")) {
         if (!services_available(name)) return -2;       // program missing from the app pack
-        if (!strcmp(name, "smb")) g.smb = on; else g.ssh = on;
+        if (!strcmp(name, "smb")) g.smb = on; else if (!strcmp(name, "ssh")) g.ssh = on; else g.https = on;
     }
     else return -1;
     apply();
@@ -140,8 +145,8 @@ const char *services_status(const char *name) {
     daemon_t *d = daemon_of(name);
     if (!d) return "unknown service";
     if (!daemon_present(d)) return "not included in this build";
-    static char buf[2][160];
-    char *b = buf[d == &g_daemons[0] ? 0 : 1];
+    static char buf[NDAEMONS][160];
+    char *b = buf[d - g_daemons];
     if (services_get(name) != 1) return daemon_running(d) ? "off (stopping)" : "off";
     if (!daemon_running(d)) { ksnprintf(b, 160, "not running: %s stopped (see the serial log)", d->exe); return b; }
     char st[96];

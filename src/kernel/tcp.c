@@ -254,8 +254,9 @@ int tcp_rx(uint32_t src_ip, const uint8_t *seg, uint32_t len) {
     if (hl < 20 || hl > len) return 1;
     uint32_t lip = net_local_ip();
     if (!lip) return 1;
-    // Reject reflection sources
-    if (src_ip == 0 || src_ip == 0xFFFFFFFF || (src_ip >> 28) >= 0xE || src_ip == lip) return 1;
+    // Reject reflection sources. Our own address is only valid on a
+    // segment we sent to ourselves (v5.2 loopback), never from the wire.
+    if (src_ip == 0 || src_ip == 0xFFFFFFFF || (src_ip >> 28) >= 0xE || (src_ip == lip && !net_rx_loopback())) return 1;
     if (tcp_csum(seg, len, tcp_pseudo(src_ip, lip, len)) != 0) return 1;
     g_stat_rx++;
     uint16_t sport = tbs16(h->sport), dport = tbs16(h->dport);

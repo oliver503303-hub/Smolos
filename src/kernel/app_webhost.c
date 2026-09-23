@@ -5,6 +5,11 @@
 // saves the file and restarts the server so the new settings are used.
 // The same settings can be edited by hand in site.cfg (Edit site.cfg
 // opens it in Notepad); the page re-reads the file when it gets focus.
+//
+// v5.2: "Also serve it securely" switches the HTTPS server (the httpsd
+// program, service "https") and shows its certificate: who made it and
+// its SHA-256 fingerprint, which visitors compare with the one their
+// browser shows the first time.
 
 #include "kernel.h"
 #include "wm.h"
@@ -22,7 +27,8 @@ typedef struct {
 } wh_state_t;
 
 #define W_W 500
-#define W_H 440
+#define W_H 560
+#define W_H_OLD 440          // the window grows downwards: its top stays where it was
 
 // layout (content-relative)
 #define ROW_HOST   14
@@ -33,6 +39,9 @@ typedef struct {
 #define FIELD_Y(i) (ROW_SET + 24 + (i) * 26)
 #define CHECK_Y(i) (ROW_SET + 24 + 4 * 26 + 6 + (i) * 22)
 #define BTN_Y      (W_H - 2 * WM_BORDER - WM_TITLE_H - 32)
+#define ROW_SEC    (CHECK_Y(2) + 26)
+#define SEC_PORT_Y (ROW_SEC + 52)
+#define HTTPS_INFO "/system/https/info.txt"
 
 static const char *field_label[4] = { "Site name:", "Port:", "Home page:", "Not-found page:" };
 
@@ -79,6 +88,13 @@ static void field_done(const char *text, void *user) {
         }
         case 2: strncpy(c.home, text, sizeof(c.home) - 1); c.home[sizeof(c.home) - 1] = 0; break;
         case 3: strncpy(c.not_found, text, sizeof(c.not_found) - 1); c.not_found[sizeof(c.not_found) - 1] = 0; break;
+        case 4: {
+            uint32_t p = 0; int ok = *text != 0;
+            for (const char *q = text; *q; q++) { if (*q < '0' || *q > '9') { ok = 0; break; } p = p * 10 + (uint32_t)(*q - '0'); if (p > 65535) { ok = 0; break; } }
+            if (!ok || p == 0) { wm_msgbox("Web Hosting", "The HTTPS port must be a number from 1 to 65535 (443 is the normal secure port)."); return; }
+            c.https_port = (uint16_t)p;
+            break;
+        }
         default: return;
     }
     char msg[120];
@@ -94,6 +110,7 @@ static int apply(wh_state_t *s, int quiet) {
     if (web_save_config(&s->cfg) < 0) { wm_msgbox("Web Hosting", "Could not save C:\\www\\site.cfg."); return -1; }
     s->dirty = 0;
     httpd_restart();
+    services_restart("https");                        // reads site.cfg again (when on)
     if (!quiet) {
         if (httpd_enabled()) ksnprintf(msg, sizeof(msg), "Saved to C:\\www\\site.cfg. The web server was restarted:\n%s", httpd_status());
         else ksnprintf(msg, sizeof(msg), "Saved to C:\\www\\site.cfg.\nTick \"Host this web site\" to start the web server.");
@@ -139,6 +156,34 @@ static int wh_event(window_t *w, wm_msg_t *m) {
             draw_check(cx + 20, cy + CHECK_Y(1), s->cfg.log);
             gfx_text_t(cx + 40, cy + CHECK_Y(1) + 3, "Keep a request log (C:\\system\\web.log)", COL_BLACK, 1);
             gfx_text_t(cx + 20, cy + CHECK_Y(2) + 10, "Click a box to change it, then press Apply.", 0x606060, 1);
+            // v5.2: the secure web server
+            wm_draw_groupbox(cx + 8, cy + ROW_SEC, cw - 16, 146, "Secure web site (HTTPS)");
+            int son = services_get("https") == 1, savail = services_available("https");
+            draw_check(cx + 20, cy + ROW_SEC + 18, son);
+            gfx_text_bold(cx + 40, cy + ROW_SEC + 18, "Also serve it securely: https:// (TLS 1.2)", savail ? COL_BLACK : COL_GRAY, 1);
+            char sst[160];
+            ksnprintf(sst, sizeof(sst), "Status: %s", services_status("https"));
+            gfx_text_t(cx + 40, cy + ROW_SEC + 34, sst, 0x104080, 1);
+            gfx_text_t(cx + 20, cy + SEC_PORT_Y + 5, "HTTPS port:", COL_BLACK, 1);
+            wm_draw_field(cx + FIELD_X, cy + SEC_PORT_Y, 70, FIELD_H);
+            char hp[12]; ksnprintf(hp, sizeof(hp), "%u", (unsigned)s->cfg.https_port);
+            gfx_text_t(cx + FIELD_X + 4, cy + SEC_PORT_Y + 5, hp, COL_BLACK, 1);
+            wm_draw_button(cx + cw - 146, cy + SEC_PORT_Y - 2, 128, 22, "New certificate", 0);
+            static char info[256];
+            int64_t il = vfs_read_file(HTTPS_INFO, info, sizeof(info) - 1);
+            info[il > 0 ? il : 0] = 0;
+            char *fp = strchr(info, '\n');
+            if (fp) { *fp++ = 0; char *e = strchr(fp, '\n'); if (e) *e = 0; }
+            gfx_text_t(cx + 20, cy + SEC_PORT_Y + 30, "Certificate:", COL_BLACK, 1);
+            gfx_text_t(cx + 40, cy + SEC_PORT_Y + 44, info[0] ? info : "(made the first time HTTPS is switched on)", 0x404040, 1);
+            if (fp && strlen(fp) >= 95) {
+                char a[64], b2[64];
+                memcpy(a, fp, 48); a[47] = 0;                  // 16 bytes per line: "AB:CD:..."
+                strncpy(b2, fp + 48, 63); b2[63] = 0;
+                gfx_text_t(cx + 20, cy + SEC_PORT_Y + 60, "SHA-256:", COL_BLACK, 1);
+                gfx_text_t(cx + 96, cy + SEC_PORT_Y + 60, a, 0x104080, 1);
+                gfx_text_t(cx + 96, cy + SEC_PORT_Y + 72, b2, 0x104080, 1);
+            }
             wm_draw_separator_h(cx + 8, by - 6, cw - 16);
             for (int i = 0; i < NBTN; i++) wm_draw_button(cx + g_btn[i].x, by, g_btn[i].w, 22, g_btn[i].label, 0);
             wm_draw_button(cx + cw - 80, by, 70, 22, "Close", 0);
@@ -177,6 +222,40 @@ static int wh_event(window_t *w, wm_msg_t *m) {
                 int on = services_get("http") == 1;
                 if (!on && s->dirty && apply(s, 1) < 0) return 0;     // start with the settings on screen
                 if (services_set("http", !on) < 0) wm_msgbox("Web Hosting", "Could not save C:\\system\\services.cfg.");
+                wm_invalidate(w);
+                return 0;
+            }
+            if (mx >= 16 && mx < 400 && my >= ROW_SEC + 14 && my < ROW_SEC + 34) {
+                if (!services_available("https")) { wm_msgbox("Web Hosting", "The secure web server is not included in this build."); return 0; }
+                int on = services_get("https") == 1;
+                if (!on && s->dirty && apply(s, 1) < 0) return 0;
+                if (services_set("https", !on) < 0) wm_msgbox("Web Hosting", "Could not save C:\\system\\services.cfg.");
+                wm_invalidate(w);
+                return 0;
+            }
+            if (my >= SEC_PORT_Y && my < SEC_PORT_Y + FIELD_H && mx >= FIELD_X && mx < FIELD_X + 70) {
+                char t[16]; ksnprintf(t, sizeof(t), "%u", (unsigned)s->cfg.https_port);
+                g_editing = 4;
+                wm_prompt("Web Hosting", "HTTPS port (1-65535, 443 is the normal secure port):", t, field_done, s);
+                return 0;
+            }
+            if (my >= SEC_PORT_Y - 2 && my < SEC_PORT_Y + 20 && mx >= cw - 146 && mx < cw - 18) {
+                vfs_stat_t st;
+                int own = vfs_stat("/system/https/cert.pem", &st) == 0 && vfs_stat("/system/https/auto.txt", &st) < 0;
+                if (own) {
+                    wm_msgbox("Web Hosting", "This computer uses your own certificate (C:\\system\\https\\cert.pem and key.pem). "
+                                             "Replace those files, or delete them to go back to a certificate made here.");
+                    return 0;
+                }
+                vfs_unlink("/system/https/cert.pem");
+                vfs_unlink("/system/https/key.pem");
+                vfs_unlink("/system/https/auto.txt");
+                vfs_unlink(HTTPS_INFO);
+                services_restart("https");
+                wm_msgbox("Web Hosting", services_get("https") == 1 ?
+                          "A new key and certificate are being made. Browsers that remembered the old one will warn again: "
+                          "compare the new fingerprint shown here." :
+                          "The old certificate was deleted. A new one is made when you switch HTTPS on.");
                 wm_invalidate(w);
                 return 0;
             }
@@ -226,5 +305,8 @@ void webhost_launch(void) {
     web_ensure_files();
     web_load_config(&s->cfg);
     int W = (int)gfx_w(), H = (int)gfx_h();
-    if (!wm_create("Web Hosting", (W - W_W) / 2, (H - W_H) / 2 - 10, W_W, W_H, COL_LIGHT_GRAY, wh_event, s)) { kfree(s); return; }
+    int y = (H - W_H_OLD) / 2 - 10;
+    if (y + W_H > H - WM_TASKBAR_H) y = H - WM_TASKBAR_H - W_H;
+    if (y < 0) y = 0;
+    if (!wm_create("Web Hosting", (W - W_W) / 2, y, W_W, W_H, COL_LIGHT_GRAY, wh_event, s)) { kfree(s); return; }
 }

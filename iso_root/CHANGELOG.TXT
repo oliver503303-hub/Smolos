@@ -1,6 +1,34 @@
                        SmolOS — changelog
                        ==================
 
+v5.2 — a web browser, and secure (HTTPS) web hosting
+-----------------------------------------------------
+  * Web Browser (Start menu, desktop): opens web sites over http and
+    https, files on this computer (C:\www\index.html, file:///C:/) and
+    pictures. Back / Forward / Reload / Stop / Home, an address bar
+    that also searches, links, lists, tables, forms (text, password,
+    check boxes, radio buttons, drop-downs, text areas; GET and POST),
+    PNG / JPEG / GIF / BMP pictures, cookies (kept in memory only),
+    downloads into C:\Downloads, "view-source:". No JavaScript, no
+    style sheets: pages look like they did in 1999, which most pages
+    survive.
+  * Secure connections use BearSSL: TLS 1.2 with ECDHE and AES-GCM or
+    ChaCha20-Poly1305 (no TLS 1.3: BearSSL does not have it). The
+    certificate of every https site is checked against Mozilla's list
+    of 121 authorities; a padlock shows the result. For a server that
+    made its own certificate (your router, another SmolOS) the browser
+    shows the certificate's fingerprint and lets you continue once or
+    trust it for good. Your own authorities go into C:\system\certs.
+  * Web Hosting: "Also serve it securely" publishes C:\www over https
+    (port 443) as well. The first time, SmolOS makes its own key and
+    certificate; the page shows its fingerprint so visitors can check
+    the one their browser shows. Put a real certificate into
+    C:\system\https to use that instead. Off by default.
+  * The browser can open this computer's own web site
+    (http://localhost/): the network stack has a loopback path now.
+  * Explorer and the Terminal's "open" start web pages and pictures in
+    the browser.
+
 v5.1 — web hosting, file sharing (SMB) and remote shell (SSH)
 -------------------------------------------------------------
   * Web Hosting (Control Panel): put your pages in C:\www; the folder

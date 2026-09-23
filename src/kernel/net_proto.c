@@ -295,7 +295,47 @@ static uint32_t pseudo_sum(uint32_t src, uint32_t dst, uint8_t proto, uint16_t l
 
 // Resolve and queue an Ethernet send for a destination IP. If the ARP
 // entry is missing, queues an ARP request and drops the packet.
+// v5.2: loopback. A datagram to our own address never reaches the wire:
+// it is queued here and handed to the receive path by the net task
+// (net_proto_tick), so programs can talk to this computer's own servers
+// (the browser opening the web site this computer hosts). Called with
+// IRQs on or off; the queue is guarded by irq_save_cli.
+#define LOOP_SLOTS 64
+#define LOOP_MAX   1536
+static struct { uint32_t len; uint8_t data[LOOP_MAX]; } g_loop[LOOP_SLOTS];
+static uint32_t g_loop_head, g_loop_count, g_loop_drops;
+static int g_in_loopback;           // net_proto_rx is handling a looped-back frame
+int net_rx_loopback(void) { return g_in_loopback; }
+static int loopback_queue(uint8_t *buf, uint32_t len) {
+    if (len > LOOP_MAX) return -1;
+    eth_build(buf, net_mac(), ETH_TYPE_IP);
+    uint64_t irq = irq_save_cli();
+    if (g_loop_count >= LOOP_SLOTS) { g_loop_drops++; irq_restore(irq); return -1; }   // TCP sends it again
+    uint32_t slot = (g_loop_head + g_loop_count) % LOOP_SLOTS;
+    memcpy(g_loop[slot].data, buf, len);
+    g_loop[slot].len = len;
+    g_loop_count++;
+    irq_restore(irq);
+    return 0;
+}
+static void loopback_drain(void) {
+    static uint8_t frame[LOOP_MAX];
+    for (int budget = 0; budget < LOOP_SLOTS; budget++) {
+        uint64_t irq = irq_save_cli();
+        if (!g_loop_count) { irq_restore(irq); return; }
+        uint32_t len = g_loop[g_loop_head].len;
+        memcpy(frame, g_loop[g_loop_head].data, len);
+        g_loop_head = (g_loop_head + 1) % LOOP_SLOTS;
+        g_loop_count--;
+        irq_restore(irq);
+        g_in_loopback = 1;
+        net_proto_rx(frame, len);
+        g_in_loopback = 0;
+    }
+}
+
 static int eth_send_ip(uint32_t dst_ip, uint8_t *buf, uint32_t len) {
+    if (g_ip && dst_ip == g_ip) return loopback_queue(buf, len);
     uint32_t next_hop = dst_ip;
     if (g_netmask) {
         if ((dst_ip & g_netmask) != (g_ip & g_netmask) && g_gateway)
@@ -942,6 +982,7 @@ void net_proto_init(void) {
 }
 
 void net_proto_tick(void) {
+    loopback_drain();
     if (!net_present()) return;
     if (tcp_tick) tcp_tick();                 // v5.0: retransmits, TIME_WAIT (desktop flavour)
 

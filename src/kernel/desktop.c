@@ -142,6 +142,7 @@ void desktop_init(void) {
     desktop_add_icon("Minesweeper",  &icon_minesweeper_32, "Minesweeper");
     desktop_add_icon("Solitaire",    &icon_solitaire_32,   "Solitaire");
     desktop_add_icon("Terminal",     &icon_terminal_32,    "Terminal");
+    desktop_add_icon("Web Browser",  &icon_browser_32,     "WebBrowser");
     if (!g_wall) wallpaper_build();
 }
 

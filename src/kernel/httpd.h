@@ -15,6 +15,7 @@ typedef struct {
     char     not_found[64];   // page sent (with status 404) for missing files; "" = built-in page
     int      listing;         // 1 = list folders that have no home page
     int      log;             // 1 = append every request to C:\system\web.log
+    uint16_t https_port;      // v5.2: port of the secure web server (user/daemons/httpsd)
 } site_cfg_t;
 
 void        web_defaults(site_cfg_t *c);

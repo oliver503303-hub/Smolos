@@ -17,8 +17,9 @@ static const sv_row_t rows[] = {
     { "ntp",  "Time sync (NTP client)",         "Sets the clock from the server below, hourly." },
     { "smb",  "File sharing (SMB)",             "Shares C: (not C:\\system). Settings: Control Panel > File Sharing." },
     { "ssh",  "Remote shell (SSH)",             "Logins to the command shell. Settings: Control Panel > Remote Shell." },
+    { "https", "Secure web server (HTTPS)",      "C:\\www over TLS 1.2. Settings: Control Panel > Web Hosting." },
 };
-#define NROWS 5
+#define NROWS 6
 #define ROW_Y0 44
 #define ROW_H  52
 
@@ -106,6 +107,6 @@ void services_launch(void) {
     sv_state_t *s = (sv_state_t *)kzalloc(sizeof(*s));
     if (!s) return;
     int W = (int)gfx_w(), H = (int)gfx_h();
-    int w = 470, h = 372;
+    int w = 470, h = 424;
     if (!wm_create("Network Services", (W - w) / 2, (H - h) / 2, w, h, COL_LIGHT_GRAY, sv_event, s)) { kfree(s); return; }
 }

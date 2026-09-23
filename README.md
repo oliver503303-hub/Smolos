@@ -1,4 +1,4 @@
-# SmolOS — Desktop Edition v5.1 (classic-XP-style)
+# SmolOS — Desktop Edition v5.2 (classic-XP-style)
 
 A small but real custom 64-bit x86 operating system that boots from
 BIOS into a graphical desktop with a working window manager, mouse,
@@ -49,8 +49,15 @@ Terminal's commands, with OpenSSH's own curve25519/ed25519/
 chacha20-poly1305 code copied unchanged from the signed 9.9p2 release).
 The servers are user-space programs; the kernel gains a ChaCha20
 CSPRNG, PBKDF2 account passwords and safe process kills (see
-`versions/v5.1/changes.md`).
-**Proxmox/QEMU-only** — see `versions/v5.1/proxmox.md`.
+`versions/v5.1/changes.md`). v5.2 adds a **Web Browser** (http and
+https, HTML with tables, forms and PNG/JPEG/GIF pictures, downloads,
+cookies; no scripts) with TLS 1.2 by **BearSSL** that checks every
+certificate against Mozilla's root list, and **HTTPS web hosting**
+(Web Hosting > "Also serve it securely": the same `C:\www` over TLS,
+with a certificate SmolOS makes itself or one you provide); the network
+stack gains a loopback path so the browser can open `http://localhost/`
+(see `versions/v5.2/changes.md`).
+**Proxmox/QEMU-only** — see `versions/v5.2/proxmox.md`.
 
 This started as a teal splash screen and a fake Win98 desktop. It is
 now a full(ish) toy OS:
@@ -117,6 +124,17 @@ now a full(ish) toy OS:
   servers are ring-3 programs in `user/daemons/` sharing a small
   platform layer that also builds on Linux for testing
   (`tools/daemon_host.c`).
+- **Web Browser** (v5.2) — `user/browser/`: HTTP/1.1 (keep-alive,
+  chunked, gzip, redirects, cookies), TLS 1.2 through BearSSL
+  (`lib/bearssl`, Mozilla roots in `lib/certs`, your own in
+  `C:\system\certs`), an HTML parser and a layout engine for text,
+  lists, tables and forms, pictures by stb_image (`lib/stb`),
+  downloads to `C:\Downloads`. Its network and parsing code also builds
+  on Linux and was fuzzed there (`tools/test_browser.sh`).
+- **HTTPS hosting** (v5.2) — `user/daemons/httpsd`: `C:\www` over TLS
+  1.2 (ECDHE + AES-GCM / ChaCha20-Poly1305 only), a self-made P-256
+  certificate or yours from `C:\system\https`; service `https`, off by
+  default.
 - **PC speaker driver** — PIT channel 2 square-wave tones for `beep`
   and the Music Box keyboard piano.
 - **Random number generator** (v5.1) — OpenBSD's arc4random design:
@@ -328,6 +346,14 @@ You should see:
   account password, tick "Allow remote logins", then `ssh
   <user>@<address>` from another computer; compare the host key
   fingerprint shown on the page the first time.
+- **Browse the web** (v5.2) — Start > Web Browser (or the desktop
+  icon): type an address, a file such as `C:\www\index.html`, or words
+  to search for. The padlock is green on a verified https site; click
+  it for the certificate. Right-click a link to save it.
+- **Host it securely** (v5.2) — Control Panel > Web Hosting: tick "Also
+  serve it securely", then open `https://<SmolOS address>/`. Browsers
+  warn the first time (the certificate is made by SmolOS): compare the
+  SHA-256 fingerprint they show with the one on the page.
 
 ## Apps & games
 
@@ -518,3 +544,9 @@ Wallpaper: *Rolling hills (Unsplash)* by Bruno Soares, CC0 1.0, via
 [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Rolling_hills_(Unsplash).jpg).
 The look is an homage to the classic early-2000s desktop; SmolOS is
 not affiliated with Microsoft and ships none of its artwork.
+
+Third-party code, copied unchanged: OpenSSH 9.9p2 cryptography
+(`lib/crypto/openssh`, ISC/BSD/public domain), BearSSL by Thomas Pornin
+(`lib/bearssl`, MIT), stb_image by Sean Barrett (`lib/stb`, public
+domain / MIT), Mozilla's CA certificate list as published by the curl
+project (`lib/certs/cacert.pem`, MPL 2.0 data).
