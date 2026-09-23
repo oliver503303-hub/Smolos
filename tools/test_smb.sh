@@ -91,6 +91,11 @@ SMB bob%bobshare1 'del Users\bob\mine.bin' > /dev/null
 check "bob deletes his own file" bash -c "[ ! -e '$R/Users/bob/mine.bin' ]"
 SMB tester%testshare1 'get Users\bob\sub\y.bin a-reads-bob.bin' > /dev/null
 check "an Administrator reads bob's home" same "$L/up.bin" "$L/a-reads-bob.bin"
+# v5.4: a search pattern that made the old recursive matcher take exponential time
+touch "$R/Users/bob/$(printf 'a%.0s' $(seq 200))"
+t0=$(date +%s); out=$(SMB bob%bobshare1 'ls Users\bob\*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*b'); t1=$(date +%s)
+check "a slow wildcard pattern answers at once ($((t1 - t0)) s)" bash -c "[ $((t1 - t0)) -le 5 ] && echo \"\$0\" | grep -qE 'NO_SUCH_FILE|No such file|blocks'" "$out"
+out=$(SMB bob%bobshare1 'ls Users\bob\a*a'); check "the long name matches a*a" bash -c "echo \"\$0\" | grep -q aaaaaaaaaa" "$out"
 
 echo "== address lockout"
 for i in 1 2 3 4 5 6; do

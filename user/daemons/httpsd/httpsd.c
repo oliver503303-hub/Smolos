@@ -27,9 +27,10 @@
 #include <string.h>
 #include <bearssl.h>
 #include "plat.h"
+#include "smolos/mime.h"
 
-#define MAX_CONN        12
-#define MAX_PER_IP      6
+#define MAX_CONN        16
+#define MAX_PER_IP      12              // a browser opens up to 6; two browsers on one computer 12
 #define REQ_CAP         8192
 #define HEAD_TIMEOUT_MS 20000           // handshake + request head
 #define IDLE_TIMEOUT_MS 15000           // kept-alive connection without a request
@@ -532,21 +533,7 @@ static void log_request(conn_t *c, const char *method, const char *path, int sta
     plat_append_file(LOG_PATH, line, 256 * 1024);
 }
 
-static const char *ctype(const char *path) {
-    const char *dot = 0;
-    for (const char *p = path; *p; p++) if (*p == '.') dot = p; else if (*p == '/') dot = 0;
-    if (!dot) return "application/octet-stream";
-    static const struct { const char *ext, *type; } t[] = {
-        {".html", "text/html; charset=utf-8"}, {".htm", "text/html; charset=utf-8"}, {".txt", "text/plain; charset=utf-8"},
-        {".css", "text/css"}, {".js", "text/javascript"}, {".json", "application/json"}, {".png", "image/png"},
-        {".jpg", "image/jpeg"}, {".jpeg", "image/jpeg"}, {".gif", "image/gif"}, {".ico", "image/x-icon"},
-        {".svg", "image/svg+xml"}, {".pdf", "application/pdf"}, {".xml", "text/xml"}, {".cfg", "text/plain"},
-        {".c", "text/plain"}, {".h", "text/plain"}, {".bmp", "image/bmp"}, {".wav", "audio/wav"}, {".mp3", "audio/mpeg"},
-        {".zip", "application/zip"}, {".wasm", "application/wasm"}, {".webp", "image/webp"}, {".md", "text/plain; charset=utf-8"},
-    };
-    for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) if (ieq(dot, t[i].ext)) return t[i].type;
-    return "application/octet-stream";
-}
+static const char *ctype(const char *path) { return smol_mime_type(path); }
 
 static void head_start(conn_t *c, int status, const char *reason, const char *type, uint64_t len) {
     c->out.n = 0; c->out_off = 0;
@@ -847,14 +834,46 @@ static int net_io(conn_t *c, int readable) {
     return 0;
 }
 
+// A kept-alive connection waiting for its next request: the one to close
+// when room is needed (the browser simply opens a new one).
+static int idle_keepalive(const conn_t *c) {
+    return c && c->handshook && c->requests > 0 && !c->responding && c->req_n == 0 && !c->closing;
+}
+static conn_t *oldest_idle(uint32_t ip, int any_ip) {
+    conn_t *best = 0;
+    for (int i = 0; i < MAX_CONN; i++) {
+        conn_t *c = g_c[i];
+        if (idle_keepalive(c) && (any_ip || c->ip == ip) && (!best || c->last < best->last)) best = c;
+    }
+    return best;
+}
+// Room for one more connection (a free slot, or an idle one to close)?
+static int have_room(void) {
+    for (int i = 0; i < MAX_CONN; i++) if (!g_c[i]) return 1;
+    return oldest_idle(0, 1) != 0;
+}
+
 static void accept_new(int lfd) {
     for (int spins = 0; spins < 16; spins++) {
+        // v5.4: when every slot is busy, leave new visitors waiting in the
+        // listen queue instead of accepting and dropping them
+        if (!have_room()) return;
         uint32_t ip; uint16_t port;
         int fd = plat_accept(lfd, &ip, &port);
         if (fd < 0) return;
         int slot = -1, same = 0;
         for (int i = 0; i < MAX_CONN; i++) { if (!g_c[i] && slot < 0) slot = i; else if (g_c[i] && g_c[i]->ip == ip) same++; }
-        if (slot < 0 || same >= MAX_PER_IP) { plat_close(fd); continue; }        // busy: the client retries
+        if (same >= MAX_PER_IP) {                                          // that computer's own idle one makes room
+            conn_t *o = oldest_idle(ip, 0);
+            if (!o) { plat_close(fd); continue; }
+            conn_free(o); same--;
+            if (slot < 0) for (int i = 0; i < MAX_CONN; i++) if (!g_c[i]) { slot = i; break; }
+        }
+        if (slot < 0) {
+            conn_t *o = oldest_idle(0, 1);
+            if (o) { conn_free(o); for (int i = 0; i < MAX_CONN; i++) if (!g_c[i]) { slot = i; break; } }
+        }
+        if (slot < 0) { plat_close(fd); continue; }
         conn_t *c = (conn_t *)calloc(1, sizeof(conn_t));
         if (!c) { plat_close(fd); return; }
         c->used = 1; c->fd = fd; c->ip = ip; c->file = -1;
@@ -964,7 +983,7 @@ int main(void) {
         plat_poll_t pf[MAX_CONN + 1];
         conn_t *who[MAX_CONN + 1];
         int np = 0;
-        if (lfd >= 0) { pf[np].fd = lfd; pf[np].events = PLAT_IN; pf[np].revents = 0; who[np++] = 0; }
+        if (lfd >= 0 && have_room()) { pf[np].fd = lfd; pf[np].events = PLAT_IN; pf[np].revents = 0; who[np++] = 0; }
         for (int i = 0; i < MAX_CONN; i++) {
             conn_t *c = g_c[i];
             if (!c) continue;
@@ -976,8 +995,9 @@ int main(void) {
         }
         plat_poll(pf, np, 250);
         now = plat_ms();
+        int want_accept = 0;
         for (int k = 0; k < np; k++) {
-            if (!who[k]) { if (pf[k].revents & PLAT_IN) accept_new(lfd); continue; }
+            if (!who[k]) { if (pf[k].revents & PLAT_IN) want_accept = 1; continue; }
             conn_t *c = who[k];
             int rd = (pf[k].revents & (PLAT_IN | PLAT_HUP)) != 0;
             if (net_io(c, rd) < 0) {
@@ -987,6 +1007,8 @@ int main(void) {
                 conn_free(c);
             }
         }
+        // after the loop above: accept_new() may close an idle connection that who[] still lists
+        if (want_accept) accept_new(lfd);
         // time limits
         for (int i = 0; i < MAX_CONN; i++) {
             conn_t *c = g_c[i];

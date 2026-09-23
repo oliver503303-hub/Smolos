@@ -173,6 +173,10 @@ SCP -O -p tester@127.0.0.1:/Documents/hello.txt "$W/hello.p" > /dev/null 2>&1
 check "scp -O -p download" grep -q "hello from SmolOS" "$W/hello.p"
 mkdir -p "$W/glob"; SCP -O 'tester@127.0.0.1:/Documents/o*.bin' "$W/glob/" > /dev/null 2>&1
 check "scp -O wildcard" same "$L/big.bin" "$W/glob/o1.bin"
+# v5.4: a pattern that made the old recursive matcher take exponential time
+touch "$H/$(printf 'a%.0s' $(seq 200))"
+t0=$(date +%s); timeout 60 scp "${SSHO[@]}" -P 2222 -O 'tester@127.0.0.1:/Users/tester/*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*b' "$W/glob/" > /dev/null 2>&1; t1=$(date +%s)
+check "scp -O slow-pattern wildcard answers at once ($((t1 - t0)) s)" bash -c "[ $((t1 - t0)) -le 5 ]"
 SCP -O "$L/one.bin" tester@127.0.0.1:/system/evil.bin > "$W/o.err" 2>&1; rc=$?
 check "scp -O into C:\\system refused" bash -c "[ $rc -ne 0 ] && [ ! -e '$R/system/evil.bin' ]"
 SCP -O tester@127.0.0.1:/system/ssh/secret.txt "$W/o.secret" > /dev/null 2>&1; rc=$?

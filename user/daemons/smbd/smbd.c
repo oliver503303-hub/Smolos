@@ -246,24 +246,46 @@ static void parent_of(const char *path, char *out, size_t cap) {
 }
 
 // DOS/Windows wildcard match, without case: * ? and the DOS forms < > "
+// ("<" is taken as "*", ">" as "?"; "?" or ">" at the end of the name
+// match nothing; '"' matches a dot or the end). v5.4: the set of name
+// positions the pattern can have reached is carried along, so the time
+// grows with pattern x name length, never exponentially (the recursive
+// version froze the server on "*a*a*a*a*b" against a long name).
 static int wild(const char *pat, const char *s) {
+    size_t n = strlen(s);
+    uint8_t at[1025], nx[1025];
+    if (n > 1024) return 0;
+    memset(at, 0, n + 1);
+    at[0] = 1;
     for (; *pat; pat++) {
         char p = *pat;
+        memset(nx, 0, n + 1);
+        int any = 0;
         if (p == '*' || p == '<') {
-            while (pat[1] == '*' || pat[1] == '<') pat++;
-            if (!pat[1]) return 1;
-            for (const char *t = s; *t; t++) if (wild(pat + 1, t)) return 1;
-            return wild(pat + 1, "");
+            size_t i = 0;
+            while (i <= n && !at[i]) i++;
+            for (; i <= n; i++) nx[i] = 1, any = 1;
+        } else {
+            for (size_t i = 0; i <= n; i++) {
+                if (!at[i]) continue;
+                if (p == '?' || p == '>') {
+                    if (i < n) { nx[i + 1] = 1; any = 1; }
+                    else if (strspn(pat + 1, "?>\"") == strlen(pat + 1)) return 1;   // at the end: the rest may match nothing
+                } else if (p == '"') {
+                    if (i < n && s[i] == '.') { nx[i + 1] = 1; any = 1; }
+                    else if (i == n) { nx[i] = 1; any = 1; }
+                } else if (i < n) {
+                    char x = p, y = s[i];
+                    if (x >= 'A' && x <= 'Z') x = (char)(x + 32);
+                    if (y >= 'A' && y <= 'Z') y = (char)(y + 32);
+                    if (x == y) { nx[i + 1] = 1; any = 1; }
+                }
+            }
         }
-        if (p == '?' || p == '>') { if (!*s) return pat[1] == 0 || strspn(pat + 1, "?>\"") == strlen(pat + 1); s++; continue; }
-        if (p == '"') { if (*s == '.') s++; else if (*s) return 0; continue; }
-        char x = p, y = *s;
-        if (x >= 'A' && x <= 'Z') x = (char)(x + 32);
-        if (y >= 'A' && y <= 'Z') y = (char)(y + 32);
-        if (x != y) return 0;
-        s++;
+        if (!any) return 0;
+        memcpy(at, nx, n + 1);
     }
-    return *s == 0;
+    return at[n];
 }
 
 // Time since t. Timestamps taken after `now` was read (a connection

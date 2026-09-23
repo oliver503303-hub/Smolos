@@ -280,12 +280,13 @@ int64_t vfs_lseek(int h, int64_t off, int whence) {
     handle_t *x = H(h);
     if (!x) { vunlock(); return -VFS_EBADF; }
     uint64_t size = x->on_disk ? x->fe.size : x->rn->size;
+    if (off > (int64_t)VFS_MAX_FILE || off < -(int64_t)VFS_MAX_FILE) { vunlock(); return -VFS_EINVAL; }   // no overflow below
     int64_t np;
     if (whence == VFS_SEEK_SET) np = off;
     else if (whence == VFS_SEEK_CUR) np = (int64_t)x->pos + off;
     else if (whence == VFS_SEEK_END) np = (int64_t)size + off;
     else { vunlock(); return -VFS_EINVAL; }
-    if (np < 0) { vunlock(); return -VFS_EINVAL; }
+    if (np < 0 || np > (int64_t)VFS_MAX_FILE) { vunlock(); return -VFS_EINVAL; }   // FAT32 files end at 4 GiB - 1
     x->pos = (uint64_t)np;
     vunlock();
     return np;
@@ -307,6 +308,7 @@ int vfs_ftruncate(int h, uint64_t size) {
     handle_t *x = H(h);
     if (!x) { vunlock(); return -VFS_EBADF; }
     if ((x->flags & 3) == VFS_O_RDONLY) { vunlock(); return -VFS_EBADF; }   // v5.4: only a handle open for writing
+    if (size > VFS_MAX_FILE) { vunlock(); return -VFS_EINVAL; }
     int r;
     if (x->on_disk) { r = fat_truncate(&x->fe, size); if (r == 0) sync_siblings(x); }
     else r = rfs_truncate(x->rn, size);

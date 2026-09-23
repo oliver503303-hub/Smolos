@@ -5,7 +5,7 @@
 #define SMOLOS_TCP_H
 #include <stdint.h>
 
-#define TCP_MAX_CONNS   32
+#define TCP_MAX_CONNS   64            // v5.4: 32 before; the web servers keep up to 16 each
 #define TCP_MAX_LISTEN  8
 
 enum {
@@ -46,5 +46,7 @@ const char *tcp_state_name(int st);
 // for netstat: fill one row (index over the table). 0 ok, -1 none.
 int  tcp_info(int idx, int *cid, int *state, uint32_t *rip, uint16_t *rport, uint16_t *lport, uint32_t *rxq, uint32_t *txq);
 int  tcp_listen_pending(int lid);                // v5.1: queued connections, -1 = dead id
+void tcp_watch(int cid, int on);                 // v5.4: task_wake() the caller when the connection has news
+void tcp_listen_watch(int lid, int on);          // v5.4: ... or when the listener has a new connection
 int  tcp_listen_info(int idx, uint16_t *port, int *queued);
 #endif

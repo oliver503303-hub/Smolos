@@ -514,6 +514,7 @@ static int64_t sys_power(int reboot) {
 static int64_t sys_bind(int fd, uint32_t port) {
     int s = sockfd(fd);
     if (s < 0) return -VFS_EBADF;
+    if (port > 65535) return -VFS_EINVAL;             // checked before the cast: 65616 must not become 80
     if (port < 1024 && !users_caller_is_admin()) return -VFS_EACCES;
     return sock_bind(s, (uint16_t)port);
 }

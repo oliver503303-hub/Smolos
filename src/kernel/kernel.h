@@ -278,6 +278,7 @@ void   task_exit(void) __attribute__((noreturn));
 void   task_kill_current(const char *reason) __attribute__((noreturn));
 int    task_addr_is_stack_overflow(uint64_t addr);
 void   task_sleep_ms(uint32_t ms);
+void   task_nap_ms(uint32_t ms);          // v5.4: sleep, but task_wake() ends it early
 
 // ----- vmm.c / usermode.asm (v4.0 per-process address spaces) -----
 #define VMM_USER_LO 0x40000000ULL
