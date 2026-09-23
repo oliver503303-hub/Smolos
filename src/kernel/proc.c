@@ -29,6 +29,7 @@
 #include "wm.h"
 #include "io.h"
 #include "smolos/abi.h"
+#include "users.h"
 
 #define PROC_MAX     16
 #define PROC_NAME    24
@@ -70,6 +71,7 @@ struct proc {
     uint64_t     start_tick;
     int          fds[SMOL_FD_MAX];   // v5.0: VFS handle per fd (-1 free); 0..2 reserved
     char         cwd[SMOL_PATH_MAX]; // canonical "/a/b"
+    uint32_t     uid;                // v5.4: the user who started it (the task's uid is who it acts as)
 };
 
 static proc_t g_procs[PROC_MAX];
@@ -119,6 +121,7 @@ int proc_info_at(int idx, proc_info_t *out) {
         for (int k = 0; k < PROC_WINS; k++) if (p->win[k].used) wins++;
         out->windows = wins;
         out->uptime_ticks = pit_ticks() - p->start_tick;
+        out->uid = p->uid;
         return 1;
     }
     return 0;
@@ -544,7 +547,16 @@ static void proc_free_slot(proc_t *p) {
     memset(p, 0, sizeof(*p));
 }
 
+// v5.4: a program always runs as some user. proc_spawn() (SYS_SPAWN: a
+// program starting another) gives the child the caller's user and
+// working folder; the desktop, the Terminal and the network services say
+// explicitly who and where with proc_spawn_as().
 int proc_spawn(const char *exe, const char *arg, int ppid) {
+    proc_t *par = proc_by_pid(ppid);
+    return proc_spawn_as(exe, arg, ppid, cred_current(), par && par->cwd[0] ? par->cwd : "/");
+}
+
+int proc_spawn_as(const char *exe, const char *arg, int ppid, uint32_t uid, const char *cwd) {
     const uint8_t *img; uint32_t size;
     if (pak_find(exe, &img, &size) < 0) {
         kprintf("[proc] spawn '%s': not in the app pack\n", exe);
@@ -558,13 +570,12 @@ int proc_spawn(const char *exe, const char *arg, int ppid) {
     if (!p) { kprintf("[proc] spawn '%s': process table full\n", exe); return -1; }
 
     p->ppid = ppid;
+    p->uid = uid;
     strncpy(p->name, exe, PROC_NAME - 1);
     p->start_tick = pit_ticks();
     for (int i = 0; i < SMOL_FD_MAX; i++) p->fds[i] = -1;
-    {   // inherit the parent's working directory
-        proc_t *par = proc_by_pid(ppid);
-        strcpy(p->cwd, par && par->cwd[0] ? par->cwd : "/");
-    }
+    strncpy(p->cwd, cwd && cwd[0] == '/' ? cwd : "/", SMOL_PATH_MAX - 1);
+    p->cwd[SMOL_PATH_MAX - 1] = 0;
     p->evq = (smol_event_t *)kzalloc(sizeof(smol_event_t) * SMOL_EVQ_CAP);
     p->pml4 = vmm_new_address_space();
     if (!p->evq || !p->pml4) { proc_free_slot(p); return -1; }
@@ -591,11 +602,12 @@ int proc_spawn(const char *exe, const char *arg, int ppid) {
 
     char tname[TASK_NAME_MAX];
     ksnprintf(tname, sizeof(tname), "p:%s", exe);
-    p->task = task_spawn_user(tname, entry, p->pml4, rsp, argva, argva + 256);
+    // v5.4: the task's user is set before it can run (task_spawn_user)
+    p->task = task_spawn_user(tname, entry, p->pml4, rsp, argva, argva + 256, uid);
     if (!p->task) { proc_free_slot(p); return -1; }
     task_set_proc(p->task, p);
-    kprintf("[proc] spawned '%s' pid=%d ppid=%d entry=%p brk=%p frames=%lu\n",
-            p->name, p->pid, p->ppid, (void *)entry, (void *)p->brk, (unsigned long)p->frames);
+    kprintf("[proc] spawned '%s' pid=%d ppid=%d uid=%u entry=%p brk=%p frames=%lu\n",
+            p->name, p->pid, p->ppid, (unsigned)uid, (void *)entry, (void *)p->brk, (unsigned long)p->frames);
     return p->pid;
 }
 
@@ -661,6 +673,29 @@ int proc_kill(int pid) {
     proc_notify_parent(p);
     return 0;
 }
+
+// v5.4: the checked kill for SYS_KILL, the Terminal and Task Manager:
+// your own programs, or any as an Administrator. 0 ok, -1 no such
+// program, -2 not allowed.
+int proc_kill_by(uint32_t who, int pid) {
+    proc_t *p = proc_by_pid(pid);
+    if (!p || p->state != P_RUNNING) return -1;
+    if (who != 0 && p->uid != who && !users_is_admin(who)) return -2;
+    return proc_kill(pid);
+}
+// v5.4: Log Off ends every program the user started. Returns how many
+// are still running (the caller waits for the reaper).
+int proc_kill_user(uint32_t uid) {
+    int left = 0;
+    for (int i = 0; i < PROC_MAX; i++) {
+        proc_t *p = &g_procs[i];
+        if (p->state == P_FREE || p->uid != uid) continue;
+        left++;
+        if (p->state == P_RUNNING && !p->kill_pending) proc_kill(p->pid);
+    }
+    return left;
+}
+uint32_t proc_uid(const proc_t *p) { return p ? p->uid : 0; }
 
 void proc_call_begin(proc_t *p, int interruptible) { if (p) p->in_call = !interruptible; }
 void proc_call_end(proc_t *p) {

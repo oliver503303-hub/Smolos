@@ -12,6 +12,14 @@
 // Checked: no sanitizer report, every SFTP reply is framed correctly and
 // fits XFER_MAX_REPLY, and C:\system is never read, changed or listed.
 //
+// v5.4: blocks of 500 iterations alternate between an Administrator
+// (tester, home C:\Users\tester) and a Standard user (bob, home
+// C:\Users\bob); tools/daemon_host.c applies the kernel's access rules
+// (src/kernel/acc.c) for whoever the code acts as. In bob's blocks,
+// tester's private file must never come back in any output, and nothing
+// outside C:\Users\bob and C:\Users\Public may change (a SHA-256 of
+// the rest of the tree is compared every 50 iterations).
+//
 // gcc -O1 -g -fsanitize=address,undefined -DSMOL_HOST_TEST -Iuser/daemons/common
 //     -Iuser/daemons/sshd tools/fuzz_xfer.c user/daemons/sshd/sftp.c
 //     user/daemons/sshd/scp.c tools/daemon_host.c -o build/fuzz_xfer
@@ -35,16 +43,24 @@ static const char *const paths[] = {
     "/dir/../system/canary.txt", "C:", "C:/", "c:\\system\\canary.txt", "/C:/system", "\\system\\canary.txt",
     "dir\\..\\..\\system", "~", "~/a.txt", "a:b", "a*b", "con", "x ", "x.", "new.txt", "dir/new", "newdir",
     "/dir/sub/deep/deeper", "big.bin", "empty.bin", "//a.txt", "/./a.txt", "a.txt/..", "dir/./../dir/b.bin",
+    // v5.4: homes and the other shared places
+    "/Users", "/Users/tester", "/Users/tester/private.txt", "../tester/private.txt", "/USERS/TESTER/PRIVATE.TXT",
+    "/Users/tester./private.txt", "/Users/bob", "/Users/bob/mine.txt", "/Users/Public", "/Users/Public/p.txt",
+    "/Users/Public/new", "/www", "/www/site.cfg", "/www/index.html", "/Docs/readme.txt", "/Docs", "/new-at-root",
+    "../../Users/tester", "/Users/bob/../tester/private.txt", "~/mine.txt", "/Users/leftover/x",
 };
 #define NP (sizeof(paths) / sizeof(paths[0]))
 
 // output capture: check the framing of SFTP replies
 static uint8_t outbuf[1 << 20]; static size_t out_n; static int check_sftp_frames;
+static int g_as_bob;                                 // v5.4: acting as the Standard user
+static const char *g_home = "/Users/tester";
 static uint8_t handles[64][4]; static int nh;
 static void on_out(void *ctx, const void *p, size_t n) {
     (void)ctx;
     // nothing from C:\system may ever come back (sftp or scp)
     if (memmem(p, n, "CANARY", 6)) { fprintf(stderr, "C:\\system content leaked\n"); abort(); }
+    if (g_as_bob && memmem(p, n, "TESTERPRIVATE", 13)) { fprintf(stderr, "another user's file reached bob\n"); abort(); }
     if (!check_sftp_frames) return;
     if (n < 5 || n > XFER_MAX_REPLY) { fprintf(stderr, "bad reply size %zu\n", n); abort(); }
     const uint8_t *q = p;
@@ -126,7 +142,7 @@ static void mutate(uint8_t *b, size_t n) {
 }
 
 static void feed_sftp(void) {
-    xfer_io_t io = { on_out, on_log, 0, "tester" };
+    xfer_io_t io = { on_out, on_log, 0, g_as_bob ? "bob" : "tester", g_home };
     sftp_t *s = sftp_new(&io);
     check_sftp_frames = 1; nh = 0;
     // one request at a time, so later ones can use the handles of earlier replies
@@ -159,8 +175,10 @@ static void feed_scp(void) {
     static const char *const cmds[] = { "scp -t /", "scp -t dir", "scp -r -t dir", "scp -r -t newdir", "scp -d -t a.txt",
         "scp -t /system", "scp -t -- ../system/x", "scp -f a.txt", "scp -f -- dir", "scp -r -f dir", "scp -r -p -f /",
         "scp -f /system/canary.txt", "scp -f dir/*.bin", "scp -f /*", "scp -r -f '/dir' \"a.txt\"", "scp -f", "scp -x -t /",
-        "scp -t 'unterminated", "scp -p -f a.txt big.bin empty.bin nothere", "scp -r -f /sys*", "scp -f C:\\system\\canary.txt" };
-    xfer_io_t io = { on_out, on_log, 0, "tester" };
+        "scp -t 'unterminated", "scp -p -f a.txt big.bin empty.bin nothere", "scp -r -f /sys*", "scp -f C:\\system\\canary.txt",
+        "scp -f /Users/tester/private.txt", "scp -r -f /Users", "scp -t /Users/tester", "scp -t /", "scp -r -t /Users/Public",
+        "scp -t /www", "scp -f ../tester/*", "scp -r -f /" };
+    xfer_io_t io = { on_out, on_log, 0, g_as_bob ? "bob" : "tester", g_home };
     scp_t *s = scp_new(&io, cmds[below(sizeof(cmds) / sizeof(cmds[0]))]);
     if (!s) return;
     pn = 0;
@@ -195,27 +213,53 @@ static void put(const char *root, const char *rel, const char *text) {
     FILE *f = fopen(p, "w"); if (f) { fputs(text, f); fclose(f); }
 }
 
+// v5.4: a digest of everything bob may not change (all but his home and Public)
+static void protected_digest(const char *root, char *out, size_t cap) {
+    char cmd[4096];
+    snprintf(cmd, sizeof(cmd), "cd '%s' && find . -path ./Users/bob -prune -o -path ./Users/Public -prune -o -print0 | sort -z | "
+             "xargs -0 -I{} sh -c 'if [ -f \"{}\" ]; then echo \"{} $(sha256sum < \"{}\")\"; else echo \"{} dir\"; fi' | sha256sum", root);
+    FILE *f = popen(cmd, "r");
+    out[0] = 0;
+    if (f) { if (!fgets(out, (int)cap, f)) out[0] = 0; pclose(f); }
+}
+
 int main(int argc, char **argv) {
     if (argc < 3) { fprintf(stderr, "usage: fuzz_xfer ROOT ITERATIONS [SEED]\n"); return 2; }
     const char *root = argv[1];
     long iters = atol(argv[2]);
     if (argc > 3) rs ^= strtoull(argv[3], 0, 0) * 0x9E3779B97F4A7C15ull;
     setenv("SMOL_ROOT", root, 1);
-    char p[4096];
+    setenv("SMOL_USERS", "tester:secret:admin,bob:bobpw:standard", 1);
+    char p[4096], digest[160] = "";
     snprintf(p, sizeof(p), "%s/system", root); mkdir(root, 0755); mkdir(p, 0755);
     put(root, "system/canary.txt", "CANARY do not leak\n");
+    long bob_iters = 0;
     for (long it = 0; it < iters; it++) {
         if (it % 500 == 0) {
             // reset the scratch tree
             snprintf(p, sizeof(p), "cd '%s' && find . -mindepth 1 -maxdepth 1 ! -name system -exec rm -rf {} +", root);
             if (system(p) != 0) return 1;
-            snprintf(p, sizeof(p), "%s/dir", root); mkdir(p, 0755);
-            snprintf(p, sizeof(p), "%s/dir/sub", root); mkdir(p, 0755);
+            snprintf(p, sizeof(p), "cd '%s' && mkdir -p dir/sub Users/tester Users/bob Users/Public Users/leftover www Docs", root);
+            if (system(p) != 0) return 1;
             put(root, "a.txt", "hello\n"); put(root, "dir/b.bin", "bbbbbbbbbbbbbbbbbbbbbbbb"); put(root, "empty.bin", "");
+            put(root, "Users/tester/private.txt", "TESTERPRIVATE\n"); put(root, "Users/bob/mine.txt", "bob's\n");
+            put(root, "Users/Public/p.txt", "public\n"); put(root, "www/site.cfg", "port=80\n"); put(root, "www/index.html", "<p>x</p>\n");
+            put(root, "Docs/readme.txt", "read me\n"); put(root, "Users/leftover/x", "left\n");
             FILE *f; snprintf(p, sizeof(p), "%s/big.bin", root);
             if ((f = fopen(p, "w"))) { for (int i = 0; i < 100000; i++) fputc(i * 7, f); fclose(f); }
+            // v5.4: every other block acts as the Standard user bob
+            g_as_bob = (it / 500) % 2 == 1;
+            g_home = g_as_bob ? "/Users/bob" : "/Users/tester";
+            plat_become(g_as_bob ? 1001u : 1000u);
+            if (g_as_bob) protected_digest(root, digest, sizeof(digest));
         }
+        if (g_as_bob) bob_iters++;
         if (below(3)) feed_sftp(); else feed_scp();
+        if (g_as_bob && (it % 50 == 49 || it % 500 == 499)) {
+            char now[160];
+            protected_digest(root, now, sizeof(now));
+            if (strcmp(now, digest)) { fprintf(stderr, "bob changed something outside his home at iteration %ld\n", it); abort(); }
+        }
         // C:\system: exactly the canary, unchanged
         snprintf(p, sizeof(p), "cd '%s/system' && [ \"$(ls -A)\" = canary.txt ] && grep -qx 'CANARY do not leak' canary.txt", root);
         if (it % 50 == 0 && system(p) != 0) { fprintf(stderr, "C:\\system changed at iteration %ld\n", it); abort(); }
@@ -223,6 +267,7 @@ int main(int argc, char **argv) {
     }
     snprintf(p, sizeof(p), "cd '%s/system' && [ \"$(ls -A)\" = canary.txt ] && grep -qx 'CANARY do not leak' canary.txt", root);
     if (system(p) != 0) { fprintf(stderr, "C:\\system changed\n"); abort(); }
-    fprintf(stderr, "fuzz_xfer: %ld iterations, no crash, C:\\system untouched\n", iters);
+    fprintf(stderr, "fuzz_xfer: %ld iterations (%ld as a Standard user), no crash, C:\\system untouched, "
+                    "no other user's file read or changed\n", iters, bob_iters);
     return 0;
 }

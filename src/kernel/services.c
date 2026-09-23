@@ -10,6 +10,7 @@
 #include "vfs.h"
 #include "services.h"
 #include "httpd.h"
+#include "users.h"
 
 #define CFG_PATH "/system/services.cfg"
 
@@ -44,8 +45,11 @@ int services_save(void) {
     char buf[256];
     ksnprintf(buf, sizeof(buf), "# SmolOS network services (1 = on)\nicmp=%d\nhttp=%d\nhttps=%d\nntp=%d\nntp_server=%s\nsmb=%d\nssh=%d\n",
               g.icmp, g.http, g.https, g.ntp, g.ntp_server, g.smb, g.ssh);
+    uint32_t old = cred_enter_system();              // v5.4: the kernel's own file
     vfs_mkdir_p("/system");
-    return vfs_write_file(CFG_PATH, buf, strlen(buf)) < 0 ? -1 : 0;
+    int r = vfs_write_file(CFG_PATH, buf, strlen(buf)) < 0 ? -1 : 0;
+    cred_leave(old);
+    return r;
 }
 
 typedef struct { const char *svc, *exe; int pid; } daemon_t;
@@ -68,7 +72,7 @@ static int daemon_running(daemon_t *d) {
 static void daemon_apply(daemon_t *d, int on) {
     if (on && !daemon_running(d)) {
         if (!daemon_present(d)) { kprintf("[services] %s: '%s' is not in the app pack\n", d->svc, d->exe); return; }
-        d->pid = proc_spawn(d->exe, "", 0);
+        d->pid = proc_spawn_as(d->exe, "", 0, ACC_UID_SYSTEM, "/");   // v5.4: services run as SYSTEM
         if (d->pid < 0) d->pid = 0;
         kprintf("[services] %s: started %s (pid %d)\n", d->svc, d->exe, d->pid);
     } else if (!on && daemon_running(d)) {
@@ -90,7 +94,7 @@ static void apply(void) {
 // it reads them. Does nothing while the service is switched off.
 void services_restart(const char *name) {
     daemon_t *d = daemon_of(name);
-    if (!d || services_get(name) != 1) return;
+    if (!d || services_get(name) != 1 || !users_caller_is_admin()) return;
     daemon_apply(d, 0);
     daemon_apply(d, 1);
 }
@@ -98,7 +102,9 @@ void services_restart(const char *name) {
 void services_init(void) {
     web_ensure_files();                // C:\www with README.txt, site.cfg, 404.html (v5.1)
     char buf[512];
+    uint32_t old = cred_enter_system();
     int64_t n = vfs_read_file(CFG_PATH, buf, sizeof(buf) - 1);
+    cred_leave(old);
     if (n > 0) { buf[n] = 0; parse(buf); g.loaded = 1; }
     kprintf("[services] icmp=%d http=%d https=%d ntp=%d (server %s) smb=%d ssh=%d%s\n",
             g.icmp, g.http, g.https, g.ntp, g.ntp_server, g.smb, g.ssh, n > 0 ? "" : " [defaults: no services.cfg]");
@@ -118,8 +124,11 @@ int services_available(const char *name) {
     daemon_t *d = daemon_of(name);
     return d ? daemon_present(d) : services_get(name) >= 0;
 }
+// v5.4: switching services is for Administrators (SERVICES_EDENIED).
 int services_set(const char *name, int on) {
     on = on ? 1 : 0;
+    if (services_get(name) < 0) return -1;
+    if (!users_caller_is_admin()) return SERVICES_EDENIED;
     if (!strcmp(name, "http")) g.http = on;
     else if (!strcmp(name, "ntp")) g.ntp = on;
     else if (!strcmp(name, "icmp")) g.icmp = on;
@@ -133,6 +142,7 @@ int services_set(const char *name, int on) {
 }
 const char *services_ntp_server(void) { return g.ntp_server; }
 int services_set_ntp_server(const char *s) {
+    if (!users_caller_is_admin()) return SERVICES_EDENIED;
     if (!s || !*s || strlen(s) >= sizeof(g.ntp_server)) return -1;
     strcpy(g.ntp_server, s);
     return services_save();

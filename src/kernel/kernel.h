@@ -252,7 +252,13 @@ task_t *task_spawn_kernel(const char *name, void (*entry)(void *), void *arg);
 #define TASK_NAME_MAX 24
 task_t *task_spawn_user(const char *name, uint64_t entry,
                         uint64_t pml4_pa, uint64_t user_rsp,
-                        uint64_t arg0, uint64_t arg1);
+                        uint64_t arg0, uint64_t arg1, uint32_t uid);
+// v5.4: credentials (see task.c and users.c)
+uint32_t task_uid(task_t *t);
+void     task_set_uid(task_t *t, uint32_t uid);
+uint32_t cred_current(void);          // the user the running task acts as (0 = SYSTEM)
+uint32_t cred_enter_system(void);     // kernel code about to touch system files: returns the old user
+void     cred_leave(uint32_t old);
 void   task_set_proc(task_t *t, void *p);
 void  *task_get_proc(task_t *t);
 int    task_is_dead(task_t *t);
@@ -295,8 +301,13 @@ typedef struct {
     int      windows;
     uint32_t mem_kib;
     uint64_t uptime_ticks;
+    uint32_t uid;            // v5.4: who started it
 } proc_info_t;
-int         proc_spawn(const char *exe, const char *arg, int ppid);   // pid or -1
+int         proc_spawn(const char *exe, const char *arg, int ppid);   // pid or -1 (as the calling task's user)
+int         proc_spawn_as(const char *exe, const char *arg, int ppid, uint32_t uid, const char *cwd);   // v5.4
+int         proc_kill_by(uint32_t who, int pid);     // v5.4: 0, -1 no such program, -2 not allowed
+int         proc_kill_user(uint32_t uid);            // v5.4: Log Off; programs still running
+uint32_t    proc_uid(const proc_t *p);
 int         proc_fd_alloc(proc_t *p, int handle);      // v5.0
 int         proc_fd_handle(proc_t *p, int fd);
 void        proc_fd_free(proc_t *p, int fd);
@@ -447,12 +458,8 @@ void        ata_unlock_external(void);
 int         setup_should_run(const boot_info_t *bi);
 void        setup_run(const boot_info_t *bi);
 int         setup_first_boot(void);             // loads setup.cfg; 1 = run setup_oobe
-void        setup_oobe(char *user_out, int user_max);
+void        setup_oobe(char *user_out, int user_max);   // makes the first Administrator (users.c)
 const char *setup_computer_name(void);
-const char *setup_account_name(void);           // 0 when no account was set up
-int         setup_check_password(const char *user, const char *pw);
-int         setup_has_password(void);            // v5.1
-int         setup_set_password(const char *account_if_new, const char *old_pw, const char *new_pw);
-int         setup_check_network_login(const char *user, const char *pw);   // 1 ok, 0 wrong, -2 no password set
+// v5.4: the accounts and their passwords are in users.h
 
 #endif

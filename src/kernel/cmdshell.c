@@ -20,6 +20,7 @@
 #include "httpd.h"
 #include "wm.h"
 #include "cmdshell.h"
+#include "users.h"
 #include "smolos/version.h"
 
 #define CMD_COLS 96
@@ -88,6 +89,20 @@ static void t_cat(char *dst, size_t cap, const char *src) {
     dst[l] = 0;
 }
 
+// v5.4: commands run as the user of the task that runs them (the
+// logged-on user in the Terminal, the SSH user over the network): file
+// commands are held to that user's rights by vfs.c, and the commands
+// that change the system say so when a Standard user tries them.
+static const char *DENIED = "Access is denied: only an Administrator can do that.";
+static void who_name(char *out, int cap) {
+    user_info_t u;
+    uint32_t me = cred_current();
+    if (me == ACC_UID_SYSTEM) strncpy(out, "SYSTEM", (size_t)cap);
+    else if (users_get(me, &u) == 0) strncpy(out, u.name, (size_t)cap);
+    else strncpy(out, "nobody", (size_t)cap);
+    out[cap - 1] = 0;
+}
+
 static void run_locked(cmd_ctx_t *c, char *line) {
     while (*line == ' ') line++;
     if (!*line) return;
@@ -118,15 +133,30 @@ static void run_locked(cmd_ctx_t *c, char *line) {
                 "commands: help clear ls dir cd pwd cat type cp copy mv ren\n"
                 "          write touch rm del mkdir rmdir stat hexdump df\n"
                 "          ps kill uptime ver echo free heap date whoami hostname\n"
-                "          netstat services ntp ntpserver web [restart]");
+                "          users netstat services ntp ntpserver web [restart]");
         if (c->remote) cmd_out(c, "          exit (ends this session)");
         else cmd_out(c, "          open run [list]");
         cmd_out(c, "heap [classes|leaks|check]  kernel heap stats");
     } else if (!strcmp(argv[0], "clear") || !strcmp(argv[0], "cls")) {
         c->clear = 1;
     } else if (!strcmp(argv[0], "whoami")) {
-        const char *a = setup_account_name();
-        cmd_out(c, a ? a : "user");
+        char n[USER_NAME_MAX + 8]; who_name(n, sizeof(n));
+        user_info_t u;
+        if (users_get(cred_current(), &u) == 0) {
+            char b[80]; ksnprintf(b, sizeof(b), "%s (%s)", n, u.admin ? "Administrator" : "Standard user");
+            cmd_out(c, b);
+        } else cmd_out(c, n);
+    } else if (!strcmp(argv[0], "users")) {
+        // v5.4: the accounts (Control Panel > User Accounts changes them)
+        user_info_t u;
+        cmd_out(c, "  NAME                  TYPE            PASSWORD  SHARING  HOME");
+        for (int i = 0; users_at(i, &u); i++) {
+            char b[140];
+            ksnprintf(b, sizeof(b), "  %-20s  %-14s  %-8s  %-7s  C:\\Users\\%s", u.name, u.admin ? "Administrator" : "Standard user",
+                      u.has_password ? "yes" : "none", u.has_share_password ? "yes" : "no", u.name);
+            cmd_out(c, b);
+        }
+        if (users_demo()) cmd_out(c, "  (no accounts made yet: this is the built-in one)");
     } else if (!strcmp(argv[0], "hostname")) {
         cmd_out(c, setup_computer_name());
     } else if (c->remote && (!strcmp(argv[0], "open") || !strcmp(argv[0], "run"))) {
@@ -140,6 +170,7 @@ static void run_locked(cmd_ctx_t *c, char *line) {
         for (uint32_t i = 0; ; i++) {
             int r = vfs_readdir(canon, i, &d);
             if (r == 1) break;
+            if (r == -VFS_EACCES) { cmd_out(c, "access is denied"); return; }
             if (r < 0) { cmd_out(c, i == 0 ? "not found" : "read error"); return; }
             char b[VFS_PATH_MAX + 40];
             if (d.is_dir) ksnprintf(b, sizeof(b), "  <DIR>          %s", d.name);
@@ -152,7 +183,9 @@ static void run_locked(cmd_ctx_t *c, char *line) {
         cmd_out(c, fb);
     } else if (!strcmp(argv[0], "cd") && argc >= 2) {
         char canon[VFS_PATH_MAX]; vfs_stat_t st;
-        if (t_path(c, argv[1], canon) < 0 || vfs_stat(canon, &st) < 0) { cmd_out(c, "no such directory"); return; }
+        int r = t_path(c, argv[1], canon) < 0 ? -VFS_ENOENT : vfs_stat(canon, &st);
+        if (r == -VFS_EACCES) { cmd_out(c, "access is denied"); return; }
+        if (r < 0) { cmd_out(c, "no such directory"); return; }
         if (!st.is_dir) { cmd_out(c, "not a directory"); return; }
         strncpy(c->cwd, canon, sizeof(c->cwd) - 1);
     } else if (!strcmp(argv[0], "pwd")) {
@@ -246,11 +279,13 @@ static void run_locked(cmd_ctx_t *c, char *line) {
     } else if (!strcmp(argv[0], "services")) {
         static const char *names[] = { "icmp", "http", "https", "ntp", "smb", "ssh" };
         if (argc >= 3 && !strcmp(argv[1], "ntpserver")) {
-            if (services_set_ntp_server(argv[2]) < 0) cmd_out(c, "bad server name"); else cmd_out(c, "saved");
+            int r = services_set_ntp_server(argv[2]);
+            cmd_out(c, r == SERVICES_EDENIED ? DENIED : r < 0 ? "bad server name" : "saved");
         } else if (argc >= 3) {
             int on = !strcmp(argv[2], "on") || !strcmp(argv[2], "1");
             int r = services_set(argv[1], on);
-            if (r == -2) cmd_out(c, "that service is not included in this version");
+            if (r == SERVICES_EDENIED) cmd_out(c, DENIED);
+            else if (r == -2) cmd_out(c, "that service is not included in this version");
             else if (r < 0) cmd_out(c, "unknown service (icmp, http, https, ntp, smb, ssh)");
             else cmd_out(c, "saved to C:\\system\\services.cfg");
         } else if (argc == 2 && !strcmp(argv[1], "ntpserver")) {
@@ -267,6 +302,7 @@ static void run_locked(cmd_ctx_t *c, char *line) {
     } else if (!strcmp(argv[0], "web")) {
         // v5.1: web hosting status / reload of C:\www\site.cfg
         if (argc >= 2 && !strcmp(argv[1], "restart")) {
+            if (!users_caller_is_admin()) { cmd_out(c, DENIED); return; }
             httpd_restart();
             cmd_out(c, httpd_enabled() ? "site.cfg read again; web server restarted" : "site.cfg read (the web server is off: services http on)");
         } else {
@@ -279,10 +315,14 @@ static void run_locked(cmd_ctx_t *c, char *line) {
             cmd_out(c, "  files: C:\\www   settings: C:\\www\\site.cfg   usage: web restart");
         }
     } else if (!strcmp(argv[0], "ntpserver") && argc >= 2) {
-        if (services_set_ntp_server(argv[1]) < 0) cmd_out(c, "bad server name"); else cmd_out(c, "saved");
+        int r = services_set_ntp_server(argv[1]);
+        cmd_out(c, r == SERVICES_EDENIED ? DENIED : r < 0 ? "bad server name" : "saved");
     } else if (!strcmp(argv[0], "ntp")) {
         extern void ntp_sync_now(void);
-        if (argc >= 2 && !strcmp(argv[1], "sync")) { ntp_sync_now(); cmd_out(c, "sync requested (see 'services')"); }
+        if (argc >= 2 && !strcmp(argv[1], "sync")) {
+            if (!users_caller_is_admin()) { cmd_out(c, DENIED); return; }     // it sets the clock
+            ntp_sync_now(); cmd_out(c, "sync requested (see 'services')");
+        }
         else cmd_out(c, services_status("ntp"));
     } else if (!strcmp(argv[0], "df")) {
         char b[96];
@@ -307,10 +347,14 @@ static void run_locked(cmd_ctx_t *c, char *line) {
     } else if (!strcmp(argv[0], "ps")) {
         // v5.1: programs (processes, with the pid 'kill' takes), then kernel tasks
         proc_info_t pi;
-        cmd_out(c, " PID  PROGRAM            MEMORY   UPTIME  STATUS");
+        cmd_out(c, " PID  PROGRAM            USER          MEMORY   UPTIME  STATUS");
         for (int j = 0; proc_info_at(j, &pi); j++) {
-            char b[96];
-            ksnprintf(b, sizeof(b), " %3d  %-17s %5u KiB %6lus  %s", pi.pid, pi.name, (unsigned)pi.mem_kib,
+            char b[120], owner[USER_NAME_MAX];
+            user_info_t u;
+            if (pi.uid == ACC_UID_SYSTEM) strcpy(owner, "SYSTEM");
+            else if (users_get(pi.uid, &u) == 0) strcpy(owner, u.name);
+            else strcpy(owner, "?");
+            ksnprintf(b, sizeof(b), " %3d  %-17s  %-12s %5u KiB %6lus  %s", pi.pid, pi.name, owner, (unsigned)pi.mem_kib,
                       (unsigned long)(pi.uptime_ticks / 100), pi.zombie ? "ending" : "running");
             cmd_out(c, b);
         }
@@ -330,7 +374,9 @@ static void run_locked(cmd_ctx_t *c, char *line) {
         // better stopped with 'services <name> off' (they would not restart)
         int pid = 0;
         for (const char *q = argv[1]; *q >= '0' && *q <= '9'; q++) pid = pid * 10 + (*q - '0');
-        if (pid <= 0 || proc_kill(pid) < 0) cmd_out(c, "no such program (see 'ps')");
+        int r = pid > 0 ? proc_kill_by(cred_current(), pid) : -1;     // v5.4: your own, or any as an Administrator
+        if (r == -2) cmd_out(c, "access is denied: that program belongs to another user");
+        else if (r < 0) cmd_out(c, "no such program (see 'ps')");
         else cmd_out(c, "ending it");
     } else if (!strcmp(argv[0], "uptime")) {
         char b[64];
@@ -390,6 +436,11 @@ static void run_locked(cmd_ctx_t *c, char *line) {
             while (*x && *y && (*x | 32) == *y) { x++; y++; }
             web = !*x && !*y;
         }
+        // v5.4: programs start in the user's Documents: give them the
+        // full path of a file named relative to the Terminal's folder
+        char canon[VFS_PATH_MAX], disp[VFS_PATH_MAX + 4];
+        int url = !strncmp(a, "http://", 7) || !strncmp(a, "https://", 8);
+        if (!url && t_path(c, a, canon) == 0) { vfs_display(canon, disp, sizeof(disp)); a = disp; }
         if (web) browser_open_file(a);
         else notepad_open_file(a);
     } else if (!strcmp(argv[0], "run") && argc >= 2) {
@@ -405,7 +456,7 @@ static void run_locked(cmd_ctx_t *c, char *line) {
                 if (i > 2) t_cat(args, sizeof(args), " ");
                 t_cat(args, sizeof(args), argv[i]);
             }
-            int pid = proc_spawn(argv[1], args, 0);
+            int pid = proc_spawn_as(argv[1], args, 0, cred_current(), c->cwd);   // v5.4: as you, in this folder
             char b[80];
             if (pid > 0) ksnprintf(b, sizeof(b), "started %s (pid %d)", argv[1], pid);
             else ksnprintf(b, sizeof(b), "could not start %s", argv[1]);

@@ -14,6 +14,8 @@
 #include "kernel.h"
 #include "io.h"
 #include "wm.h"
+#include "users.h"
+#include "session.h"
 
 extern void taskbar_set_clock(const char *s);
 
@@ -32,7 +34,6 @@ static int      g_global_dirty = 1;     // full repaint required
 static wm_app_t g_apps[MAX_APPS];
 static int      g_app_count = 0;
 
-const char *g_username = "user";
 
 void wm_register_app(const wm_app_t *app) {
     if (g_app_count >= MAX_APPS) return;
@@ -70,7 +71,7 @@ void wm_unlock(void) {
 
 int wm_app_launch(const wm_app_t *app) {
     if (!app) return -1;
-    if (app->exe) return proc_spawn(app->exe, 0, 0) > 0 ? 0 : -1;
+    if (app->exe) return session_spawn(app->exe, 0) > 0 ? 0 : -1;   // v5.4: as the logged-on user
     if (app->launch) { app->launch(); return 0; }
     return -1;
 }
@@ -176,6 +177,26 @@ void wm_close(window_t *w) {
             }
         }
     }
+    g_global_dirty = 1;
+}
+
+// v5.4: Log Off. Every window goes: first politely (the app frees its
+// state on WM_EVT_CLOSE), then, for one that refuses (a program's proxy
+// window whose program is already gone), without asking.
+void wm_close_all(void) {
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < WM_MAX_WINDOWS; i++) {
+            window_t *w = &g_windows[i];
+            if (!w->used) continue;
+            if (pass == 0) { wm_close(w); continue; }
+            kprintf("[wm] closing '%s' without asking (log off)\n", w->title);
+            w->on_event = 0;
+            wm_close(w);
+        }
+    }
+    g_focused = -1;
+    g_z_count = 0;
+    dragging_idx = resizing_idx = -1;
     g_global_dirty = 1;
 }
 
@@ -805,24 +826,41 @@ static void deliver_move(int mx, int my, int buttons) {
     w->on_event(w, &m);
 }
 
+static void desktop_loop(void);
+
+// v5.4: the WM task alternates between the Welcome screen (nobody is
+// logged on; logon.c) and a desktop session for the account that logged
+// on, until Log Off (session.c). `arg` is the account first-boot Setup
+// just made: it is logged on without asking, once.
 void wm_main_task(void *arg) {
-    g_username = (const char *)arg;
+    const char *auto_name = (const char *)arg;
     wm_init();
 
     extern void apps_register_all(void);
     apps_register_all();
 
     extern void tour_launch(void);
-    tour_launch();
+    extern void start_menu_reset(void);
+    for (;;) {
+        uint32_t uid = logon_run(auto_name);
+        auto_name = 0;
+        session_begin(uid);
+        start_menu_reset();
+        tour_launch();
+        g_global_dirty = 1;
+        wm_redraw();
+        desktop_loop();
+        session_end();
+        start_menu_reset();
+        if (ctx_visible()) ctx_close();
+    }
+}
 
-    // pre-paint
-    g_global_dirty = 1;
-    wm_redraw();
-
+static void desktop_loop(void) {
     uint64_t last_clock = 0;
     int prev_x = g_mouse.x, prev_y = g_mouse.y;
 
-    while (1) {
+    while (!session_logoff_requested()) {
         g_wm_heartbeat++;
         // v4.0: finish off exited processes (close their windows, free
         // their memory). Runs here so every WM data-structure change
@@ -973,4 +1011,4 @@ void wm_main_task(void *arg) {
     }
 }
 
-const char *wm_current_user(void) { return g_username; }
+const char *wm_current_user(void) { return session_user(); }

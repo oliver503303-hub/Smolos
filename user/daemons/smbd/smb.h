@@ -39,12 +39,15 @@ typedef struct {
     uint32_t flags;
     uint8_t  session_key[16];        // ExportedSessionKey
     char     user[64], domain[64];
+    uint32_t uid;                    // v5.4: the account that logged on
 } ntlm_t;
 
 typedef struct {
     const char *computer;            // NetBIOS name of this server
-    const char *user;                // who may log in
-    const uint8_t *nt_hash;          // MD4(UTF-16LE(password)), 16 bytes, or 0 = nobody
+    // v5.4: every account may log on with its own sharing password. The
+    // NT hash (MD4 of the UTF-16LE password) of `user`'s: 0 and *uid set,
+    // or -1 when there is no such account or it has no sharing password.
+    int (*hash_for)(const char *user, uint8_t hash[16], uint32_t *uid);
 } ntlm_server_t;
 
 // Builds the SPNEGO NegTokenInit for the NEGOTIATE response.

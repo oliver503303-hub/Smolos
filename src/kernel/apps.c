@@ -3,6 +3,7 @@
 
 #include "kernel.h"
 #include "wm.h"
+#include "session.h"
 
 extern void desktop_init(void);
 
@@ -28,18 +29,21 @@ extern void sysinfo_launch(void);
 extern void files_launch(void);
 extern void musicbox_launch(void);
 extern void pciinspect_launch(void);
+extern void useraccounts_launch(void);
 
 // v4.0: Notepad is a user program; "open this file" spawns it with the
 // name as its argument (startmenu Recent Documents, Explorer, Terminal).
+// v5.4: as the logged-on user, starting in their Documents folder
+// (pass full paths: a bare name is looked up there).
 void notepad_open_file(const char *name) {
-    proc_spawn("notepad", name, 0);
+    session_spawn("notepad", name);
 }
 void hexview_open_file(const char *name) {
-    proc_spawn("hexview", name, 0);
+    session_spawn("hexview", name);
 }
 // v5.2: web pages and pictures open in the Web Browser.
 void browser_open_file(const char *name) {
-    proc_spawn("browser", name, 0);
+    session_spawn("browser", name);
 }
 
 void apps_register_all(void) {
@@ -88,6 +92,7 @@ void apps_register_all(void) {
         {"Files",         COL_YELLOW,  files_launch, 0},
         {"MusicBox",      COL_TEAL,    musicbox_launch, 0},
         {"PCIInspector",  COL_BLUE,    pciinspect_launch, 0},
+        {"UserAccounts",  0x3A6EA5,    useraccounts_launch, 0},    // v5.4
         // v4.0: user-space programs from the app pack (see user/apps/).
         {"Hello",         COL_GREEN,   0, "hello"},
         {"CrashTest",     COL_RED,     0, "crashtest"},

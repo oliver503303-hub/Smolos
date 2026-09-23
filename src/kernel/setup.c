@@ -17,8 +17,9 @@
 //   4. Formats SmolFS on the disk and seeds it with the doc set, a
 //      welcome note and setup.cfg (first-boot marker).
 //   5. Reboots. The installed system's first boot asks for a computer
-//      name, a user name and a password (setup_oobe) and stores them in
-//      setup.cfg; the login screen then checks the password.
+//      name, a user name and a password (setup_oobe): the name goes into
+//      setup.cfg, the account becomes the first Administrator in
+//      C:\system\users.cfg (v5.4, users.c).
 //
 // "Repair" rewrites the boot code and kernel and leaves SmolFS alone.
 //
@@ -30,8 +31,10 @@
 #include "fat32.h"
 #include "io.h"
 #include "smolos/version.h"
-#include "includes.h"          // lib/crypto: explicit_bzero, timingsafe_bcmp
-#include "pbkdf2.h"
+#include "includes.h"          // lib/crypto: explicit_bzero
+#ifndef PIHOLE_BUILD
+#include "users.h"
+#endif
 
 // ---- on-disk layout (must match Makefile / boot.asm / stage2.asm) ----
 #define LAY_STAGE1_LBA    0
@@ -274,7 +277,7 @@ static int seed_files(int row) {
     if (fat_mount(LAY_PART1_LBA, 0) != 0) return -1;
     vfs_init();
     if (!vfs_uses_disk()) return -1;
-    vfs_mkdir_p("/Documents"); vfs_mkdir_p("/www"); vfs_mkdir_p("/system"); vfs_mkdir_p("/Docs");
+    vfs_mkdir_p("/Users/Public"); vfs_mkdir_p("/www"); vfs_mkdir_p("/system"); vfs_mkdir_p("/Docs");   // v5.4: homes are made by the first start
     int total = 3 + (&setup_docs_count ? setup_docs_count : 0), done = 0;
     char ver[96];
     ksnprintf(ver, sizeof(ver), "SmolOS v%s\ninstalled by Setup\nflavour: %s\n",
@@ -293,8 +296,10 @@ static int seed_files(int row) {
     const char *motd = "FAT32 on IDE disk - your edits survive reboots.\n";
     if (seed_write("/motd.txt", motd, (uint32_t)strlen(motd)) < 0) return -2;
     if (web_ensure_files) web_ensure_files();         // v5.1: C:\\www with README.txt, site.cfg, index.html, 404.html
-    const char *notes = "My Documents\nSave your files here.\n";
-    if (seed_write("/Documents/notes.txt", notes, (uint32_t)strlen(notes)) < 0) return -2;
+    const char *notes = "C:\\Users\\Public\n"
+                        "Everyone who uses this computer can read and change the files here.\n"
+                        "Your own files go in your folder, C:\\Users\\<your name>.\n";
+    if (seed_write("/Users/Public/readme.txt", notes, (uint32_t)strlen(notes)) < 0) return -2;
     progress_box(row, "Copying files", ++done * 100 / total);
     if (&setup_docs_count) {
         for (int i = 0; i < setup_docs_count; i++) {
@@ -305,7 +310,7 @@ static int seed_files(int row) {
     }
     // First-boot marker: the installed system's first boot runs the
     // account screen and rewrites this file.
-    const char *cfg = "firstboot=1\ncomputer=SMOLOS-PC\nuser=\npwhash=\n";
+    const char *cfg = "firstboot=1\ncomputer=SMOLOS-PC\n";
     if (seed_write("/system/setup.cfg", cfg, (uint32_t)strlen(cfg)) < 0) return -2;
     return 0;
 }
@@ -554,99 +559,21 @@ void setup_run(const boot_info_t *bi) {
     }
 }
 
-// ---- first boot: account setup, and the login check -----------------
+// ---- first boot and the computer name -------------------------------
+// v5.4: the accounts live in users.c (C:\system\users.cfg). setup.cfg
+// keeps the computer name and the first-boot marker; the account fields
+// an older setup.cfg has are read once by users.c, to upgrade them.
 static char g_computer[32] = "SMOLOS-PC";
-static char g_account[32];
-static uint64_t g_pwhash;          // legacy (before v5.1): FNV-1a 64, upgraded at the next good login
-static char g_pwrec[160];          // v5.1: "pbkdf2-sha256$<iterations>$<salt hex>$<key hex>"
-static int g_have_cfg, g_firstboot;
+static int  g_firstboot;
 
-static uint64_t pw_hash(const char *s) {
-    // Before v5.1: FNV-1a 64 with a fixed salt. Fast and unsalted per
-    // user, so a copy of setup.cfg could be brute-forced in seconds.
-    // Only read now, to accept (and then upgrade) an older setup.cfg.
-    uint64_t h = 0xCBF29CE484222325ull;
-    const char *salt = "smolos-setup-v1|";
-    for (const char *p = salt; *p; p++) { h ^= (uint8_t)*p; h *= 0x100000001B3ull; }
-    for (; *s; s++)                     { h ^= (uint8_t)*s; h *= 0x100000001B3ull; }
-    return h;
-}
-
-// v5.1: the password record is PBKDF2-HMAC-SHA256 with a random 16-byte
-// salt (lib/crypto/smol/pbkdf2.c). The iteration count is stored in the
-// record, so it can be raised later without breaking older files.
-#define PW_PREFIX "pbkdf2-sha256$"
-#define PW_ITER   50000       // ~0.2 s under QEMU TCG, a few ms on hardware
-#define PW_ITER_MAX 2000000        // a hand-edited file cannot stall the login for hours
-
-#ifndef PIHOLE_BUILD
-static void hex_out(const uint8_t *b, int n, char *out) {
-    static const char d[] = "0123456789abcdef";
-    for (int i = 0; i < n; i++) { out[2 * i] = d[b[i] >> 4]; out[2 * i + 1] = d[b[i] & 15]; }
-    out[2 * n] = 0;
-}
-#endif
-static int hex_in(const char *s, uint8_t *b, int n) {
-    for (int i = 0; i < 2 * n; i++) {
-        char c = s[i];
-        int v = (c >= '0' && c <= '9') ? c - '0' : (c >= 'a' && c <= 'f') ? c - 'a' + 10 : (c >= 'A' && c <= 'F') ? c - 'A' + 10 : -1;
-        if (v < 0) return -1;
-        if (i & 1) b[i / 2] = (uint8_t)(b[i / 2] | v); else b[i / 2] = (uint8_t)(v << 4);
-    }
-    return s[2 * n] == 0 || s[2 * n] == '$' ? 0 : -1;
-}
-#ifndef PIHOLE_BUILD     // records are only made on the desktop (Setup, Control Panel, upgrades)
-static void pw_make(const char *pw, char *rec, int cap) {
-    uint8_t salt[16], dk[32];
-    char sh[33], kh[65];
-    rand_bytes(salt, sizeof(salt));
-    uint64_t t0 = pit_ticks();
-    pbkdf2_sha256(pw, strlen(pw), salt, sizeof(salt), PW_ITER, dk, sizeof(dk));
-    hex_out(salt, 16, sh); hex_out(dk, 32, kh);
-    ksnprintf(rec, cap, PW_PREFIX "%u$%s$%s", (unsigned)PW_ITER, sh, kh);
-    kprintf("[setup] password record: PBKDF2-SHA256, %u iterations (%lu ms)\n",
-            (unsigned)PW_ITER, (unsigned long)((pit_ticks() - t0) * 10));
-    explicit_bzero(dk, sizeof(dk));
-}
-#endif
-static int pw_verify(const char *rec, const char *pw) {
-    if (strncmp(rec, PW_PREFIX, strlen(PW_PREFIX)) != 0) return 0;
-    const char *p = rec + strlen(PW_PREFIX);
-    uint32_t iter = 0;
-    while (*p >= '0' && *p <= '9') { iter = iter * 10 + (uint32_t)(*p - '0'); if (iter > PW_ITER_MAX) return 0; p++; }
-    if (*p++ != '$' || iter == 0) return 0;
-    uint8_t salt[16], want[32], got[32];
-    if (hex_in(p, salt, 16) < 0 || p[32] != '$' || hex_in(p + 33, want, 32) < 0) return 0;
-    pbkdf2_sha256(pw, strlen(pw), salt, sizeof(salt), iter, got, sizeof(got));
-    int ok = timingsafe_bcmp(got, want, sizeof(got)) == 0;
-    explicit_bzero(got, sizeof(got));
-    return ok;
-}
-// Readers copy the record under cli: a legacy upgrade may replace it
-// while a network login is being checked on another task.
-static void pw_get(char *out) { uint64_t fl = irq_save_cli(); memcpy(out, g_pwrec, sizeof(g_pwrec)); irq_restore(fl); }
-#ifndef PIHOLE_BUILD
-static void pw_set(const char *rec) { uint64_t fl = irq_save_cli(); strncpy(g_pwrec, rec, sizeof(g_pwrec) - 1); g_pwrec[sizeof(g_pwrec) - 1] = 0; g_pwhash = 0; irq_restore(fl); }
-#endif
-
-static uint64_t parse_hex(const char *s) {
-    uint64_t v = 0;
-    for (; *s; s++) {
-        int d = (*s >= '0' && *s <= '9') ? *s - '0' :
-                (*s >= 'a' && *s <= 'f') ? *s - 'a' + 10 :
-                (*s >= 'A' && *s <= 'F') ? *s - 'A' + 10 : -1;
-        if (d < 0) break;
-        v = (v << 4) | (uint64_t)d;
-    }
-    return v;
-}
 static void cfg_load(void) {
     char buf[512];
+    uint32_t old = cred_enter_system();
     int n = fs_read("/system/setup.cfg", buf, sizeof(buf) - 1);
-    g_have_cfg = 0; g_firstboot = 0; g_account[0] = 0; g_pwhash = 0; g_pwrec[0] = 0;
+    cred_leave(old);
+    g_firstboot = 0;
     if (n <= 0) return;
     buf[n] = 0;
-    g_have_cfg = 1;
     char *save = 0;
     for (char *line = strtok_r(buf, "\n", &save); line; line = strtok_r(0, "\n", &save)) {
         char *eq = strchr(line, '=');
@@ -654,95 +581,22 @@ static void cfg_load(void) {
         *eq = 0;
         const char *v = eq + 1;
         if (!strcmp(line, "firstboot")) g_firstboot = v[0] == '1';
-        else if (!strcmp(line, "computer")) strncpy(g_computer, v, sizeof(g_computer) - 1);
-        else if (!strcmp(line, "user")) strncpy(g_account, v, sizeof(g_account) - 1);
-        else if (!strcmp(line, "pwhash")) {
-            if (!strncmp(v, PW_PREFIX, strlen(PW_PREFIX))) { strncpy(g_pwrec, v, sizeof(g_pwrec) - 1); g_pwrec[sizeof(g_pwrec) - 1] = 0; }
-            else g_pwhash = parse_hex(v);
-        }
+        else if (!strcmp(line, "computer") && v[0]) { strncpy(g_computer, v, sizeof(g_computer) - 1); g_computer[sizeof(g_computer) - 1] = 0; }
     }
+    explicit_bzero(buf, sizeof(buf));
 }
 
-int setup_first_boot(void) { cfg_load(); return g_have_cfg && g_firstboot; }
+int setup_first_boot(void) { cfg_load(); return g_firstboot; }
 const char *setup_computer_name(void) { return g_computer; }
-const char *setup_account_name(void) { return g_have_cfg && g_account[0] ? g_account : 0; }
-#ifndef PIHOLE_BUILD
-static int cfg_save(void);
-#endif
-int setup_check_password(const char *user, const char *pw) {
-    if (!g_have_cfg || !g_account[0]) return 1;         // no account set up: open
-    if (strcmp(user, g_account) != 0) return 0;
-    char rec[sizeof(g_pwrec)]; pw_get(rec);
-    if (rec[0]) return pw_verify(rec, pw);
-    if (g_pwhash == 0) return pw[0] == 0;              // account without a password
-    int ok = pw_hash(pw) == g_pwhash;
-#ifndef PIHOLE_BUILD
-    if (ok) {
-        // v5.1: replace the old fast hash with a PBKDF2 record
-        char nrec[sizeof(g_pwrec)];
-        pw_make(pw, nrec, sizeof(nrec));
-        pw_set(nrec);
-        if (cfg_save() < 0) kprintf("[setup] WARN: could not save the upgraded password record\n");
-        else kprintf("[setup] password record upgraded to PBKDF2-SHA256\n");
-    }
-#endif
-    return ok;
-}
-int setup_has_password(void) { return g_have_cfg && g_account[0] && (g_pwrec[0] || g_pwhash); }
-
-#ifndef PIHOLE_BUILD
-// v5.1: Control Panel > Remote Shell. Changes the account password (the
-// old one must match when there is one), or creates the account when
-// this disk never ran the first-boot Setup (a plain image). An empty new
-// password removes it, which also turns network logins off.
-// 0 ok, -1 wrong old password, -2 could not save, -3 bad input.
-int setup_set_password(const char *account_if_new, const char *old_pw, const char *new_pw) {
-    if (!new_pw || strlen(new_pw) > 60) return -3;
-    if (!g_have_cfg || !g_account[0]) {
-        if (!account_if_new || !account_if_new[0] || strlen(account_if_new) >= sizeof(g_account) || strchr(account_if_new, '=')) return -3;
-        strncpy(g_account, account_if_new, sizeof(g_account) - 1);
-        g_account[sizeof(g_account) - 1] = 0;
-        g_have_cfg = 1; g_firstboot = 0;
-    } else if (setup_has_password() && !setup_check_password(g_account, old_pw ? old_pw : "")) {
-        return -1;
-    }
-    char rec[sizeof(g_pwrec)];
-    rec[0] = 0;
-    if (new_pw[0]) pw_make(new_pw, rec, sizeof(rec));
-    pw_set(rec);
-    explicit_bzero(rec, sizeof(rec));
-    int r = cfg_save();
-    kprintf("[setup] account '%s': password %s%s\n", g_account, new_pw[0] ? "changed" : "removed", r < 0 ? " (NOT saved)" : "");
-    return r < 0 ? -2 : 0;
-}
-#endif
-
-// v5.1: logins from the network (SSH). Stricter than the login screen:
-// there must be an account and it must have a password. The name is
-// compared without case, as Windows does. 1 = ok, 0 = wrong, -2 = this
-// computer has no account password, so network logins are refused.
-int setup_check_network_login(const char *user, const char *pw) {
-    if (!setup_has_password()) return -2;
-    const char *a = g_account, *b = user;
-    while (*a && *b) {
-        char x = *a, y = *b;
-        if (x >= 'A' && x <= 'Z') x = (char)(x + 32);
-        if (y >= 'A' && y <= 'Z') y = (char)(y + 32);
-        if (x != y) return 0;
-        a++; b++;
-    }
-    if (*a || *b) return 0;
-    return setup_check_password(g_account, pw) ? 1 : 0;
-}
 
 #ifndef PIHOLE_BUILD
 static int cfg_save(void) {
-    char buf[400], rec[sizeof(g_pwrec)];
-    pw_get(rec);
-    if (rec[0]) ksnprintf(buf, sizeof(buf), "firstboot=0\ncomputer=%s\nuser=%s\npwhash=%s\n", g_computer, g_account, rec);
-    else ksnprintf(buf, sizeof(buf), "firstboot=0\ncomputer=%s\nuser=%s\npwhash=%lx\n",
-                   g_computer, g_account, (unsigned long)g_pwhash);
-    return fs_write("/system/setup.cfg", buf, (uint32_t)strlen(buf));
+    char buf[96];
+    ksnprintf(buf, sizeof(buf), "firstboot=0\ncomputer=%s\n", g_computer);
+    uint32_t old = cred_enter_system();
+    int r = fs_write("/system/setup.cfg", buf, (uint32_t)strlen(buf));
+    cred_leave(old);
+    return r;
 }
 
 // Three fields, Tab/Enter to move on, Enter on the last one finishes.
@@ -756,8 +610,9 @@ static void oobe_draw(int W, int H, const char *f0, const char *f1, const char *
     int x = W / 2 - 260, y = 150;
     gfx_text_bold(x, y, "Let's spend a few minutes setting up your computer.", COL_WHITE, 1);
     y += 30;
-    gfx_text_t(x, y, "Setup needs a name for this computer and for you. The password is optional;", 0xDCE6FA, 1);
-    gfx_text_t(x, y + 12, "leave both password boxes empty to log on without one.", 0xDCE6FA, 1);
+    gfx_text_t(x, y, "Setup needs a name for this computer and for you. Your account is the", 0xDCE6FA, 1);
+    gfx_text_t(x, y + 12, "computer's first Administrator. The password is optional; leave both", 0xDCE6FA, 1);
+    gfx_text_t(x, y + 24, "password boxes empty to log on without one.", 0xDCE6FA, 1);
     const char *labels[4] = { "Computer name:", "Your name:", "Password:", "Confirm password:" };
     const char *vals[4] = { f0, f1, m2, m3 };
     y += 50;
@@ -770,13 +625,13 @@ static void oobe_draw(int W, int H, const char *f0, const char *f1, const char *
         y += 40;
     }
     if (err) gfx_text_t(x, y + 4, err, 0xFFD060, 1);
-    gfx_text_t(x, H - 70 + 31, "Tab = next field    Enter = finish    (stored in setup.cfg on your disk)", 0xC8D8F8, 1);
+    gfx_text_t(x, H - 70 + 31, "Tab = next field    Enter = finish    (the password is kept only as a PBKDF2 record)", 0xC8D8F8, 1);
 }
 
 void setup_oobe(char *user_out, int user_max) {
     int W = (int)gfx_w(), H = (int)gfx_h();
-    char f[4][32] = { "SMOLOS-PC", "", "", "" };
-    char mask[2][32] = { "", "" };
+    char f[4][64] = { "SMOLOS-PC", "", "", "" };
+    char mask[2][64] = { "", "" };
     int len[4] = { 9, 0, 0, 0 };
     int field = 0;
     const char *err = 0;
@@ -786,6 +641,7 @@ void setup_oobe(char *user_out, int user_max) {
         if (c == KEY_ENTER || c == KEY_TAB || c == KEY_DOWN) {
             if (c == KEY_ENTER && field == 3) {
                 if (len[1] == 0) { err = "Please type your name."; field = 1; continue; }
+                if (!acc_name_valid(f[1])) { err = "Use 1 to 20 letters, digits, '.', '_' or '-' for your name."; field = 1; continue; }
                 if (strcmp(f[2], f[3]) != 0) { err = "The passwords do not match."; field = 2; continue; }
                 break;
             }
@@ -795,7 +651,7 @@ void setup_oobe(char *user_out, int user_max) {
         if (c == KEY_BACKSPACE) {
             if (len[field] > 0) { f[field][--len[field]] = 0; if (field >= 2) mask[field - 2][len[field]] = 0; }
         } else if (c >= 0x20 && c <= 0x7E && c != '=' && c != '\n') {
-            int max = field == 0 ? 15 : 23;
+            int max = field == 0 ? 15 : field == 1 ? 20 : 40;
             if (len[field] < max) {
                 f[field][len[field]] = c; f[field][len[field] + 1] = 0;
                 if (field >= 2) { mask[field - 2][len[field]] = '*'; mask[field - 2][len[field] + 1] = 0; }
@@ -804,17 +660,17 @@ void setup_oobe(char *user_out, int user_max) {
         }
     }
     strncpy(g_computer, f[0], sizeof(g_computer) - 1);
-    strncpy(g_account, f[1], sizeof(g_account) - 1);
-    g_pwhash = 0; g_pwrec[0] = 0;
-    if (f[2][0]) { char rec[sizeof(g_pwrec)]; pw_make(f[2], rec, sizeof(rec)); pw_set(rec); }
+    g_computer[sizeof(g_computer) - 1] = 0;
+    int uid = users_first_account(f[1], f[2]);
     explicit_bzero(f[2], sizeof(f[2])); explicit_bzero(f[3], sizeof(f[3]));
-    g_have_cfg = 1; g_firstboot = 0;
+    g_firstboot = 0;
     if (cfg_save() < 0) kprintf("[setup] WARN: could not save setup.cfg\n");
-    else kprintf("[setup] first boot: computer='%s' user='%s' password=%s\n",
-                 g_computer, g_account, g_pwrec[0] ? "set" : "none");
-    int n = (int)strlen(g_account);
+    if (uid < 0) kprintf("[setup] WARN: could not make the account '%s': %s\n", f[1], users_strerror(uid));
+    else kprintf("[setup] first boot: computer='%s' user='%s' (Administrator) password=%s\n",
+                 g_computer, f[1], len[2] ? "set" : "none");
+    int n = (int)strlen(f[1]);
     if (n > user_max - 1) n = user_max - 1;
-    memcpy(user_out, g_account, n);
+    memcpy(user_out, f[1], (size_t)n);
     user_out[n] = 0;
 }
 #endif

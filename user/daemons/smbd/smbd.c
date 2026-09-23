@@ -5,11 +5,16 @@
 // macOS and Linux clients over SMB 2.0.2 / 2.1 (MS-SMB2) on TCP port 445.
 //
 // Safety rules, all enforced here:
-//   * Logons are NTLMv2 only (ntlm.c) with a sharing password that is set
-//     in Control Panel > File Sharing and stored as its NT hash in
-//     C:\system\smb\smb.cfg; it is not the account password. No guest,
-//     no anonymous, no LM or NTLMv1. 3 failed logons end a connection;
-//     an address with 6 failures in 10 minutes is refused for 10 minutes.
+//   * Logons are NTLMv2 only (ntlm.c). v5.4: every account can log on with
+//     its own sharing password (set in Control Panel > File Sharing or User
+//     Accounts; the kernel keeps its NT hash and hands it only to SYSTEM
+//     programs); it is not the account password. No guest, no anonymous,
+//     no LM or NTLMv1. 3 failed logons end a connection; an address with 6
+//     failures in 10 minutes is refused for 10 minutes.
+//   * A session has its account's rights: every request is handled while
+//     this program acts as that user (plat_become), so the kernel checks
+//     each file call (other users' folders, C:\system, the read-only
+//     places). The checks below are a second layer.
 //   * Every message is signed (HMAC-SHA256 with the NTLM session key) and
 //     unsigned requests are refused, unless the settings say otherwise.
 //   * C:\system (passwords, keys, settings) is never visible or reachable
@@ -107,9 +112,6 @@ enum { C_NEGOTIATE = 0, C_SESSION_SETUP, C_LOGOFF, C_TREE_CONNECT, C_TREE_DISCON
 
 // ------------------------------------------------------------------ settings
 static struct {
-    char     user[64];
-    uint8_t  nt_hash[16];
-    int      have_hash;
     char     share[16];
     int      read_only;
     int      signing_required;
@@ -129,6 +131,7 @@ typedef struct {
     ntlm_t   ntlm;
     uint8_t  key[16];
     char     user[64];
+    uint32_t uid;                      // v5.4: the account
     uint32_t trees;                    // bit 1 = disk share, bit 2 = IPC$
 } sess_t;
 
@@ -138,6 +141,7 @@ typedef struct {
     uint64_t sess; uint32_t tree;
     char     path[264];                // SmolOS path "/a/b" ("/" = share root)
     int      is_dir, is_pipe, fd, delete_on_close;
+    uint32_t uid;                      // v5.4: who opened it (delete-on-close runs as them)
     uint32_t access;
     uint32_t dir_index; int dots, dir_done; char pattern[128];
     buf_t    pipe_out;
@@ -174,7 +178,9 @@ static void logf_(uint32_t ip, const char *fmt, ...) {
     plat_log("%s %s", ip ? ips : "-", msg);
     plat_time_str(ts, sizeof(ts));
     snprintf(line, sizeof(line), "%s  %-15s  %s\r\n", ts, ip ? ips : "-", msg);
+    uint32_t old = plat_become(PLAT_UID_SYSTEM);          // v5.4: the log is ours, not the user's
     plat_append_file(LOG_PATH, line, 128 * 1024);
+    plat_become(old);
 }
 
 static int ieq(const char *a, const char *b) {
@@ -291,7 +297,9 @@ static void file_close(ofile_t *f) {
     if (f->fd >= 0) plat_fclose(f->fd);
     f->fd = -1;
     if (f->delete_on_close && !g_cfg.read_only && strcmp(f->path, "/")) {
+        uint32_t old = plat_become(f->uid);            // v5.4: as the user who asked for it
         int r = f->is_dir ? plat_rmdir(f->path) : plat_unlink(f->path);
+        plat_become(old);
         if (r < 0) plat_log("delete of %s failed (%d)", f->path, r);
     }
     buf_free(&f->pipe_out);
@@ -437,6 +445,14 @@ static void smb1_negotiate(conn_t *c, const uint8_t *m, uint32_t len, buf_t *o) 
 }
 
 // ------------------------------------------------------------------ SESSION_SETUP / LOGOFF
+// v5.4: the kernel keeps each account's sharing password (its NT hash)
+static int share_hash(const char *user, uint8_t hash[16], uint32_t *uid) {
+    int r = plat_share_hash(user, hash);
+    if (r <= (int)PLAT_UID_NOBODY) return -1;
+    *uid = (uint32_t)r;
+    return 0;
+}
+
 static uint32_t do_session_setup(rq_t *r) {
     conn_t *c = r->c;
     if (!c->negotiated) return ST_INVALID_PARAMETER;
@@ -459,7 +475,7 @@ static uint32_t do_session_setup(rq_t *r) {
     }
     r->sess_id = s->id;
     put64(r->o->d + r->rsp + 40, s->id);
-    ntlm_server_t srv = { g_netbios, g_cfg.user, g_cfg.have_hash ? g_cfg.nt_hash : 0 };
+    ntlm_server_t srv = { g_netbios, share_hash };
     buf_t tok = { 0 };
     int rc = ntlm_step(&s->ntlm, &srv, blob, len, &tok);
     if (rc == 1) {
@@ -471,14 +487,20 @@ static uint32_t do_session_setup(rq_t *r) {
     if (rc == 0) {
         s->valid = 1;
         memcpy(s->key, s->ntlm.session_key, 16);
-        snprintf(s->user, sizeof(s->user), "%s", s->ntlm.user);
+        plat_user_t pu;
+        if (plat_user(s->ntlm.user, &pu) < 0 || pu.uid != s->ntlm.uid) {   // removed meanwhile
+            ntlm_free(&s->ntlm); memset(s, 0, sizeof(*s)); buf_free(&tok);
+            return ST_LOGON_FAILURE;
+        }
+        s->uid = pu.uid;
+        snprintf(s->user, sizeof(s->user), "%s", pu.name);
         s->signing = g_cfg.signing_required || c->client_requires_signing || client_req;
         ntlm_free(&s->ntlm);
         uint8_t *p = body_room(r, 8);
         if (p) { put16(p, 9); put16(p + 2, 0); put16(p + 4, (uint16_t)(64 + 8)); put16(p + 6, (uint16_t)tok.n); buf_raw(r->o, tok.d, tok.n); }
         buf_free(&tok);
         r->s = s;
-        logf_(c->ip, "logon ok for '%s'%s", s->user, s->signing ? " (signed)" : "");
+        logf_(c->ip, "logon ok for '%s' (%s)%s", s->user, pu.admin ? "Administrator" : "Standard user", s->signing ? " (signed)" : "");
         return ST_OK;
     }
     buf_free(&tok);
@@ -490,7 +512,9 @@ static uint32_t do_session_setup(rq_t *r) {
     c->fails++;
     uint64_t now = plat_ms();
     penalty_fail(c->ip, now);
-    logf_(c->ip, "logon failed for '%s'%s (%d of %d)", who, g_cfg.have_hash ? "" : " (no sharing password is set)", c->fails, MAX_FAILS);
+    plat_user_t pu;
+    int nopw = plat_user(who, &pu) == 0 && !pu.has_share_password;
+    logf_(c->ip, "logon failed for '%s'%s (%d of %d)", who, nopw ? " (that account has no sharing password)" : "", c->fails, MAX_FAILS);
     c->delay_until = now + FAIL_DELAY_MS;
     if (c->fails >= MAX_FAILS) conn_close(c, "too many failed logons");
     return ST_LOGON_FAILURE;
@@ -575,7 +599,7 @@ static ofile_t *file_new(conn_t *c, rq_t *r) {
         f->used = 1; f->fd = -1;
         f->pid = (uint64_t)(i + 1);
         do plat_random(&f->vid, sizeof(f->vid)); while (f->vid == 0 || f->vid == ~0ULL);
-        f->sess = r->s->id; f->tree = r->tree;
+        f->sess = r->s->id; f->tree = r->tree; f->uid = r->s->uid;
         return f;
     }
     return 0;
@@ -639,6 +663,8 @@ static uint32_t do_create(rq_t *r) {
     if (ro && (access & (A_WRITE_DATA | A_APPEND | A_DELETE | A_GENERIC_WRITE)) && !(access & A_MAX_ALLOWED)) return ST_ACCESS_DENIED;
     if (ro && (opts & 0x1000)) return ST_ACCESS_DENIED;
     if (is_root && ((opts & 0x1000) || (access & A_DELETE))) return ST_ACCESS_DENIED;
+    // v5.4: a delete happens at close; say no now if this user may not
+    if ((opts & 0x1000) && exists && plat_access(path, PLAT_ACC_DELETE) < 0) return ST_ACCESS_DENIED;
     ofile_t *f = file_new(c, r);
     if (!f) return ST_INSUFF_RESOURCES;
     snprintf(f->path, sizeof(f->path), "%s", path);
@@ -1033,6 +1059,7 @@ static uint32_t do_set_info(rq_t *r) {
             if (blen < 1) return ST_INVALID_PARAMETER;
             int del = cls == 13 ? d[0] != 0 : (blen >= 4 && (le32(d) & 1));
             if (del && !strcmp(f->path, "/")) return ST_ACCESS_DENIED;
+            if (del && plat_access(f->path, PLAT_ACC_DELETE) < 0) return ST_ACCESS_DENIED;     // v5.4
             if (del && f->is_dir) { plat_dirent_t de; if (plat_readdir(f->path, 0, &de) == 0) return ST_DIRECTORY_NOT_EMPTY; }
             f->delete_on_close = del;
             break;
@@ -1174,7 +1201,12 @@ static void handle_message(conn_t *c, const uint8_t *m, uint32_t len) {
             }
             if (vs && vs->signing && !(flags & FL_SIGNED) && cmd != C_ECHO) status = ST_ACCESS_DENIED;
             else if (related && prev_status != ST_OK && prev_status != ST_BUFFER_OVERFLOW) status = prev_status;
-            else status = dispatch(&r, cmd);
+            else {
+                // v5.4: the request runs as its session's user (nobody without one)
+                uint32_t old = plat_become(r.s ? r.s->uid : PLAT_UID_NOBODY);
+                status = dispatch(&r, cmd);
+                plat_become(old);
+            }
             if (r.no_reply) { o->n = nb; return; }
             size_t body_at = r.rsp + 64;
             int keep_body = status == ST_OK || status == ST_MORE_PROCESSING || status == ST_BUFFER_OVERFLOW;
@@ -1234,11 +1266,9 @@ static void flush_out(conn_t *c) {
 }
 
 // ------------------------------------------------------------------ settings
-static int hexval(char ch) { return (ch >= '0' && ch <= '9') ? ch - '0' : (ch >= 'a' && ch <= 'f') ? ch - 'a' + 10 : (ch >= 'A' && ch <= 'F') ? ch - 'A' + 10 : -1; }
 
 static void load_config(void) {
     memset(&g_cfg, 0, sizeof(g_cfg));
-    snprintf(g_cfg.user, sizeof(g_cfg.user), "%s", g_id.user[0] ? g_id.user : "user");
     strcpy(g_cfg.share, "C");
     g_cfg.signing_required = 1;
     g_cfg.port = 445;
@@ -1249,16 +1279,13 @@ static void load_config(void) {
         char def[800];
         snprintf(def, sizeof(def),
             "# SmolOS file sharing (Control Panel > File Sharing edits this file).\r\n"
-            "# user: the name to log on with from the other computer\r\n"
-            "user=%s\r\n"
-            "# nthash: the sharing password, hashed (set it in Control Panel > File Sharing)\r\n"
-            "nthash=\r\n"
+            "# Every account with a sharing password can log on as itself.\r\n"
             "# share: the share name (\\\\%s\\C)\r\n"
             "share=C\r\n"
             "# read_only: 1 = other computers can only read\r\n"
             "read_only=0\r\n"
             "# signing: required (recommended) or enabled\r\n"
-            "signing=required\r\n", g_cfg.user, g_netbios);
+            "signing=required\r\n", g_netbios);
         plat_write_file(CFG_PATH, def, strlen(def));
         return;
     }
@@ -1271,17 +1298,7 @@ static void load_config(void) {
         if (!eq) continue;
         *eq = 0;
         const char *v = eq + 1;
-        if (!strcmp(ln, "user") && *v && strlen(v) < sizeof(g_cfg.user)) strcpy(g_cfg.user, v);
-        else if (!strcmp(ln, "nthash") && strlen(v) == 32) {
-            int ok = 1;
-            for (int i = 0; i < 16; i++) {
-                int a = hexval(v[2 * i]), b = hexval(v[2 * i + 1]);
-                if (a < 0 || b < 0) { ok = 0; break; }
-                g_cfg.nt_hash[i] = (uint8_t)(a * 16 + b);
-            }
-            g_cfg.have_hash = ok;
-        }
-        else if (!strcmp(ln, "share") && *v && strlen(v) < sizeof(g_cfg.share) && !strchr(v, '\\') && !strchr(v, '/') && !ieq(v, "IPC$")) strcpy(g_cfg.share, v);
+        if (!strcmp(ln, "share") && *v && strlen(v) < sizeof(g_cfg.share) && !strchr(v, '\\') && !strchr(v, '/') && !ieq(v, "IPC$")) strcpy(g_cfg.share, v);
         else if (!strcmp(ln, "read_only")) g_cfg.read_only = v[0] == '1';
         else if (!strcmp(ln, "signing")) g_cfg.signing_required = strcmp(v, "enabled") != 0;
         else if (!strcmp(ln, "port")) { long p = strtol(v, 0, 10); if (p > 0 && p < 65536) g_cfg.port = (unsigned)p; }
@@ -1299,8 +1316,7 @@ static void update_status(int listening) {
         n++;
         for (int k = 0; k < MAX_SESS; k++) if (g_c[i].sess[k].valid == 1) { a++; break; }
     }
-    if (!g_cfg.have_hash) snprintf(s, sizeof(s), "no sharing password set (Control Panel > File Sharing)");
-    else if (!listening) snprintf(s, sizeof(s), "waiting for port %u to be free", g_cfg.port);
+    if (!listening) snprintf(s, sizeof(s), "waiting for port %u to be free", g_cfg.port);
     else snprintf(s, sizeof(s), "\\\\%s\\%s%s, %d client%s (%d logged on)", g_netbios, g_cfg.share, g_cfg.read_only ? " (read-only)" : "", n, n == 1 ? "" : "s", a);
     if (strcmp(s, last)) { strcpy(last, s); plat_status(s); }
 }
@@ -1343,7 +1359,6 @@ int main(void) {
     plat_mkdir("/system");
     plat_mkdir(SMB_DIR);
     load_config();
-    if (!g_cfg.have_hash) plat_log("no sharing password set: logons are refused until one is set in Control Panel > File Sharing");
     int lfd = -1;
     uint64_t next_try = 0;
     for (;;) {

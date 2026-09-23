@@ -214,19 +214,11 @@ static int check_authenticate(ntlm_t *st, const ntlm_server_t *srv, const uint8_
     uint32_t flags = le32(m + 60);
     if (utf16_to_ascii(usr, usrn, st->user, sizeof(st->user)) < 0) return -1;
     if (utf16_to_ascii(dom, domn, st->domain, sizeof(st->domain)) < 0) st->domain[0] = 0;
-    if (!srv->nt_hash || !srv->user || !st->user[0] || (flags & F_ANONYMOUS)) return -1;
+    if (!srv->hash_for || !st->user[0] || (flags & F_ANONYMOUS)) return -1;
     if (ntn < 16 + 28 || ntn > 4096) return -1;          // NTLMv2 only (NTLMv1 answers are 24 bytes)
-    // the user must be the one sharing is set up for (names compare without case)
-    {
-        const char *a = st->user, *b = srv->user;
-        for (; *a && *b; a++, b++) {
-            char x = *a, y = *b;
-            if (x >= 'a' && x <= 'z') x = (char)(x - 32);
-            if (y >= 'a' && y <= 'z') y = (char)(y - 32);
-            if (x != y) return -1;
-        }
-        if (*a || *b) return -1;
-    }
+    // v5.4: the named account's own sharing password (names compare without case)
+    uint8_t nt_hash[16]; uint32_t uid = 0;
+    if (srv->hash_for(st->user, nt_hash, &uid) < 0) return -1;
     // NTOWFv2 = HMAC_MD5(NT hash, UNICODE(UPPER(user) || domain))
     buf_t id = { 0 };
     for (size_t i = 0; i < usrn; i += 2) {
@@ -235,14 +227,16 @@ static int check_authenticate(ntlm_t *st, const ntlm_server_t *srv, const uint8_
         buf_u16(&id, c);
     }
     buf_raw(&id, dom, domn);
-    if (id.bad) { buf_free(&id); return -1; }
+    if (id.bad) { buf_free(&id); explicit_bzero(nt_hash, 16); return -1; }
     uint8_t owf[16], proof[16], base[16];
-    hmac_md5(srv->nt_hash, 16, id.d, id.n, owf);
+    hmac_md5(nt_hash, 16, id.d, id.n, owf);
+    explicit_bzero(nt_hash, 16);
     buf_free(&id);
     const uint8_t *temp = nt + 16; size_t tn = ntn - 16;
     hmac_md5_2(owf, 16, st->challenge, 8, temp, tn, proof);
     int ok = timingsafe_bcmp(proof, nt, 16) == 0;
     if (!ok) { explicit_bzero(owf, 16); return -1; }
+    st->uid = uid;
     hmac_md5(owf, 16, nt, 16, base);                     // SessionBaseKey = KeyExchangeKey
     explicit_bzero(owf, 16);
     memcpy(st->session_key, base, 16);

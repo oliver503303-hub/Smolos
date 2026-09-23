@@ -85,5 +85,10 @@ static inline int      sys_auth(const char *user, const char *pw) { return (int)
 static inline int64_t  sys_shell(const char *line, char *out, uint64_t cap, char *cwd) { return sys_call4(SYS_SHELL, line, out, cap, cwd); }
 static inline int      sys_identity(smol_identity_t *id)         { return (int)sys_call1(SYS_IDENTITY, id); }
 static inline int      sys_svc_status(const char *text)          { return (int)sys_call1(SYS_SVC_STATUS, text); }
+// v5.4 accounts
+static inline int64_t  sys_setuser(uint32_t uid)                 { return sys_call1(SYS_SETUSER, uid); }
+static inline int      sys_userinfo(const char *name, int32_t uid, smol_userinfo_t *out) { return (int)sys_call3(SYS_USERINFO, name, (int64_t)uid, out); }
+static inline int64_t  sys_sharehash(const char *name, uint8_t hash[16]) { return sys_call2(SYS_SHAREHASH, name, hash); }
+static inline int      sys_access(const char *path, int op)     { return (int)sys_call2(SYS_ACCESS, path, op); }
 
 #endif

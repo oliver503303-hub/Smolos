@@ -5,6 +5,7 @@
 #include "kernel.h"
 #include "wm.h"
 #include "smolos/version.h"
+#include "session.h"
 
 extern void display_launch(void);
 extern void network_launch(void);
@@ -87,7 +88,7 @@ static void run_invoke(const char *what, void *user) {
         const uint8_t *pd; uint32_t psz;
         if (pak_find(exe, &pd, &psz) == 0) {
             while (sp && *sp == ' ') sp++;
-            if (proc_spawn(exe, sp ? sp : "", 0) > 0) return;
+            if (session_spawn(exe, sp ? sp : "") > 0) return;
         }
         char buf[120];
         ksnprintf(buf, sizeof(buf),
@@ -167,6 +168,7 @@ extern void services_launch(void);
 extern void webhost_launch(void);
 extern void filesharing_launch(void);   // v5.1 app_netshare.c
 extern void remoteshell_launch(void);
+extern void useraccounts_launch(void);   // v5.4 app_users.c
 // ----------- Control Panel -----------
 typedef struct { int dummy; } cp_state_t;
 typedef struct {
@@ -195,6 +197,7 @@ static cp_applet_t g_applets[] = {
     {"Date/Time",      COL_ELECTRIC,   clock_launch},
     {"Recycle",        COL_GRAY,       recyclebin_launch},
     {"Find",           COL_YELLOW,     find_launch},
+    {"User Accounts",  0x3A6EA5,       useraccounts_launch},   // v5.4 (last, so the others keep their places)
 };
 #define CP_N ((int)(sizeof(g_applets) / sizeof(g_applets[0])))
 

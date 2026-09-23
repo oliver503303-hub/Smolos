@@ -94,6 +94,11 @@ DESKTOP_C := $(SRC)/kernel/wm.c \
              $(SRC)/kernel/apps.c \
              $(SRC)/kernel/shell.c \
              $(SRC)/kernel/tshell.c \
+             $(SRC)/kernel/acc.c \
+             $(SRC)/kernel/users.c \
+             $(SRC)/kernel/users_db.c \
+             $(SRC)/kernel/session.c \
+             $(SRC)/kernel/logon.c \
              $(wildcard $(SRC)/kernel/app_*.c) \
              $(wildcard $(SRC)/kernel/asset_*.c)
 

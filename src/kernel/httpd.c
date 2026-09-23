@@ -229,11 +229,13 @@ static const char NOTFOUND_HTML[] =
 
 void web_ensure_files(void) {
     vfs_stat_t st;
+    uint32_t old = cred_enter_system();      // v5.4: the defaults are made by the kernel, for anyone
     if (vfs_stat(WEB_ROOT, &st) < 0) vfs_mkdir_p(WEB_ROOT);
     if (vfs_stat("/www/README.txt", &st) < 0) vfs_write_file("/www/README.txt", README_TXT, sizeof(README_TXT) - 1);
     if (vfs_stat(WEB_CFG_PATH, &st) < 0) { site_cfg_t c; web_defaults(&c); web_save_config(&c); }
     if (vfs_stat("/www/index.html", &st) < 0) vfs_write_file("/www/index.html", INDEX_HTML, sizeof(INDEX_HTML) - 1);
     if (vfs_stat("/www/404.html", &st) < 0) vfs_write_file("/www/404.html", NOTFOUND_HTML, sizeof(NOTFOUND_HTML) - 1);
+    cred_leave(old);
 }
 
 // ---------------------------------------------------------------- serving

@@ -96,6 +96,16 @@ static void ex_open(window_t *w, ex_state_t *s, int idx) {
     char path[VFS_PATH_MAX];
     ex_full_path(s, it, path, sizeof(path));
     if (it->is_dir) {
+        vfs_stat_t st;
+        int r = vfs_stat(path, &st);                     // v5.4: someone else's folder, C:\system, ...
+        if (r < 0) {
+            char msg[VFS_PATH_MAX + 64], disp[VFS_PATH_MAX + 4];
+            vfs_display(path, disp, sizeof(disp));
+            ksnprintf(msg, sizeof(msg), "%s is not accessible.\n\n%s", disp,
+                      r == -VFS_EACCES ? "Access is denied." : vfs_strerror(r));
+            wm_msgbox(it->name, msg);
+            return;
+        }
         strncpy(s->cwd, path, sizeof(s->cwd) - 1);
         s->selected = -1; s->scroll = 0;
         ex_refresh(s); ex_set_title(w, s);
@@ -350,7 +360,7 @@ static int ex_event(window_t *w, wm_msg_t *m) {
     }
 }
 
-static void explorer_at(const char *canon) {
+void explorer_at(const char *canon) {
     ex_state_t *s = (ex_state_t *)kzalloc(sizeof(*s));
     if (!s) return;
     s->selected = -1;

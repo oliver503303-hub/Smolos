@@ -20,6 +20,8 @@
 
 #include "kernel.h"
 #include "wm.h"
+#include "vfs.h"
+#include "session.h"
 
 #define SM_W          392
 #define SM_HEAD_H     58
@@ -58,7 +60,7 @@ static const sm_entry_t left_items[] = {
 
 // Right column: places + system.
 static const sm_entry_t right_items[] = {
-    {"My Documents",        K_APP, "Files",        &icon_mydocs_16},
+    {"My Documents",        K_SYS, "mydocs",       &icon_mydocs_16},
     {"Recent Documents",    K_SUB, "docs",         &icon_mydocs_16},
     {"My Computer",         K_APP, "Explorer",     &icon_mycomputer_16},
     {"Network",             K_APP, "Network",      &icon_network_16},
@@ -116,10 +118,12 @@ static const sm_entry_t games_menu[] = {
 };
 #define GAMES_N ((int)(sizeof(games_menu) / sizeof(games_menu[0])))
 
-// "My Recent Documents" is built from the live file list on open.
+// "My Recent Documents" is built from the user's Documents folder on open
+// (v5.4: it listed C:\ before there were homes).
 static sm_entry_t g_docs_menu[SUB_MAX_ITEMS];
 static char       g_docs_names[SUB_MAX_ITEMS][FS_MAX_NAME];
 static int        g_docs_n = 0;
+static char       g_docs_dir[VFS_PATH_MAX];
 
 // ----------------------------------------------------------------------
 // State
@@ -135,12 +139,12 @@ static int g_sub_anchor_idx = -1;
 int start_menu_visible(void) { return g_visible; }
 
 static void build_docs_menu(void) {
-    fs_file_t *files[FS_MAX_FILES];
-    int n = fs_list(files, FS_MAX_FILES);
+    session_default_dir(g_docs_dir, sizeof(g_docs_dir));
     g_docs_n = 0;
-    for (int i = 0; i < n && g_docs_n < SUB_MAX_ITEMS; i++) {
-        if (!files[i]) continue;
-        strncpy(g_docs_names[g_docs_n], files[i]->name, FS_MAX_NAME - 1);
+    vfs_dirent_t d;
+    for (uint32_t i = 0; g_docs_n < SUB_MAX_ITEMS && vfs_readdir(g_docs_dir, i, &d) == 0; i++) {
+        if (d.is_dir || strlen(d.name) >= FS_MAX_NAME) continue;
+        strncpy(g_docs_names[g_docs_n], d.name, FS_MAX_NAME - 1);
         g_docs_names[g_docs_n][FS_MAX_NAME - 1] = 0;
         g_docs_menu[g_docs_n].label  = g_docs_names[g_docs_n];
         g_docs_menu[g_docs_n].kind   = K_DOC;
@@ -155,6 +159,14 @@ static void build_docs_menu(void) {
         g_docs_menu[0].icon = 0;
         g_docs_n = 1;
     }
+}
+
+// v5.4: a new session starts with the menu closed.
+void start_menu_reset(void) {
+    g_visible = 0;
+    g_hover_col = g_hover_idx = -1;
+    g_sub = 0; g_sub_n = 0;
+    g_sub_anchor_col = g_sub_anchor_idx = -1;
 }
 
 void start_menu_toggle(void) {
@@ -511,6 +523,58 @@ static int turnoff_event(window_t *w, wm_msg_t *m) {
     }
 }
 
+// --- v5.4: Log Off dialog ---
+typedef struct { int pressed; } logoff_state_t;
+
+static int logoff_event(window_t *w, wm_msg_t *m) {
+    logoff_state_t *s = (logoff_state_t *)w->user;
+    int cx, cy, cw, ch;
+    wm_get_content_rect(w, &cx, &cy, &cw, &ch);
+    int bw = 90, bh = 26;
+    int by = cy + ch - bh - 14;
+    int b0 = cx + cw - 2 * bw - 24, b1 = b0 + bw + 10;
+    switch (m->type) {
+        case WM_EVT_PAINT:
+            gfx_gradient_v(cx, cy, cw, 40, COL_XP_SM_HEAD_A, COL_XP_SM_HEAD_B);
+            gfx_text_bold(cx + 12, cy + 16, "Log Off SmolOS", COL_WHITE, 1);
+            gfx_text(cx + 14, cy + 54, "Your programs are closed. Anyone can then", COL_BLACK, w->bg, 1);
+            gfx_text(cx + 14, cy + 66, "log on from the Welcome screen.", COL_BLACK, w->bg, 1);
+            wm_draw_button(b0, by, bw, bh, "Log Off", s->pressed == 1);
+            wm_draw_button(b1, by, bw, bh, "Cancel", s->pressed == 2);
+            return 0;
+        case WM_EVT_MOUSE_DOWN:
+            if (m->button != 1) return 0;
+            if (m->y >= by && m->y < by + bh) {
+                if (m->x >= b0 && m->x < b0 + bw) s->pressed = 1;
+                else if (m->x >= b1 && m->x < b1 + bw) s->pressed = 2;
+                wm_invalidate(w);
+            }
+            return 0;
+        case WM_EVT_MOUSE_UP: {
+            int p = s->pressed;
+            s->pressed = 0;
+            if (p == 1) { wm_close(w); session_request_logoff(); }
+            else if (p == 2) wm_close(w);
+            return 0;
+        }
+        case WM_EVT_KEY:
+            if (m->ch == KEY_ESC) wm_close(w);
+            else if (m->ch == KEY_ENTER) { wm_close(w); session_request_logoff(); }
+            return 0;
+        case WM_EVT_BLUR: s->pressed = 0; return 0;
+        case WM_EVT_CLOSE: kfree(s); return 0;
+        default: return 0;
+    }
+}
+
+static void logoff_dialog(void) {
+    logoff_state_t *s = (logoff_state_t *)kzalloc(sizeof(*s));
+    if (!s) return;
+    int W = (int)gfx_w(), H = (int)gfx_h();
+    int w = 340, h = 160;
+    if (!wm_create("Log Off SmolOS", (W - w) / 2, (H - h) / 2, w, h, COL_XP_FACE, logoff_event, s)) kfree(s);
+}
+
 static void turnoff_dialog(void) {
     turnoff_state_t *s = (turnoff_state_t *)kzalloc(sizeof(*s));
     if (!s) return;
@@ -528,8 +592,7 @@ static void activate(int col, int idx) {
     else if (col == 2 && g_sub && idx >= 0 && idx < g_sub_n) e = &g_sub[idx];
     else if (col == 3) {
         start_menu_toggle();
-        if (idx == 0) wm_msgbox("Log Off", "Logging off isn't supported in SmolOS.\n"
-                                           "Use Turn Off Computer to shut down.");
+        if (idx == 0) logoff_dialog();
         else turnoff_dialog();
         return;
     }
@@ -541,10 +604,14 @@ static void activate(int col, int idx) {
             if (app) wm_app_launch(app);
             break;
         }
-        case K_DOC:
+        case K_DOC: {
+            char full[VFS_PATH_MAX + 40], disp[VFS_PATH_MAX + 44];
+            ksnprintf(full, sizeof(full), "%s/%s", g_docs_dir, e->target);
+            vfs_display(full, disp, sizeof(disp));
             start_menu_toggle();
-            notepad_open_file(e->target);
+            notepad_open_file(disp);
             break;
+        }
         case K_SUB:
             // Clicking a submenu row toggles it open (hover already
             // opens it; a click on an already-open one keeps it).
@@ -558,6 +625,14 @@ static void activate(int col, int idx) {
             }
             break;
         case K_SYS:
+            start_menu_toggle();
+            if (!strcmp(e->target, "mydocs")) {       // v5.4: the user's own Documents folder
+                extern void explorer_at(const char *canon);
+                char d[VFS_PATH_MAX];
+                session_default_dir(d, sizeof(d));
+                explorer_at(d);
+            }
+            break;
         case K_SEP:
         default:
             break;

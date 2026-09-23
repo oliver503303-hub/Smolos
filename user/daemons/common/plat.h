@@ -18,7 +18,7 @@ typedef struct { int fd; int events; int revents; } plat_poll_t;
 
 typedef struct {
     char     computer[32];
-    char     user[32];          // account from Setup, "" = none
+    char     user[32];          // v5.4: the user the daemon acts as ("" = SYSTEM)
     int      has_password;
     uint32_t ip;                // host order
     int      entropy_ready;
@@ -34,7 +34,25 @@ int      plat_poll(plat_poll_t *p, int n, int timeout_ms);
 uint64_t plat_ms(void);                                 // milliseconds since boot
 void     plat_sleep_ms(unsigned ms);
 void     plat_random(void *buf, size_t n);              // kernel CSPRNG
-int      plat_auth(const char *user, const char *pw);   // 0 ok, -1 wrong, -2 no account password
+int      plat_auth(const char *user, const char *pw);   // v5.4: the account's uid (>= 1000), -1 wrong, -2 no password
+
+// v5.4: accounts. The daemons run as SYSTEM; while they work for a
+// logged-in client they act as that user (plat_become), and the kernel
+// holds every file call to that user's rights.
+#define PLAT_UID_SYSTEM 0u
+#define PLAT_UID_NOBODY 1u
+typedef struct {
+    uint32_t uid;
+    int      admin, has_password, has_share_password;
+    char     name[32];
+    char     home[64];          // "/Users/<name>" (canonical form, what the file calls take)
+} plat_user_t;
+uint32_t plat_become(uint32_t uid);                     // act as uid from now on; returns the previous one
+int      plat_user(const char *name, plat_user_t *u);   // 0, or -1: no such account
+int      plat_share_hash(const char *name, uint8_t hash[16]);   // uid, or -1 (no account / no sharing password)
+#define PLAT_ACC_DELETE 8
+#define PLAT_ACC_WRITE  4
+int      plat_access(const char *path, int op);          // 0 if the user we act as may, else -PLAT_EACCES
 long     plat_shell(const char *line, char *out, size_t cap, char *cwd);   // one shell command
 void     plat_identity(plat_identity_t *id);
 void     plat_status(const char *text);                 // one line for Network Services

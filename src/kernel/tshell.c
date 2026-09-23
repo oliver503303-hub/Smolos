@@ -7,6 +7,8 @@
 // console, not a desktop replacement.
 
 #include "kernel.h"
+#include "io.h"
+#include "users.h"
 #include "smolos/version.h"
 
 #define TS_LINE_MAX 80
@@ -131,7 +133,36 @@ static void run_one(char *line) {
     ts_print("unknown command (try 'help')");
 }
 
+// v5.4: the text-mode fallback runs as SYSTEM (there is no scheduler,
+// so no task and no user). When accounts exist, only an Administrator's
+// password opens it.
+static void ts_read(char *out, int cap, int mask) {
+    int n = 0;
+    for (;;) {
+        char c = kbd_getc();
+        if (c == KEY_ENTER) { tcon_putc('\n'); break; }
+        if (c == KEY_BACKSPACE) { if (n > 0) { n--; tcon_putc('\b'); } continue; }
+        if (c >= 0x20 && c <= 0x7E && n < cap - 1) { out[n++] = c; tcon_putc(mask ? '*' : c); }
+    }
+    out[n] = 0;
+}
+static void ts_login(void) {
+    if (users_demo()) return;
+    for (;;) {
+        char name[32], pw[64];
+        tcon_puts("Administrator user name: "); ts_read(name, sizeof(name), 0);
+        tcon_puts("Password: "); ts_read(pw, sizeof(pw), 1);
+        int uid = users_login_local(name, pw);
+        explicit_bzero(pw, sizeof(pw));
+        if (uid > 0 && users_is_admin((uint32_t)uid)) { kprintf("[tshell] '%s' logged on (text mode)\n", name); return; }
+        ts_print(uid > 0 ? "Only an Administrator can use the text-mode shell." : "The user name or password is incorrect.");
+        uint64_t end = pit_ticks() + 200;
+        while (pit_ticks() < end) hlt();
+    }
+}
+
 void text_shell_run(void) {
+    ts_login();
     cmd_ver();
     ts_print("Type 'help' for commands. This is the "
              SMOLOS_VERSION_TAG " text-mode fallback.");

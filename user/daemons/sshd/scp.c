@@ -57,6 +57,9 @@ struct scp {
     uint64_t  sent;
     uint64_t  files, bytes;
 };
+// v5.4: relative paths start in the user's home folder
+#define HOME(s) ((s)->io.home && (s)->io.home[0] ? (s)->io.home : "/")
+
 
 static void out(scp_t *s, const void *p, size_t n) { s->io.out(s->io.ctx, p, n); }
 static void ok(scp_t *s) { uint8_t z = 0; out(s, &z, 1); }
@@ -155,7 +158,7 @@ scp_t *scp_new(const xfer_io_t *io, const char *cmd) {
     if (!s->in) goto bad;
     if (s->mode == M_SINK) {
         if (argc - i != 1) goto bad;
-        int e = xfer_path(argv[i], "/", s->target, sizeof(s->target));
+        int e = xfer_path(argv[i], HOME(s), s->target, sizeof(s->target));
         if (e < 0) { s->state = X_DONE; s->exit_code = 1; warn(s, argv[i], why(e)); s->io.log(s->io.ctx, "scp: refused a copy to C:\\system or a bad name"); }
         else {
             plat_stat_t st;
@@ -265,7 +268,7 @@ static void sink_line(scp_t *s) {
     if (cur_dir(s)) {
         char tmp[PATH_CAP * 2];
         join(tmp, sizeof(tmp), cur_dir(s), name);
-        e = xfer_path(tmp, "/", dest, sizeof(dest));
+        e = xfer_path(tmp, HOME(s), dest, sizeof(dest));
     } else snprintf(dest, sizeof(dest), "%s", s->target);
     if (kind == 'D') {
         if (!s->recursive) { warn(s, name, "Is a directory (use -r)"); finish(s); return; }
@@ -429,7 +432,7 @@ static void source_next(scp_t *s) {
         if (strchr(last, '*') || strchr(last, '?')) {
             char dir[PATH_CAP * 2];
             snprintf(dir, sizeof(dir), "%.*s", (int)(last - a), a);
-            int e = xfer_path(*dir ? dir : ".", "/", s->glob_dir, sizeof(s->glob_dir));
+            int e = xfer_path(*dir ? dir : ".", HOME(s), s->glob_dir, sizeof(s->glob_dir));
             if (e < 0 || strlen(last) >= sizeof(s->glob_pat)) { warn(s, a, why(e < 0 ? e : -XFER_EINVAL)); s->argi++; continue; }
             snprintf(s->glob_pat, sizeof(s->glob_pat), "%s", last);
             s->glob_on = 1; s->glob_idx = 0;
@@ -445,7 +448,7 @@ static void source_next(scp_t *s) {
             if (!any) { warn(s, a, "No such file or directory"); s->glob_on = 0; s->argi++; return; }
             continue;
         }
-        int e = xfer_path(a, "/", path, sizeof(path));
+        int e = xfer_path(a, HOME(s), path, sizeof(path));
         s->argi++;
         if (e < 0) { warn(s, a, why(e == -XFER_EINVAL ? -PLAT_ENOENT : e)); return; }
         start_item(s, path);

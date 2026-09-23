@@ -15,12 +15,17 @@
 // behaviour where RFCs leave room: the "strict KEX" extension against the
 // Terrapin attack (PROTOCOL 1.10), padding rules, key derivation.
 //
-// What a client can do: log in with the account password from Setup, or
-// with an ed25519 key listed in C:\system\ssh\authorized_keys; open one
-// session with a shell ("ssh pc"), one command ("ssh pc dir"), or file
-// transfer: the "sftp" subsystem (sftp, and scp since OpenSSH 9.0;
-// sftp.c) or classic "scp -t" / "scp -f" (scp -O; scp.c). File transfer
-// never reaches C:\system. There is no port forwarding, agent
+// What a client can do: log in to any account (v5.4) with its password,
+// or with an ed25519 key listed in that account's own
+// C:\Users\<name>\.ssh\authorized_keys; open one session with a shell
+// ("ssh pc"), one command ("ssh pc dir"), or file transfer: the "sftp"
+// subsystem (sftp, and scp since OpenSSH 9.0; sftp.c) or classic
+// "scp -t" / "scp -f" (scp -O; scp.c). The session starts in the user's
+// home folder and has that user's rights: while this program works for a
+// connection it acts as that user (plat_become), so the kernel checks
+// every file call against the account; it is SYSTEM only for its own
+// files (settings, host key, log). File transfer never reaches
+// C:\system, even for an Administrator. There is no port forwarding, agent
 // forwarding or X11: every other request is refused. Wrong passwords are answered after 2 s, a connection gets
 // 3 tries, and an address with 6 failures in 10 minutes is refused for
 // 10 minutes. Unauthenticated connections are dropped after 60 s.
@@ -49,7 +54,6 @@ int crypto_scalarmult_curve25519(unsigned char *, const unsigned char *, const u
 #define HOSTKEY_PATH   KEY_DIR "/ssh_host_ed25519_key"
 #define HOSTPUB_PATH   KEY_DIR "/ssh_host_ed25519_key.pub"
 #define FPR_PATH       KEY_DIR "/fingerprint.txt"
-#define AUTHKEYS_PATH  KEY_DIR "/authorized_keys"
 #define LOG_PATH       KEY_DIR "/sshd.log"
 
 #define MAX_CONN       8
@@ -219,15 +223,6 @@ static int hex_decode(const char *in, uint8_t *out, size_t n) {
     return 0;
 }
 
-static int streq_nocase(const char *a, const char *b) {
-    for (; *a && *b; a++, b++) {
-        char x = *a, y = *b;
-        if (x >= 'A' && x <= 'Z') x = (char)(x + 32);
-        if (y >= 'A' && y <= 'Z') y = (char)(y + 32);
-        if (x != y) return 0;
-    }
-    return *a == 0 && *b == 0;
-}
 
 static void ip_str(uint32_t ip, char *out, size_t cap) {
     snprintf(out, cap, "%u.%u.%u.%u", (ip >> 24) & 255, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255);
@@ -245,7 +240,9 @@ static void logf_(uint32_t ip, const char *fmt, ...) {
     plat_log("%s %s", ip ? ips : "-", msg);
     plat_time_str(ts, sizeof(ts));
     snprintf(line, sizeof(line), "%s  %-15s  %s\r\n", ts, ip ? ips : "-", msg);
+    uint32_t old = plat_become(PLAT_UID_SYSTEM);          // v5.4: the log is ours, not the user's
     plat_append_file(LOG_PATH, line, 128 * 1024);
+    plat_become(old);
 }
 
 // Time since t. Timestamps taken after `now` was read (a connection
@@ -297,7 +294,10 @@ typedef struct {
     uint8_t   sid[32]; int have_sid;
 
     int       service_ok, auth_ok, tries, banner_sent;
-    char      user[64];
+    char      user[64];                // as typed; after login the account's own spelling
+    uint32_t  uid;                     // v5.4: the account (after login)
+    char      home[64];                // "/Users/<name>"
+    int       is_admin;
     uint64_t  hold_until;              // a delayed USERAUTH_FAILURE is pending
     int       hold_partial;
 
@@ -672,7 +672,7 @@ static void xfer_out(void *ctx, const void *p, size_t n) {
 static void xfer_log(void *ctx, const char *msg) { conn_t *c = (conn_t *)ctx; logf_(c->ip, "%s", msg); }
 
 static void xfer_io(conn_t *c, xfer_io_t *io) {
-    io->out = xfer_out; io->log = xfer_log; io->ctx = c; io->user = g_id.user;
+    io->out = xfer_out; io->log = xfer_log; io->ctx = c; io->user = c->user; io->home = c->home;
 }
 
 static void xfer_start(conn_t *c) {
@@ -799,18 +799,28 @@ static void auth_failed(conn_t *c, const char *how) {
     c->hold_partial = 0;
 }
 
-static void auth_success(conn_t *c, const char *how) {
+static void auth_success(conn_t *c, const plat_user_t *u, const char *how) {
     uint8_t m = MSG_USERAUTH_SUCCESS;
     send_packet(c, &m, 1);
     c->auth_ok = 1;
-    strcpy(c->cwd, "/");
-    logf_(c->ip, "login ok for '%s' (%s)", c->user, how);
+    c->uid = u->uid;
+    c->is_admin = u->admin;
+    snprintf(c->user, sizeof(c->user), "%s", u->name);
+    snprintf(c->home, sizeof(c->home), "%s", u->home);
+    snprintf(c->cwd, sizeof(c->cwd), "%s", u->home);      // the shell starts at home
+    logf_(c->ip, "login ok for '%s' (%s, %s)", c->user, how, u->admin ? "Administrator" : "Standard user");
 }
 
-// Is this ed25519 key in C:\system\ssh\authorized_keys?
-static int key_authorized(const uint8_t *blob, uint32_t bn) {
+// v5.4: is this ed25519 key in the account's own authorized_keys
+// (C:\Users\<name>\.ssh\authorized_keys)? Read as SYSTEM: the
+// connection is not logged in yet.
+static int key_authorized(const plat_user_t *u, const uint8_t *blob, uint32_t bn) {
     static char text[16384];
-    long n = plat_read_file(AUTHKEYS_PATH, text, sizeof(text) - 1);
+    char path[128];
+    snprintf(path, sizeof(path), "%s/.ssh/authorized_keys", u->home);
+    uint32_t old = plat_become(PLAT_UID_SYSTEM);
+    long n = plat_read_file(path, text, sizeof(text) - 1);
+    plat_become(old);
     if (n <= 0) return 0;
     text[n] = 0;
     char *save = 0;
@@ -840,12 +850,13 @@ static void on_userauth(conn_t *c, rd_t *r) {
         if (r->bad || change || !g_cfg.password_login) { explicit_bzero(pw, sizeof(pw)); auth_failed(c, "password"); return; }
         int rc = plat_auth(user, pw);
         explicit_bzero(pw, sizeof(pw));
-        if (rc == 0) { auth_success(c, "password"); return; }
+        plat_user_t pu;
+        if (rc > (int)PLAT_UID_NOBODY && plat_user(user, &pu) == 0 && pu.uid == (uint32_t)rc) { auth_success(c, &pu, "password"); return; }
         if (rc == -2 && !c->banner_sent) {
             wr_t p = { 0 };
             wr_u8(&p, MSG_USERAUTH_BANNER);
-            wr_cstr(&p, "This SmolOS computer's account has no password, so network logins are refused.\r\n"
-                        "Set a password in Control Panel > Remote Shell first.\r\n");
+            wr_cstr(&p, "This SmolOS account has no password, so network logins are refused.\r\n"
+                        "Set one in Control Panel > User Accounts (or Remote Shell) first.\r\n");
             wr_cstr(&p, "");
             send_packet(c, p.d, (uint32_t)p.n);
             wr_free(&p);
@@ -865,8 +876,9 @@ static void on_userauth(conn_t *c, rd_t *r) {
         rd_t kb; rd_init(&kb, blob, bn);
         char kt[32]; rd_cstr(&kb, kt, sizeof(kt));
         uint32_t pkn; const uint8_t *pk = rd_str(&kb, &pkn);
+        plat_user_t pu;
         int usable = !kb.bad && kb.off == bn && pkn == 32 && !strcmp(kt, "ssh-ed25519") && !strcmp(alg, "ssh-ed25519") &&
-                     g_id.user[0] && streq_nocase(user, g_id.user) && key_authorized(blob, bn);
+                     plat_user(user, &pu) == 0 && key_authorized(&pu, blob, bn);
         if (!has_sig) {
             // RFC 4252 7: "would this key be accepted?" (not an attempt)
             if (!usable) { send_auth_failure(c, 0); return; }
@@ -896,7 +908,7 @@ static void on_userauth(conn_t *c, rd_t *r) {
             if (tmp) { ok = crypto_sign_ed25519_open(tmp, &mlen, m.d, m.n, pk) == 0; free(tmp); }
         }
         wr_free(&m);
-        if (ok) auth_success(c, "public key"); else auth_failed(c, "public key");
+        if (ok) auth_success(c, &pu, "public key"); else auth_failed(c, "public key");
         return;
     }
     // "none", "keyboard-interactive", ...: list what works (not an attempt)
@@ -1330,6 +1342,11 @@ int main(void) {
         for (int i = 0; i < MAX_CONN; i++) {
             conn_t *c = &g_c[i];
             if (!c->used) continue;
+            // v5.4: everything done for this connection is done as its user
+            // (nobody before the login): the shell, sftp and scp file calls
+            // are the kernel's to check. logf_() and key_authorized() switch
+            // to SYSTEM for our own files.
+            plat_become(c->auth_ok ? c->uid : PLAT_UID_NOBODY);
             if (c->hold_until && now >= c->hold_until) {
                 c->hold_until = 0;
                 if (!c->closing) send_auth_failure(c, c->hold_partial);
@@ -1342,6 +1359,7 @@ int main(void) {
             // file transfer: what just went out makes room for more
             if (!c->closing && (c->sftp || c->scp)) { xfer_pump(c); flush_out(c); }
             if (c->closing && (c->out.n == 0 || since(now, c->closing_since) > 3000)) conn_free(c);
+            plat_become(PLAT_UID_SYSTEM);
         }
     }
 }

@@ -11,6 +11,7 @@
 #include "vfs.h"
 #include "fat32.h"
 #include "ramfs.h"
+#include "acc.h"
 
 #define MAX_HANDLES 64
 
@@ -40,6 +41,30 @@ static void vlock(void) {
     }
 }
 static void vunlock(void) { g_locked = 0; }
+
+// ---- v5.4: access rules ----
+// Every path operation asks acc.c (through users.c, which knows the
+// accounts) whether the running task's user may do it. Kernel tasks act
+// as SYSTEM and pass; the window manager acts as the logged-on user; a
+// program as its user. Kernel code that must touch system files on
+// behalf of a user wraps the call in cred_enter_system()/cred_leave().
+// The check reads no disk, so it may run inside the lock.
+#ifndef PIHOLE_BUILD
+int users_acc_check(uint32_t uid, const char *canon, int op);
+static uint64_t g_deny_tick;
+static int      g_deny_lines;
+static int acc(const char *canon, int op) {
+    uint32_t uid = cred_current();
+    if (uid == ACC_UID_SYSTEM) return 0;
+    if (users_acc_check(uid, canon, op) == 0) return 0;
+    uint64_t now = pit_ticks();
+    if (now - g_deny_tick > 1000) { g_deny_tick = now; g_deny_lines = 0; }
+    if (g_deny_lines++ < 20) kprintf("[acc] access denied: user %u may not %s %s\n", (unsigned)uid, acc_op_name(op), canon);
+    return -VFS_EACCES;
+}
+#else
+static int acc(const char *canon, int op) { (void)canon; (void)op; return 0; }
+#endif
 
 // ---- mount ----
 static int read_partition(uint32_t *lba, uint32_t *len) {
@@ -157,6 +182,15 @@ static void sync_siblings(handle_t *src) {
 }
 
 int vfs_open(const char *canon, int flags) {
+    // v5.4: reading needs READ; any open at all needs to see the path
+    // (checked before the lookup, so "no such file" never leaks from a
+    // place the user may not look into); changing an existing file needs
+    // WRITE, and so does creating one. O_TRUNC / O_APPEND count as writes
+    // whatever the access mode says.
+    int want_r = (flags & 3) != VFS_O_WRONLY;
+    int want_w = (flags & 3) != VFS_O_RDONLY || (flags & (VFS_O_TRUNC | VFS_O_APPEND));
+    int a = acc(canon, want_r ? ACC_READ : ACC_LOOK);
+    if (a < 0) return a;
     vlock();
     int h = handle_alloc();
     if (h < 0) { vunlock(); return -VFS_EMFILE; }
@@ -168,11 +202,12 @@ int vfs_open(const char *canon, int flags) {
         int r = fat_lookup(canon, &x->fe);
         if (r < 0) {
             if (!(flags & VFS_O_CREAT)) rc = -VFS_ENOENT;
-            else {
+            else if ((rc = acc(canon, ACC_WRITE)) == 0) {
                 r = fat_create(canon, 0, &x->fe);
                 if (r < 0) rc = -VFS_ENOSPC;
             }
         } else if ((flags & VFS_O_CREAT) && (flags & VFS_O_EXCL)) rc = -VFS_EEXIST;
+        else if (want_w) rc = acc(canon, ACC_WRITE);
         if (rc == 0) {
             int is_dir = (x->fe.attr & 0x10) != 0;
             if ((flags & VFS_O_DIRECTORY) && !is_dir) rc = -VFS_ENOTDIR;
@@ -183,8 +218,9 @@ int vfs_open(const char *canon, int flags) {
         rfs_node_t *n = rfs_lookup(canon);
         if (!n) {
             if (!(flags & VFS_O_CREAT)) rc = -VFS_ENOENT;
-            else { n = rfs_create(canon, 0); if (!n) rc = -VFS_ENOSPC; }
+            else if ((rc = acc(canon, ACC_WRITE)) == 0) { n = rfs_create(canon, 0); if (!n) rc = -VFS_ENOSPC; }
         } else if ((flags & VFS_O_CREAT) && (flags & VFS_O_EXCL)) rc = -VFS_EEXIST;
+        else if (want_w) rc = acc(canon, ACC_WRITE);
         if (rc == 0) {
             if ((flags & VFS_O_DIRECTORY) && !n->is_dir) rc = -VFS_ENOTDIR;
             else if (n->is_dir && (flags & (VFS_O_WRONLY | VFS_O_RDWR))) rc = -VFS_EISDIR;
@@ -270,6 +306,7 @@ int vfs_ftruncate(int h, uint64_t size) {
     vlock();
     handle_t *x = H(h);
     if (!x) { vunlock(); return -VFS_EBADF; }
+    if ((x->flags & 3) == VFS_O_RDONLY) { vunlock(); return -VFS_EBADF; }   // v5.4: only a handle open for writing
     int r;
     if (x->on_disk) { r = fat_truncate(&x->fe, size); if (r == 0) sync_siblings(x); }
     else r = rfs_truncate(x->rn, size);
@@ -279,8 +316,10 @@ int vfs_ftruncate(int h, uint64_t size) {
 
 // ---- path operations ----
 int vfs_stat(const char *canon, vfs_stat_t *st) {
-    vlock();
     memset(st, 0, sizeof(*st));
+    int a = acc(canon, ACC_LOOK);
+    if (a < 0) return a;
+    vlock();
     int rc = 0;
     if (g_uses_disk) {
         fat_ent_t e;
@@ -296,10 +335,20 @@ int vfs_stat(const char *canon, vfs_stat_t *st) {
 }
 
 int vfs_mkdir(const char *canon) {
+    // v5.4: a folder that exists is "already exists" to whoever may see it
+    // (so mkdir -p through C:\Users works); making one needs WRITE.
+    int a = acc(canon, ACC_LOOK);
+    if (a < 0) return a;
     vlock();
     int rc;
-    if (g_uses_disk) { int r = fat_create(canon, 1, 0); rc = r == 0 ? 0 : r == 1 ? -VFS_EEXIST : -VFS_ENOENT; }
-    else { rc = rfs_lookup(canon) ? -VFS_EEXIST : (rfs_create(canon, 1) ? 0 : -VFS_ENOENT); }
+    if (g_uses_disk) {
+        fat_ent_t e;
+        if (fat_lookup(canon, &e) == 0) rc = -VFS_EEXIST;
+        else if ((rc = acc(canon, ACC_WRITE)) == 0) { int r = fat_create(canon, 1, 0); rc = r == 0 ? 0 : r == 1 ? -VFS_EEXIST : -VFS_ENOENT; }
+    } else {
+        if (rfs_lookup(canon)) rc = -VFS_EEXIST;
+        else if ((rc = acc(canon, ACC_WRITE)) == 0) rc = rfs_create(canon, 1) ? 0 : -VFS_ENOENT;
+    }
     vunlock();
     return rc;
 }
@@ -310,10 +359,13 @@ static int is_open(const char *canon) {
 }
 
 int vfs_unlink(const char *canon) {
+    int a = acc(canon, ACC_LOOK);
+    if (a < 0) return a;
     vlock();
     int rc = 0;
     if (!strcmp(canon, "/")) rc = -VFS_EPERM;
-    else if (is_open(canon)) rc = -VFS_EACCES;
+    else if ((rc = acc(canon, ACC_DELETE)) < 0) {}
+    else if (is_open(canon)) rc = -VFS_EBUSY;
     else if (g_uses_disk) {
         fat_ent_t e;
         if (fat_lookup(canon, &e) < 0) rc = -VFS_ENOENT;
@@ -328,9 +380,12 @@ int vfs_unlink(const char *canon) {
 }
 
 int vfs_rmdir(const char *canon) {
+    int a = acc(canon, ACC_LOOK);
+    if (a < 0) return a;
     vlock();
     int rc = 0;
     if (!strcmp(canon, "/")) rc = -VFS_EPERM;
+    else if ((rc = acc(canon, ACC_DELETE)) < 0) {}
     else if (g_uses_disk) {
         fat_ent_t e;
         if (fat_lookup(canon, &e) < 0) rc = -VFS_ENOENT;
@@ -346,10 +401,13 @@ int vfs_rmdir(const char *canon) {
 }
 
 int vfs_rename(const char *from, const char *to) {
+    int a = acc(from, ACC_RENAME);
+    if (a == 0) a = acc(to, ACC_RENAME);
+    if (a < 0) return a;
     vlock();
     int rc = 0;
     if (!strcmp(from, "/") || !strcmp(to, "/")) rc = -VFS_EPERM;
-    else if (is_open(from)) rc = -VFS_EACCES;
+    else if (is_open(from)) rc = -VFS_EBUSY;
     else if (g_uses_disk) rc = fat_rename(from, to) == 0 ? 0 : -VFS_EINVAL;
     else rc = rfs_rename(from, to) == 0 ? 0 : -VFS_EINVAL;
     vunlock();
@@ -357,9 +415,11 @@ int vfs_rename(const char *from, const char *to) {
 }
 
 int vfs_readdir(const char *canon, uint32_t index, vfs_dirent_t *out) {
+    memset(out, 0, sizeof(*out));
+    int a = acc(canon, ACC_LOOK);
+    if (a < 0) return a;
     vlock();
     int rc;
-    memset(out, 0, sizeof(*out));
     if (g_uses_disk) {
         fat_dirent_t d;
         int r = fat_readdir(canon, index, &d);
@@ -435,7 +495,8 @@ const char *vfs_strerror(int err) {
         case VFS_EIO: return "disk error";
         case VFS_EBADF: return "bad file handle";
         case VFS_ENOMEM: return "out of memory";
-        case VFS_EACCES: return "file is in use";
+        case VFS_EACCES: return "access is denied";
+        case VFS_EBUSY: return "file is in use";
         case VFS_EEXIST: return "already exists";
         case VFS_ENOTDIR: return "not a directory";
         case VFS_EISDIR: return "is a directory";
