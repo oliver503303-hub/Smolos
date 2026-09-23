@@ -6,7 +6,7 @@
 
 #define SOCK_STREAM_T 1
 #define SOCK_DGRAM_T  2
-#define SOCK_MAX      32
+#define SOCK_MAX      64            // v5.4: 32 before; the three servers at their limits need 36
 #define SOCK_FD_BASE  0x10000          // fd table values >= this are sockets
 
 typedef struct { uint32_t ip; uint16_t port; } sock_addr_t;

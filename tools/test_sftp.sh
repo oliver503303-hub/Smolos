@@ -105,6 +105,26 @@ check "pwd is the home folder" grep -q "Remote working directory: /Users/tester"
 check "C:\\system not listed" bash -c "! grep -qi ' system$' '$W/sftp1.txt'"
 check "df works" grep -qE "Size +Used +Avail" "$W/sftp1.txt"
 
+echo "== one computer cannot hold every login slot"
+out=$(python3 - <<'PY'
+import socket, time
+held = []
+for i in range(3):
+    s = socket.create_connection(('127.0.0.1', 2222), timeout=10); held.append(s)
+    s.recv(100)                                   # the server's version line
+s = socket.create_connection(('127.0.0.1', 2222), timeout=10)
+fourth = s.recv(200).decode(errors='replace')
+held[0].settimeout(5)
+try: first = held[0].recv(100)
+except OSError: first = b'error'
+for h in held: h.close()
+s.close()
+print('fourth:', fourth.strip()); print('first closed:', first == b'')
+PY
+)
+check "a 4th connection still logging in from one address replaces the oldest" bash -c "echo \"\$0\" | grep -q 'fourth: SSH-2.0' && echo \"\$0\" | grep -q 'first closed: True'" "$out"
+sleep 1
+
 echo "== sftp: refusals"
 for cmd in "get /system/ssh/secret.txt $W/x1" "get ../../system/ssh/secret.txt $W/x2" "get /SYSTEM/ssh/secret.txt $W/x3" \
            "get ../../../../etc/passwd $W/x4" "ls /system" "cd /system" "put $L/one.bin /system/evil.bin" \

@@ -164,9 +164,10 @@ import hashlib, sys
 sys.path.insert(0, sys.argv[1])
 from fat32 import Fat32
 fs = Fat32(open(sys.argv[2], 'rb'), 6144)
-dl = fs.read_file('/Downloads/test-download.bin')
+# v5.4: downloads go to the user's own folder (demo mode: the account "user")
+dl = fs.read_file('/Users/user/Downloads/test-download.bin')
 want = hashlib.sha256(hashlib.sha256(b'smolos').digest() * (300 * 1024 // 32)).hexdigest()
-ok = hashlib.sha256(dl).hexdigest() == want and fs.read_file('/Downloads/blue.jpg') == open(sys.argv[3], 'rb').read()
+ok = hashlib.sha256(dl).hexdigest() == want and fs.read_file('/Users/user/Downloads/blue.jpg') == open(sys.argv[3], 'rb').read()
 print('downloads', 'match' if ok else 'DIFFER')
 sys.exit(0 if ok else 1)
 PY
@@ -175,7 +176,21 @@ suite_browser2() {
     testsite
     cp "$IMG" "$OUT/browser2.img"; python3 "$top/tools/fatput.py" "$OUT/browser2.img" system/certs/ "system/certs/testca.pem=$TS/ca.pem" > /dev/null
     run browser2 "$OUT/browser2.img" "$top/tools/qemu_browser2.txt"
-    check browser2 $? want browser2 "loaded https://10.0.2.2:18444/" serial.log
+    check browser2 $? browser2_checks
+}
+browser2_checks() {
+    want browser2 "loaded https://10.0.2.2:18444/" serial.log &&
+    # v5.4: "always trust" pinned that one certificate for that one host, in the user's folder
+    python3 - "$top/tools" "$OUT/browser2.img" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from fat32 import Fat32
+fs = Fat32(open(sys.argv[2], 'rb'), 6144)
+pin = fs.read_file('/Users/user/.browser/10.0.2.2.pin').decode()
+ok = pin.startswith('host=10.0.2.2\nsha256=') and len(pin.split('sha256=')[1].strip()) == 64
+print('pin', 'ok' if ok else 'WRONG: ' + repr(pin))
+sys.exit(0 if ok else 1)
+PY
 }
 
 # port groups: suites in one group run one after another

@@ -181,6 +181,21 @@ def main():
         expect('forged signature ends the connection', True)
     c2 = Smb(host, port)
     expect('wrong password refused', c2.login(user, pw + 'x') == 0xC000006D)
+    # --- v5.4: open-file budget (SMB_FD_DIR: a folder this user may write)
+    fd_dir = os.environ.get('SMB_FD_DIR')
+    if fd_dir:
+        def session():
+            k = Smb(host, port); k.login(user, pw); k.tree('\\\\x\\C'); return k
+        a = session()
+        got = [a.create('%s\\fd%02d.txt' % (fd_dir, i), disp=5, access=0xC0000000)[0] for i in range(20)]
+        expect('16 open files per connection, then TOO_MANY_OPENED', got[:16] == [0] * 16 and all(x == 0xC000011F for x in got[16:]))
+        b = session()
+        expect('another connection still opens files', b.create('%s\\fd00.txt' % fd_dir, disp=1)[0] == 0)
+        a.s.close(); b.s.close(); time.sleep(1)
+        d = session()
+        got = [d.create('%s\\fd%02d.txt' % (fd_dir, i), disp=1)[0] for i in range(16)]
+        expect('the handles come back when connections end', got == [0] * 16)
+        d.s.close()
     # --- fuzz after logon (signed, so every handler sees the input)
     c = Smb(host, port)
     c.login(user, pw); c.tree('\\\\x\\C')

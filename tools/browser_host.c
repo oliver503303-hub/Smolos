@@ -76,3 +76,4 @@ void bp_status(const char *fmt, ...) {
 }
 const char *bp_certs_dir(void) { const char *d = getenv("BROWSER_CERTS"); return d ? d : "/nonexistent-certs"; }
 const char *bp_downloads_dir(void) { const char *d = getenv("BROWSER_DOWNLOADS"); return d ? d : "/tmp/browser-downloads"; }
+const char *bp_pins_dir(void) { return getenv("BROWSER_PINS"); }

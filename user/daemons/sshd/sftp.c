@@ -45,7 +45,7 @@ enum {
 #define PF_TRUNC  0x10u
 #define PF_EXCL   0x20u
 
-#define MAX_HANDLES   32
+#define MAX_HANDLES   12           // v5.4 (32 before): 8 connections x 12 stay within the process's 128 handles
 #define MAX_READ      32768u
 #define MAX_PKT       (XFER_IN_MAX - 4)        // one request must fit the input buffer
 #define DIR_BATCH     64                        // entries per READDIR reply

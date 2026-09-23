@@ -13,7 +13,7 @@
 #include "ramfs.h"
 #include "acc.h"
 
-#define MAX_HANDLES 64
+#define MAX_HANDLES 256         // v5.4: 64 before; the file servers alone could hold that many
 
 typedef struct {
     int       used;
@@ -123,28 +123,28 @@ int vfs_normalize(const char *cwd, const char *path, char *out, int cap) {
     while (*p && n < (int)sizeof(tmp) - 2) { tmp[n++] = (*p == '\\') ? '/' : *p; p++; }
     if (*p) return -VFS_ENAMETOOLONG;
     tmp[n] = 0;
-    // resolve . and ..
-    char comps[64][VFS_NAME_MAX + 1]; int nc = 0;
-    const char *q = tmp;
-    while (*q) {
-        while (*q == '/') q++;
-        if (!*q) break;
-        int l = 0; char c[VFS_NAME_MAX + 1];
-        while (*q && *q != '/') { if (l >= VFS_NAME_MAX) return -VFS_ENAMETOOLONG; c[l++] = *q++; }
-        c[l] = 0;
-        while (l > 0 && c[l - 1] == ' ') c[--l] = 0;            // trailing spaces are not part of a name
-        if (l == 0 || !strcmp(c, ".")) continue;
-        if (!strcmp(c, "..")) { if (nc > 0) nc--; continue; }
+    // resolve . and .. (v5.4: the components are slices of tmp; the old
+    // copy of each one took 16 KiB of the 32 KiB kernel stack)
+    int cs[64], cl[64], nc = 0;
+    int q = 0;
+    while (tmp[q]) {
+        while (tmp[q] == '/') q++;
+        if (!tmp[q]) break;
+        int st = q, l = 0;
+        while (tmp[q] && tmp[q] != '/') { if (l >= VFS_NAME_MAX) return -VFS_ENAMETOOLONG; q++; l++; }
+        while (l > 0 && tmp[st + l - 1] == ' ') l--;              // trailing spaces are not part of a name
+        if (l == 0 || (l == 1 && tmp[st] == '.')) continue;
+        if (l == 2 && tmp[st] == '.' && tmp[st + 1] == '.') { if (nc > 0) nc--; continue; }
         if (nc >= 64) return -VFS_ENAMETOOLONG;
-        strcpy(comps[nc++], c);
+        cs[nc] = st; cl[nc] = l; nc++;
     }
     int o = 0;
     out[o++] = '/';
     for (int i = 0; i < nc; i++) {
-        int l = (int)strlen(comps[i]);
+        int l = cl[i];
         if (o + l + 1 >= cap) return -VFS_ENAMETOOLONG;
         if (i > 0) out[o++] = '/';
-        memcpy(out + o, comps[i], (size_t)l); o += l;
+        memcpy(out + o, tmp + cs[i], (size_t)l); o += l;
     }
     out[o] = 0;
     return 0;

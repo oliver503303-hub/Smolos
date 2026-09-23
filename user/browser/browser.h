@@ -45,6 +45,7 @@ uint64_t bp_ms(void);
 int      bp_pump(void);                                  // non-zero = abort requested
 void     bp_status(const char *fmt, ...);                // status bar text while loading
 const char *bp_certs_dir(void);                          // extra trusted roots
+const char *bp_pins_dir(void);                           // v5.4: the user's "always trust" pins (0 = none)
 const char *bp_downloads_dir(void);
 
 // ------------------------------------------------------------------
@@ -108,7 +109,7 @@ int  tls_fd(tls_conn_t *t);
 void tls_reload_roots(void);                               // re-read the extra roots
 int  tls_roots_builtin(void);
 int  tls_roots_extra(void);
-int  tls_trust_cert(const uint8_t *der, size_t len, const char *name);  // save into the certs folder
+int  tls_trust_cert(const uint8_t *der, size_t len, const char *host);  // v5.4: pin it for this host (bp_pins_dir)
 // "Continue this time" (this window only): the one certificate the user
 // saw on the warning page (by SHA-256) is accepted for that host.
 void tls_untrusted_allow(const char *host, const uint8_t sha256[32]);

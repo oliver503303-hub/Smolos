@@ -43,7 +43,9 @@ void explicit_bzero(void *p, size_t n);
 
 #define MAX_CONN     8
 #define MAX_SESS     4
-#define MAX_FILES    64
+#define MAX_FILES    64           // open handles per connection (folders and pipes included)
+#define FD_PER_CONN  16           // v5.4: of those, files holding one of the process's handles
+#define FD_TOTAL     48           // ... and for the whole server: one user cannot take them all
 #define MAX_RW       65536
 #define IN_CAP       (MAX_RW + 4096)
 #define OUT_MAX      (1024 * 1024)
@@ -51,6 +53,7 @@ void explicit_bzero(void *p, size_t n);
 #define IDLE_MS      (15 * 60 * 1000)
 #define FAIL_DELAY_MS 2000
 #define MAX_FAILS    3
+#define PREAUTH_PER_IP 3         // v5.4: connections from one address still logging on
 #define PENALTY_FAILS 6
 #define PENALTY_MS   (10 * 60 * 1000)
 
@@ -80,6 +83,7 @@ enum { C_NEGOTIATE = 0, C_SESSION_SETUP, C_LOGOFF, C_TREE_CONNECT, C_TREE_DISCON
 #define ST_LOGON_FAILURE      0xC000006Du
 #define ST_DISK_FULL          0xC000007Fu
 #define ST_INSUFF_RESOURCES   0xC000009Au
+#define ST_TOO_MANY_OPENED    0xC000011Fu
 #define ST_FILE_IS_A_DIRECTORY 0xC00000BAu
 #define ST_NOT_SUPPORTED      0xC00000BBu
 #define ST_BAD_NETWORK_NAME   0xC00000CCu
@@ -314,9 +318,13 @@ static void penalty_fail(uint32_t ip, uint64_t now) {
 }
 
 // ------------------------------------------------------------------ files
+static int g_open_fds;                           // files open through plat_open, all connections
+static int fd_open(const char *path, int mode) { int fd = plat_open(path, mode); if (fd >= 0) g_open_fds++; return fd; }
+static void fd_close(int fd) { if (fd >= 0) { plat_fclose(fd); g_open_fds--; } }
+
 static void file_close(ofile_t *f) {
     if (!f->used) return;
-    if (f->fd >= 0) plat_fclose(f->fd);
+    if (f->fd >= 0) fd_close(f->fd);
     f->fd = -1;
     if (f->delete_on_close && !g_cfg.read_only && strcmp(f->path, "/")) {
         uint32_t old = plat_become(f->uid);            // v5.4: as the user who asked for it
@@ -702,7 +710,10 @@ static uint32_t do_create(rq_t *r) {
         int mode = (!ro && wants_write) ? PLAT_O_RDWR : PLAT_O_RDONLY;
         if (!exists) mode |= PLAT_O_CREAT | PLAT_O_EXCL;
         else if (action == 0 || action == 3) mode |= PLAT_O_TRUNC;
-        f->fd = plat_open(path, mode);
+        int mine = 0;
+        for (int i = 0; i < MAX_FILES; i++) if (c->files[i].used && c->files[i].fd >= 0) mine++;
+        if (mine >= FD_PER_CONN || g_open_fds >= FD_TOTAL) { file_close(f); return ST_TOO_MANY_OPENED; }
+        f->fd = fd_open(path, mode);
         if (f->fd < 0) { uint32_t e = map_err(f->fd); f->fd = -1; file_close(f); return e; }
     }
     if (opts & 0x1000) f->delete_on_close = 1;
@@ -1070,10 +1081,10 @@ static uint32_t do_set_info(rq_t *r) {
                 else { int e = plat_unlink(to); if (e < 0) return map_err(e); }
             }
             int reopen = f->fd >= 0;
-            if (reopen) { plat_fclose(f->fd); f->fd = -1; }
+            if (reopen) { fd_close(f->fd); f->fd = -1; }
             int e = plat_rename(f->path, to);
             if (e == 0) snprintf(f->path, sizeof(f->path), "%s", to);
-            if (reopen) f->fd = plat_open(f->path, PLAT_O_RDWR);
+            if (reopen) f->fd = fd_open(f->path, PLAT_O_RDWR);
             if (e < 0) return map_err(e);
             break;
         }
@@ -1343,12 +1354,29 @@ static void update_status(int listening) {
     if (strcmp(s, last)) { strcpy(last, s); plat_status(s); }
 }
 
+// A session on this connection has logged on.
+static int logged_on(const conn_t *c) {
+    for (int k = 0; k < MAX_SESS; k++) if (c->sess[k].valid == 1) return 1;
+    return 0;
+}
 static void accept_new(int lfd) {
     for (;;) {
         uint32_t ip; uint16_t port;
         int fd = plat_accept(lfd, &ip, &port);
         if (fd < 0) return;
         uint64_t now = plat_ms();
+        // v5.4: one computer keeps at most PREAUTH_PER_IP connections that
+        // have not logged on yet (so it cannot hold every slot for the logon
+        // time): a new one replaces its oldest
+        int waiting = 0;
+        conn_t *oldest = 0;
+        for (int i = 0; i < MAX_CONN; i++) {
+            conn_t *o = &g_c[i];
+            if (!o->used || o->closing || o->ip != ip || logged_on(o)) continue;
+            waiting++;
+            if (!oldest || o->start < oldest->start) oldest = o;
+        }
+        if (waiting >= PREAUTH_PER_IP && oldest && !penalized(ip, now)) conn_free(oldest);
         int active = 0;
         conn_t *c = 0;
         for (int i = 0; i < MAX_CONN; i++) { if (g_c[i].used) active++; else if (!c) c = &g_c[i]; }
@@ -1406,8 +1434,9 @@ int main(void) {
         }
         plat_poll(pf, np, 250);
         now = plat_ms();
+        int want_accept = 0;
         for (int j = 0; j < np; j++) {
-            if (!who[j]) { if (pf[j].revents & PLAT_IN) accept_new(lfd); continue; }
+            if (!who[j]) { if (pf[j].revents & PLAT_IN) want_accept = 1; continue; }   // after this loop: accept_new() may free a connection who[] still lists
             conn_t *c = who[j];
             if (!c->closing && (pf[j].revents & PLAT_HUP) && c->in_n >= IN_CAP) conn_close(c, "client closed the connection");
             if (!c->closing && (pf[j].revents & (PLAT_IN | PLAT_HUP))) {
@@ -1419,6 +1448,7 @@ int main(void) {
                 }
             }
         }
+        if (want_accept) accept_new(lfd);             // hang-ups seen above are closing already: they do not count
         for (int i = 0; i < MAX_CONN; i++) {
             conn_t *c = &g_c[i];
             if (!c->used) continue;
@@ -1428,9 +1458,7 @@ int main(void) {
                 c->delayed.n = 0;
             }
             if (!c->closing) process_input(c);
-            int logged = 0;
-            for (int k2 = 0; k2 < MAX_SESS; k2++) if (c->sess[k2].valid == 1) logged = 1;
-            if (!c->closing && !logged && since(now, c->start) > GRACE_MS) conn_close(c, "no logon in 30 seconds");
+            if (!c->closing && !logged_on(c) && since(now, c->start) > GRACE_MS) conn_close(c, "no logon in 30 seconds");
             if (!c->closing && since(now, c->last) > IDLE_MS) conn_close(c, "idle for 15 minutes");
             flush_out(c);
             if (c->closing && ((c->out.n == 0 && !c->delay_until) || since(now, c->closing_since) > 3000)) conn_free(c);

@@ -8,12 +8,14 @@
 // C:\system\certs; the date comes from the RTC, the host name from the
 // URL (SNI + name check). A thin wrapper around the X.509 engine keeps a
 // copy of the server's certificate so the error page can show its
-// fingerprint and, if the user says so, trust it ("Always trust" saves
-// it into C:\system\certs; "Continue" trusts it for this window only).
+// fingerprint and, if the user says so, trust it ("Always trust" pins it
+// for that host name in the user's own C:\Users\<name>\.browser;
+// "Continue" trusts it for this window only).
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <dirent.h>
+#include <sys/stat.h>
 #include <bearssl.h>
 #include "browser.h"
 
@@ -154,21 +156,59 @@ void tls_reload_roots(void) {
 int tls_roots_builtin(void) { return (int)smol_roots_num; }
 int tls_roots_extra(void) { init_anchors(); return g_extra; }
 
-int tls_trust_cert(const uint8_t *der, size_t len, const char *name) {
-    char safe[64];
+// ---------------------------------------------------------------
+// "Always trust" (v5.4): a pin of the exact certificate (its SHA-256) for
+// the exact host name, kept per user as C:\Users\<name>\.browser\<host>.pin
+// with two lines "host=..." and "sha256=...". Before v5.4 the
+// certificate was added to C:\system\certs as a trust anchor: a
+// self-signed certificate marked as a CA then vouched for every site,
+// so one click on a hostile server's warning page let that server
+// impersonate any HTTPS site later, for every user.
+// ---------------------------------------------------------------
+static void pin_path(const char *host, char *out, size_t cap) {
+    char safe[80];
     size_t o = 0;
-    for (const char *c = name; *c && o + 1 < sizeof(safe); c++)
-        safe[o++] = ((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || *c == '-') ? *c : '_';
+    for (const char *c = host; *c && o + 1 < sizeof(safe); c++)
+        safe[o++] = ((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '-' || *c == '.') ? *c : '_';
     safe[o] = 0;
-    char path[512];
-    snprintf(path, sizeof(path), "%s/%s.crt", bp_certs_dir(), o ? safe : "server");
+    snprintf(out, cap, "%s/%s.pin", bp_pins_dir(), o ? safe : "server");
+}
+static void hex32(const uint8_t fp[32], char out[65]) {
+    for (int i = 0; i < 32; i++) snprintf(out + 2 * i, 3, "%02x", fp[i]);
+}
+static int pinned(const char *host, const uint8_t fp[32]) {
+    if (!bp_pins_dir()) return 0;
+    char path[512], line[320], h[HOST_MAX] = "", want[65] = "", got[65];
+    pin_path(host, path, sizeof(path));
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    while (fgets(line, sizeof(line), f)) {
+        size_t n = strlen(line);
+        while (n && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
+        if (!strncmp(line, "host=", 5)) snprintf(h, sizeof(h), "%s", line + 5);
+        else if (!strncmp(line, "sha256=", 7)) snprintf(want, sizeof(want), "%s", line + 7);
+    }
+    fclose(f);
+    hex32(fp, got);
+    return h[0] && !strcmp(h, host) && strlen(want) == 64 && !strcmp(want, got);
+}
+int tls_trust_cert(const uint8_t *der, size_t len, const char *host) {
+    const char *dir = bp_pins_dir();
+    if (!dir || !host || !host[0]) return -1;
+    mkdir(dir, 0700);
+    uint8_t fp[32];
+    br_sha256_context hc;
+    br_sha256_init(&hc);
+    br_sha256_update(&hc, der, len);
+    br_sha256_out(&hc, fp);
+    char path[512], hex[65];
+    pin_path(host, path, sizeof(path));
+    hex32(fp, hex);
     FILE *f = fopen(path, "wb");
     if (!f) return -1;
-    int ok = fwrite(der, 1, len, f) == len;
+    int ok = fprintf(f, "host=%s\nsha256=%s\n", host, hex) > 0;
     if (fclose(f) != 0) ok = 0;
-    if (!ok) return -1;
-    tls_reload_roots();
-    return 0;
+    return ok ? 0 : -1;
 }
 
 // "Continue this time" exceptions: host + the certificate's SHA-256,
@@ -231,7 +271,8 @@ static unsigned xw_end_chain(const br_x509_class **ctx) {
         br_sha256_init(&h);
         br_sha256_update(&h, x->ee.p, x->ee.len);
         br_sha256_out(&h, fp);
-        if (untrusted_allowed(x->host, fp)) return 0;
+        if (pinned(x->host, fp)) { x->err = 0; return 0; }   // "always trust" for this host: a green padlock
+        if (untrusted_allowed(x->host, fp)) return 0;          // "this time": stays red
     }
     return r;
 }

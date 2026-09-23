@@ -112,9 +112,10 @@ kill $PID 2>/dev/null; wait $PID 2>/dev/null
     exec "$top/build/host_smbd" >> "$W/smbd.out" 2>&1 ) &
 PID=$!
 sleep 1; for i in $(seq 50); do [ "$(grep -c 'sharing' "$W/smbd.out")" -ge 2 ] && break; sleep 0.2; done
-( cd "$W" && timeout 1800 python3 "$top/tools/fuzz_smbd.py" 127.0.0.1 4445 bob bobshare1 "$ROUNDS" > "$W/fuzz.txt" 2>&1 ); rc=$?
+( cd "$W" && SMB_FD_DIR='Users\bob' timeout 1800 python3 "$top/tools/fuzz_smbd.py" 127.0.0.1 4445 bob bobshare1 "$ROUNDS" > "$W/fuzz.txt" 2>&1 ); rc=$?
 tail -4 "$W/fuzz.txt" | sed 's/^/  fuzz: /'
 check "fuzz_smbd.py as bob" bash -c "[ $rc = 0 ]"
+check "open-file budget (16 per connection, freed when a connection ends)" bash -c "grep -q 'ok    16 open files per connection' '$W/fuzz.txt' && grep -q 'ok    the handles come back' '$W/fuzz.txt'"
 check "the fuzzer did not reach tester's home or C:\\" bash -c "[ -f '$R/Users/tester/private.txt' ] && grep -q \"tester's own\" '$R/Users/tester/private.txt' && [ -f '$R/Documents/hello.txt' ] && [ -f '$R/www/index.html' ] && [ \"\$(ls -A '$R/Users/tester' | sort | tr '\n' ' ')\" = 'private.txt up.bin ' ]"
 
 kill $PID 2>/dev/null; wait $PID 2>/dev/null
