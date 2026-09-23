@@ -76,7 +76,7 @@ enum {
     SYS_BIND        = 49,  // (fd, port)
     SYS_LISTEN      = 50,  // (fd, backlog)
     SYS_ACCEPT      = 51,  // (fd, smol_sockaddr_t *peer, flags) -> fd
-    SYS_CONNECT     = 52,  // (fd, ip, port)
+    SYS_CONNECT     = 52,  // (fd, ip, port, flags) flags SMOL_MSG_DONTWAIT (v5.2): don't wait for the handshake
     SYS_SEND        = 53,  // (fd, buf, n, flags) -> bytes
     SYS_RECV        = 54,  // (fd, buf, n, flags) -> bytes, 0 = closed
     SYS_SENDTO      = 55,  // (fd, buf, n, smol_sockaddr_t *to) -> bytes

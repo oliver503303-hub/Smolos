@@ -17,7 +17,7 @@ int  sock_close(int s);
 int  sock_bind(int s, uint16_t port);
 int  sock_listen(int s, int backlog);
 int  sock_accept(int s, sock_addr_t *peer, int block);       // new socket index
-int  sock_connect(int s, uint32_t ip, uint16_t port);
+int  sock_connect(int s, uint32_t ip, uint16_t port, int block);
 int  sock_send(int s, const void *buf, uint32_t n, int block);
 int  sock_recv(int s, void *buf, uint32_t n, int block);     // 0 = peer closed
 int  sock_sendto(int s, const void *buf, uint32_t n, uint32_t ip, uint16_t port);

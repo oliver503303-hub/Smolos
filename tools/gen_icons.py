@@ -159,6 +159,27 @@ def icon_network():
     return im
 
 
+def icon_browser():
+    # a browser window (blue title bar, white page) with a globe in front
+    im, d = canvas()
+    win = rrect_mask((p(2), p(4), p(26), p(24)), p(2))
+    vgrad(im, (p(2), p(4), p(26), p(24)), (250, 250, 250), (220, 228, 240), win)
+    vgrad(im, (p(2), p(4), p(26), p(9)), (80, 140, 235), (30, 85, 200),
+          rrect_mask((p(2), p(4), p(26), p(9)), p(2)))
+    d.rectangle((p(4), p(11), p(15), p(12)), fill=(150, 160, 180, 255))
+    d.rectangle((p(4), p(14), p(12), p(15)), fill=(150, 160, 180, 255))
+    d.rectangle((p(4), p(17), p(13), p(18)), fill=(150, 160, 180, 255))
+    d.rounded_rectangle((p(2), p(4), p(26) - 1, p(24) - 1), radius=p(2), outline=(40, 70, 130, 255), width=S // 2)
+    g = (p(14), p(12), p(30), p(28))
+    vgrad(im, g, (120, 190, 255), (20, 80, 190), ellipse_mask(g))
+    d.polygon([(p(17), p(17)), (p(21), p(14)), (p(24), p(16)), (p(21), p(20)), (p(18), p(20))], fill=(70, 170, 70, 255))
+    d.polygon([(p(23), p(22)), (p(28), p(20)), (p(28), p(24)), (p(25), p(27)), (p(22), p(25))], fill=(70, 170, 70, 255))
+    d.ellipse((g[0], g[1], g[2] - 1, g[3] - 1), outline=(20, 50, 110, 255), width=S // 2)
+    d.ellipse((p(18), p(12), p(26) - 1, p(28) - 1), outline=(255, 255, 255, 90), width=S // 2)
+    d.line([(p(14), p(20)), (p(30), p(20))], fill=(255, 255, 255, 90), width=S // 2)
+    return im
+
+
 def icon_notepad():
     im, d = canvas()
     # page with folded corner
@@ -390,6 +411,7 @@ ICONS = {
     'user': icon_user,
     'clock': icon_clock,
     'wordpad': icon_wordpad,
+    'browser': icon_browser,
 }
 
 

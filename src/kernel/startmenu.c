@@ -45,12 +45,12 @@ typedef struct {
 // Left column: pinned programs.
 static const sm_entry_t left_items[] = {
     {"Terminal",     K_APP, "Terminal",    &icon_terminal_32},
+    {"Web Browser",  K_APP, "WebBrowser",  &icon_browser_32},
     {"Notepad",      K_APP, "Notepad",     &icon_notepad_32},
     {"Paint",        K_APP, "Paint",       &icon_paint_32},
     {"WordPad",      K_APP, "WordPad",     &icon_wordpad_32},
     {"Calculator",   K_APP, "Calculator",  &icon_calculator_32},
     {"Minesweeper",  K_APP, "Minesweeper", &icon_minesweeper_32},
-    {"Solitaire",    K_APP, "Solitaire",   &icon_solitaire_32},
     {0,              K_SEP, 0, 0},
     {"All Programs", K_SUB, "programs",    0},
 };
@@ -73,6 +73,7 @@ static const sm_entry_t right_items[] = {
 #define RIGHT_N ((int)(sizeof(right_items) / sizeof(right_items[0])))
 
 static const sm_entry_t programs_menu[] = {
+    {"Web Browser",    K_APP, "WebBrowser",    &icon_browser_16},
     {"Notepad",        K_APP, "Notepad",       &icon_notepad_16},
     {"WordPad",        K_APP, "WordPad",       &icon_wordpad_16},
     {"Calculator",     K_APP, "Calculator",    &icon_calculator_16},

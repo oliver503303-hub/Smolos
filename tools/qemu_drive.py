@@ -15,6 +15,8 @@ Usage as CLI:
     qemu_drive.py IMG OUTDIR script.txt
 script lines:
     wait <substr> <timeout>      wait for substring in serial log
+    mark                         remember the serial log length
+    waitmark <substr> <timeout>  wait for substring after the last mark
     sleep <sec>
     key <qkey>[,<qkey>...]       e.g. key ret / key shift-a / key esc
     type <text>                  types ASCII text (letters, digits, space, punctuation)
@@ -26,7 +28,7 @@ script lines:
     shot <name>                  screenshot -> OUTDIR/<name>.png
     regs                         dump registers
 """
-import json, os, socket, subprocess, sys, time
+import json, os, socket, subprocess, sys, tempfile, time
 
 SCRATCH = os.path.dirname(os.path.abspath(__file__))
 
@@ -55,7 +57,10 @@ class VM:
         self.img = img
         self.outdir = outdir
         os.makedirs(outdir, exist_ok=True)
-        self.qmp_path = os.path.join(outdir, 'qmp.sock')
+        # AF_UNIX paths are limited to ~107 bytes: keep the socket in a
+        # short temporary folder, not in (a possibly long) outdir
+        self.qmp_dir = tempfile.mkdtemp(prefix='sq')
+        self.qmp_path = os.path.join(self.qmp_dir, 'qmp.sock')
         self.serial_path = os.path.join(outdir, 'serial.log')
         self.mem = mem
         self.nic = nic
@@ -250,6 +255,11 @@ class VM:
                 self.proc.wait(5)
             except Exception:
                 self.proc.kill()
+        try:
+            os.unlink(self.qmp_path)
+            os.rmdir(self.qmp_dir)
+        except OSError:
+            pass
 
 
 def run_script(vm, lines):
@@ -262,6 +272,13 @@ def run_script(vm, lines):
         if op == 'wait':
             needle, _, t = rest.rpartition(' ')
             vm.wait_serial(needle, float(t))
+        elif op == 'mark':
+            # remember how much serial output there is: "waitmark" only
+            # looks at what comes after it
+            vm.mark = len(vm.serial())
+        elif op == 'waitmark':
+            needle, _, t = rest.rpartition(' ')
+            vm.wait_serial(needle, float(t), getattr(vm, 'mark', 0))
         elif op == 'sleep':
             time.sleep(float(rest))
         elif op == 'key':

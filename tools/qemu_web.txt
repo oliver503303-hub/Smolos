@@ -49,7 +49,7 @@ move 292 420
 click
 sleep 1
 shot 113_webhost_edited
-move 306 569
+move 306 689
 click
 sleep 2
 shot 114_webhost_applied

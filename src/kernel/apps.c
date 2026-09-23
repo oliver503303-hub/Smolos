@@ -37,11 +37,16 @@ void notepad_open_file(const char *name) {
 void hexview_open_file(const char *name) {
     proc_spawn("hexview", name, 0);
 }
+// v5.2: web pages and pictures open in the Web Browser.
+void browser_open_file(const char *name) {
+    proc_spawn("browser", name, 0);
+}
 
 void apps_register_all(void) {
     desktop_init();
 
     static const wm_app_t apps[] = {
+        {"WebBrowser",    0x1E6FD0,    0, "browser"},
         {"Notepad",       0xFFFFFF,    0, "notepad"},
         {"Calculator",    COL_LIGHT_GRAY, 0, "calculator"},
         {"Paint",         COL_RED,     0, "paint"},

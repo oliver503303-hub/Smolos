@@ -71,6 +71,7 @@ static inline int      sys_bind(int fd, uint16_t port)           { return (int)s
 static inline int      sys_listen(int fd, int backlog)           { return (int)sys_call2(SYS_LISTEN, fd, backlog); }
 static inline int      sys_accept(int fd, smol_sockaddr_t *peer, int flags) { return (int)sys_call3(SYS_ACCEPT, fd, peer, flags); }
 static inline int      sys_connect(int fd, uint32_t ip, uint16_t port) { return (int)sys_call3(SYS_CONNECT, fd, ip, port); }
+static inline int      sys_connect_nb(int fd, uint32_t ip, uint16_t port) { return (int)sys_call4(SYS_CONNECT, fd, ip, port, SMOL_MSG_DONTWAIT); }
 static inline int64_t  sys_send(int fd, const void *b, uint64_t n, int flags) { return sys_call4(SYS_SEND, fd, b, n, flags); }
 static inline int64_t  sys_recv(int fd, void *b, uint64_t n, int flags) { return sys_call4(SYS_RECV, fd, b, n, flags); }
 static inline int64_t  sys_sendto(int fd, const void *b, uint64_t n, const smol_sockaddr_t *to) { return sys_call4(SYS_SENDTO, fd, b, n, to); }

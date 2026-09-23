@@ -1,0 +1,593 @@
+// SmolOS - system call dispatcher (INT 0x80).
+//
+// Calling convention (include/smolos/abi.h):
+//   RAX = syscall number
+//   RDI = arg0   RSI = arg1   RDX = arg2   R10 = arg3   R8 = arg4
+//   return value goes back in RAX (negative = error)
+//
+// The IDT vector 0x80 is a trap gate with DPL=3 so user mode can int
+// 0x80 and handlers run with IRQs enabled. The shared isr_common stub
+// saves all GP regs into the frame we receive here; we patch the saved
+// RAX to deliver the return value back to userspace.
+//
+// v4.0: every pointer a process hands us is checked against its own
+// page tables (proc_user_range_ok) before the kernel touches it. The
+// kernel runs identity-mapped below 1 GiB and user memory sits in
+// [1 GiB, 3 GiB), so after the check a plain dereference is safe while
+// the process's CR3 is loaded (which it is: we are on its task).
+
+#include "kernel.h"
+#include "smolos/abi.h"
+#include "vfs.h"
+#include "socket.h"
+#include "tcp.h"
+#include "net.h"
+#include "cmdshell.h"
+
+#ifdef PIHOLE_BUILD
+// The headless flavour runs no user programs: INT 0x80 only knows how
+// to end the calling task. Everything else is "not supported".
+void syscall_dispatch(isr_frame_t *f) {
+    if (f->rax == SYS_EXIT) task_exit();
+    kprintf("[syscall] nr=%lu not available in the Pi-hole build\n", f->rax);
+    f->rax = (uint64_t)-1;
+}
+void syscall_init(void) { kprintf("[syscall] INT 0x80 ready (headless: exit only)\n"); }
+#else
+#include "wm.h"
+
+extern void shell_print(const char *s);
+
+// The process behind the current call (0 for a kernel task). It is
+// looked up from the current task every time rather than cached in a
+// static: a syscall can block (event wait, wait, sleep) or be preempted,
+// and another task's syscall would overwrite a cached pointer under it
+// (v4.2: a brk from a fresh process returned -1 that way and the
+// program wrote through the -1 it got back).
+#define g_p (proc_current())
+
+static int uok(const void *p, uint64_t n) {
+    if (!g_p) return 0;
+    return proc_user_range_ok(g_p, (uint64_t)(uintptr_t)p, n);
+}
+// A NUL-terminated string of at most `max` bytes, fully mapped.
+static int ustr_ok(const char *s, uint64_t max) {
+    if (!s || !g_p) return 0;
+    for (uint64_t i = 0; i < max; i++) {
+        if (!proc_user_range_ok(g_p, (uint64_t)(uintptr_t)s + i, 1)) return 0;
+        if (s[i] == 0) return 1;
+    }
+    return 0;
+}
+
+static int64_t sys_write(int fd, const char *buf, uint64_t n) {
+    (void)fd;
+    if (n > 4096) n = 4096;
+    if (!uok(buf, n)) return -1;
+    for (uint64_t i = 0; i < n; i++) serial_putc(buf[i]);
+    return (int64_t)n;
+}
+
+static int64_t sys_read(int fd, char *buf, uint64_t n) {
+    (void)fd;
+    if (n == 0 || !uok(buf, 1)) return -1;
+    buf[0] = kbd_getc();
+    return 1;
+}
+
+static int64_t sys_fsread(const char *name, char *buf, uint64_t cap) {
+    if (!ustr_ok(name, SMOL_PATH_MAX) || !uok(buf, cap)) return -1;
+    return fs_read(name, buf, (uint32_t)cap);
+}
+
+static int64_t sys_fswrite(const char *name, const char *buf, uint64_t n) {
+    if (!ustr_ok(name, SMOL_PATH_MAX) || !uok(buf, n)) return -1;
+    return fs_write(name, buf, (uint32_t)n);
+}
+
+static int64_t sys_fslist(char *buf, uint64_t cap) {
+    if (!uok(buf, cap)) return -1;
+    fs_file_t *files[FS_MAX_FILES];
+    int n = fs_list(files, FS_MAX_FILES);
+    uint64_t off = 0;
+    for (int i = 0; i < n; i++) {
+        const char *nm = files[i]->name;
+        for (int j = 0; nm[j] && off + 1 < cap; j++) buf[off++] = nm[j];
+        if (off + 1 < cap) buf[off++] = '\n';
+    }
+    if (cap) buf[off < cap ? off : cap - 1] = 0;
+    return (int64_t)off;
+}
+
+static int64_t sys_fsunlink(const char *name) {
+    if (!ustr_ok(name, SMOL_PATH_MAX)) return -1;
+    return fs_unlink(name);
+}
+
+static int64_t sys_fsstat(const char *name, smol_stat_t *st) {
+    if (!ustr_ok(name, SMOL_PATH_MAX) || !uok(st, sizeof(*st))) return -1;
+    char canon[VFS_PATH_MAX]; vfs_stat_t vs;
+    if (vfs_normalize("/", name, canon, sizeof(canon)) < 0 || vfs_stat(canon, &vs) < 0) return -1;
+    st->size = (uint32_t)vs.size;
+    st->readonly = vs.readonly;
+    st->mtime = vs.mtime;
+    st->is_dir = vs.is_dir;
+    return 0;
+}
+
+static int64_t sys_puts_gfx(const char *s) {
+    if (!ustr_ok(s, 256)) return -1;
+    shell_print(s);
+    return 0;
+}
+
+static int64_t sys_disk_info(uint32_t *out) {
+    if (!uok(out, 4 * sizeof(uint32_t))) return -1;
+    out[0] = ata_present();
+    out[1] = ata_total_sectors();
+    out[2] = (uint32_t)((vfs_total_bytes() - vfs_free_bytes()) >> 10);   // KiB used
+    out[3] = (uint32_t)(vfs_total_bytes() >> 10);                        // KiB total
+    return 0;
+}
+
+static int64_t sys_rtc_read(smol_rtc_t *out) {
+    if (!uok(out, sizeof(*out))) return -1;
+    rtc_time_t t; rtc_read(&t);
+    out->year = t.year; out->month = t.month; out->day = t.day;
+    out->hour = t.hour; out->minute = t.minute; out->second = t.second;
+    // Zeller-ish weekday, 0 = Sunday.
+    int y = t.year, m = t.month, d = t.day;
+    if (m < 3) { m += 12; y--; }
+    out->weekday = (d + 13 * (m + 1) / 5 + y + y / 4 - y / 100 + y / 400 + 6) % 7;
+    return 0;
+}
+
+static int64_t sys_sysinfo(smol_sysinfo_t *out) {
+    if (!uok(out, sizeof(*out))) return -1;
+    memset(out, 0, sizeof(*out));
+    out->uptime_ticks = pit_ticks();
+    out->mem_total_frames = pmm_total_frames();
+    out->mem_free_frames = pmm_free_count_frames();
+    out->heap_used = kheap_used_bytes();
+    out->heap_total = kheap_total_bytes();
+    out->screen_w = (int32_t)gfx_w(); out->screen_h = (int32_t)gfx_h();
+    out->pid = proc_pid(g_p); out->ppid = proc_ppid(g_p);
+    return 0;
+}
+
+// ---- processes ----
+static int64_t sys_spawn(const char *exe, const char *arg) {
+    if (!ustr_ok(exe, 32)) return -1;
+    if (arg && !ustr_ok(arg, 256)) return -1;
+    char e[32], a[256];
+    strncpy(e, exe, sizeof(e) - 1); e[sizeof(e) - 1] = 0;
+    if (arg) { strncpy(a, arg, sizeof(a) - 1); a[sizeof(a) - 1] = 0; }
+    return proc_spawn(e, arg ? a : 0, proc_pid(g_p));
+}
+
+static int64_t sys_wait(int pid, int *status) {
+    if (status && !uok(status, sizeof(int))) return -1;
+    int st = 0;
+    int r = proc_wait(g_p, pid, &st);
+    if (r > 0 && status) *status = st;
+    return r;
+}
+
+// ---- windows ----
+static int64_t sys_win_create(smol_win_desc_t *d) {
+    if (!uok(d, sizeof(*d))) return -1;
+    smol_win_desc_t k = *d;              // work on a kernel copy, then publish
+    k.title[sizeof(k.title) - 1] = 0;
+    if (k.w < 60) k.w = 60;
+    if (k.h < 40) k.h = 40;
+    if (k.w > 4096 || k.h > 4096) return -1;
+    int id = proc_win_create(g_p, &k);
+    if (id < 0) return -1;
+    *d = k;
+    return id;
+}
+
+static int64_t sys_win_title(int id, const char *title) {
+    if (!ustr_ok(title, WM_TITLE_LEN)) return -1;
+    return proc_win_title(g_p, id, title);
+}
+
+static int64_t sys_event_wait(smol_event_t *ev, int block) {
+    if (!uok(ev, sizeof(*ev))) return -1;
+    smol_event_t k;
+    int r = proc_event_wait(g_p, &k, block);
+    if (r < 0) proc_exit(-9);            // killed while waiting
+    if (r == 1) *ev = k;
+    return r;
+}
+
+static int64_t sys_msgbox(const char *title, const char *body) {
+    if (!ustr_ok(title, 64) || !ustr_ok(body, 512)) return -1;
+    char t[64], b[512];
+    strncpy(t, title, 63); t[63] = 0;
+    strncpy(b, body, 511); b[511] = 0;
+    return proc_msgbox(t, b);
+}
+
+static int64_t sys_prompt(const char *title, const char *label, const char *initial, int token) {
+    if (!ustr_ok(title, 64) || !ustr_ok(label, 64) || (initial && !ustr_ok(initial, 64))) return -1;
+    char t[64], l[64], in[64];
+    strncpy(t, title, 63); t[63] = 0;
+    strncpy(l, label, 63); l[63] = 0;
+    if (initial) { strncpy(in, initial, 63); in[63] = 0; } else in[0] = 0;
+    return proc_prompt(g_p, t, l, in, token);
+}
+
+// ---- v5.0: real files ----------------------------------------------
+static int upath(const char *path, char *canon) {
+    if (!ustr_ok(path, SMOL_PATH_MAX)) return -VFS_EINVAL;
+    return vfs_normalize(proc_cwd(g_p), path, canon, VFS_PATH_MAX);
+}
+static int64_t sys_open2(const char *path, int flags) {
+    char canon[VFS_PATH_MAX];
+    int r = upath(path, canon);
+    if (r < 0) return r;
+    int h = vfs_open(canon, flags);
+    if (h < 0) return h;
+    int fd = proc_fd_alloc(g_p, h);
+    if (fd < 0) { vfs_close(h); return -VFS_EMFILE; }
+    return fd;
+}
+static int64_t sys_close(int fd) {
+    int h = proc_fd_handle(g_p, fd);
+    if (h < 0) return -VFS_EBADF;
+    proc_fd_free(g_p, fd);
+    if (h >= SOCK_FD_BASE) return sock_close(h - SOCK_FD_BASE);
+    return vfs_close(h);
+}
+static int64_t sys_pread(int fd, void *buf, uint64_t n) {
+    int h = proc_fd_handle(g_p, fd);
+    if (h < 0) return -VFS_EBADF;
+    if (n > 0 && !uok(buf, n)) return -VFS_EINVAL;
+    if (h >= SOCK_FD_BASE) return sock_recv(h - SOCK_FD_BASE, buf, (uint32_t)(n > 0x7FFFFFFF ? 0x7FFFFFFF : n), 1);
+    return vfs_read(h, buf, n);
+}
+static int64_t sys_pwrite(int fd, const void *buf, uint64_t n) {
+    if (fd == 1 || fd == 2) return sys_write(fd, (const char *)buf, n);
+    int h = proc_fd_handle(g_p, fd);
+    if (h < 0) return -VFS_EBADF;
+    if (n > 0 && !uok(buf, n)) return -VFS_EINVAL;
+    if (h >= SOCK_FD_BASE) return sock_send(h - SOCK_FD_BASE, buf, (uint32_t)(n > 0x7FFFFFFF ? 0x7FFFFFFF : n), 1);
+    return vfs_write(h, buf, n);
+}
+
+// ---- v5.0: sockets ----
+static int sockfd(int fd) {
+    int h = proc_fd_handle(g_p, fd);
+    return h >= SOCK_FD_BASE ? h - SOCK_FD_BASE : -1;
+}
+static int64_t sys_socket(int type) {
+    int s = sock_create(type);
+    if (s < 0) return s;
+    int fd = proc_fd_alloc(g_p, SOCK_FD_BASE + s);
+    if (fd < 0) { sock_close(s); return -VFS_EMFILE; }
+    return fd;
+}
+static int64_t sys_accept(int fd, smol_sockaddr_t *peer, int flags) {
+    int s = sockfd(fd);
+    if (s < 0) return -VFS_EBADF;
+    if (peer && !uok(peer, sizeof(*peer))) return -VFS_EINVAL;
+    sock_addr_t a;
+    int ns = sock_accept(s, &a, !(flags & SMOL_MSG_DONTWAIT));
+    if (ns < 0) return ns;
+    int nfd = proc_fd_alloc(g_p, SOCK_FD_BASE + ns);
+    if (nfd < 0) { sock_close(ns); return -VFS_EMFILE; }
+    if (peer) { peer->ip = a.ip; peer->port = a.port; peer->pad = 0; }
+    return nfd;
+}
+static int64_t sys_sendto(int fd, const void *buf, uint64_t n, const smol_sockaddr_t *to) {
+    int s = sockfd(fd);
+    if (s < 0) return -VFS_EBADF;
+    if (!uok(buf, n) || !uok(to, sizeof(*to))) return -VFS_EINVAL;
+    return sock_sendto(s, buf, (uint32_t)n, to->ip, to->port);
+}
+static int64_t sys_recvfrom(int fd, void *buf, uint64_t n, smol_sockaddr_t *from, int flags) {
+    int s = sockfd(fd);
+    if (s < 0) return -VFS_EBADF;
+    if (!uok(buf, n) || (from && !uok(from, sizeof(*from)))) return -VFS_EINVAL;
+    sock_addr_t a;
+    int r = sock_recvfrom(s, buf, (uint32_t)n, &a, !(flags & SMOL_MSG_DONTWAIT));
+    if (r >= 0 && from) { from->ip = a.ip; from->port = a.port; from->pad = 0; }
+    return r;
+}
+static int64_t sys_resolve(const char *host, uint32_t *ip) {
+    if (!ustr_ok(host, 128) || !uok(ip, sizeof(*ip))) return -VFS_EINVAL;
+    char h[128]; strncpy(h, host, sizeof(h) - 1); h[sizeof(h) - 1] = 0;
+    uint64_t deadline = pit_ticks() + 500;
+    for (;;) {
+        uint32_t out = 0;
+        int r = net_resolve(h, &out);
+        if (r == 1) { *ip = out; return 0; }
+        if (r == -1) return -2;                 // ENOENT: no such host
+        if (pit_ticks() > deadline) return -TCP_ETIMEDOUT;
+        task_sleep_ms(50);
+    }
+}
+static int64_t sys_netinfo(smol_netinfo_t *ni) {
+    if (!uok(ni, sizeof(*ni))) return -VFS_EINVAL;
+    memset(ni, 0, sizeof(*ni));
+    ni->present = net_present(); ni->link_up = net_present() ? net_link_up() : 0;
+    ni->ip = net_local_ip(); ni->mask = net_subnet(); ni->gateway = net_gateway_ip(); ni->dns = net_dns_ip();
+    memcpy(ni->mac, net_mac(), 6);
+    return 0;
+}
+static int64_t sys_lseek(int fd, int64_t off, int whence) {
+    int h = proc_fd_handle(g_p, fd);
+    if (h < 0) return -VFS_EBADF;
+    return vfs_lseek(h, off, whence);
+}
+static void stat_out(smol_stat_t *st, const vfs_stat_t *vs) {
+    st->size = vs->size > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)vs->size;
+    st->mtime = vs->mtime; st->readonly = vs->readonly; st->is_dir = vs->is_dir;
+}
+static int64_t sys_stat(const char *path, smol_stat_t *st) {
+    char canon[VFS_PATH_MAX]; vfs_stat_t vs;
+    int r = upath(path, canon);
+    if (r < 0) return r;
+    if (!uok(st, sizeof(*st))) return -VFS_EINVAL;
+    r = vfs_stat(canon, &vs);
+    if (r < 0) return r;
+    stat_out(st, &vs);
+    return 0;
+}
+static int64_t sys_fstat(int fd, smol_stat_t *st) {
+    int h = proc_fd_handle(g_p, fd);
+    if (h < 0) return -VFS_EBADF;
+    if (!uok(st, sizeof(*st))) return -VFS_EINVAL;
+    vfs_stat_t vs;
+    int r = vfs_fstat(h, &vs);
+    if (r < 0) return r;
+    stat_out(st, &vs);
+    return 0;
+}
+static int64_t sys_path1(int what, const char *path) {
+    char canon[VFS_PATH_MAX];
+    int r = upath(path, canon);
+    if (r < 0) return r;
+    switch (what) {
+        case SYS_MKDIR:  return vfs_mkdir(canon);
+        case SYS_RMDIR:  return vfs_rmdir(canon);
+        case SYS_UNLINK: return vfs_unlink(canon);
+        case SYS_CHDIR: {
+            vfs_stat_t vs;
+            r = vfs_stat(canon, &vs);
+            if (r < 0) return r;
+            if (!vs.is_dir) return -VFS_ENOTDIR;
+            proc_set_cwd(g_p, canon);
+            return 0;
+        }
+    }
+    return -VFS_EINVAL;
+}
+static int64_t sys_rename(const char *a, const char *b) {
+    char ca[VFS_PATH_MAX], cb[VFS_PATH_MAX];
+    int r = upath(a, ca); if (r < 0) return r;
+    r = upath(b, cb); if (r < 0) return r;
+    return vfs_rename(ca, cb);
+}
+static int64_t sys_readdir(const char *path, uint32_t index, smol_dirent_t *d) {
+    char canon[VFS_PATH_MAX]; vfs_dirent_t vd;
+    int r = upath(path, canon);
+    if (r < 0) return r;
+    if (!uok(d, sizeof(*d))) return -VFS_EINVAL;
+    r = vfs_readdir(canon, index, &vd);
+    if (r != 0) return r;
+    memset(d, 0, sizeof(*d));
+    strncpy(d->name, vd.name, 255);
+    d->size_lo = (uint32_t)vd.size; d->size_hi = (uint32_t)(vd.size >> 32);
+    d->mtime = vd.mtime; d->is_dir = vd.is_dir;
+    return 0;
+}
+static int64_t sys_getcwd(char *buf, uint64_t cap) {
+    if (cap == 0 || !uok(buf, cap)) return -VFS_EINVAL;
+    char disp[VFS_PATH_MAX + 4];
+    vfs_display(proc_cwd(g_p), disp, sizeof(disp));
+    uint64_t n = strlen(disp);
+    if (n + 1 > cap) return -VFS_ENAMETOOLONG;
+    memcpy(buf, disp, n + 1);
+    return (int64_t)n;
+}
+static int64_t sys_ftruncate(int fd, uint64_t size) {
+    int h = proc_fd_handle(g_p, fd);
+    if (h < 0) return -VFS_EBADF;
+    return vfs_ftruncate(h, size);
+}
+
+// ---- v5.1: network daemons ----
+static int64_t sys_getrandom(void *buf, uint64_t n) {
+    if (n > 4096) n = 4096;
+    if (n == 0) return 0;
+    if (!uok(buf, n)) return -VFS_EINVAL;
+    rand_bytes(buf, n);
+    return (int64_t)n;
+}
+
+// Poll sockets for readiness. The kernel TCP has no per-socket wait
+// queues, so this re-checks every 10 ms; it holds no lock while it waits
+// (the call is interruptible for proc_kill).
+static int64_t sys_poll(smol_pollfd_t *ufds, uint64_t n, int64_t timeout_ms) {
+    if (n > SMOL_POLL_MAX) return -VFS_EINVAL;
+    if (n && !uok(ufds, n * sizeof(smol_pollfd_t))) return -VFS_EINVAL;
+    uint64_t deadline = timeout_ms < 0 ? ~0ULL : pit_ticks() + (uint64_t)(timeout_ms + 9) / 10;
+    for (;;) {
+        int ready = 0;
+        for (uint64_t i = 0; i < n; i++) {
+            int s = sockfd(ufds[i].fd), m;
+            m = s < 0 ? (ufds[i].fd < 0 ? 0 : SMOL_POLLHUP) : sock_poll(s);
+            int16_t rev = (int16_t)(m & (ufds[i].events | SMOL_POLLHUP));
+            ufds[i].revents = rev;
+            if (rev) ready++;
+        }
+        if (ready || timeout_ms == 0 || pit_ticks() >= deadline) return ready;
+        task_sleep_ms(10);
+    }
+}
+
+// Network logins (SSH) check the account password from Setup. The
+// check itself costs one PBKDF2 run (tens of milliseconds); the daemons
+// add their own per-connection delays and per-address penalties without
+// blocking their other clients, so the call does not sleep.
+static int64_t sys_auth(const char *user, const char *pw) {
+    if (!ustr_ok(user, 64) || !ustr_ok(pw, 128)) return -1;
+    char u[64], p[128];
+    strncpy(u, user, sizeof(u) - 1); u[sizeof(u) - 1] = 0;
+    strncpy(p, pw, sizeof(p) - 1); p[sizeof(p) - 1] = 0;
+    int r = setup_check_network_login(u, p);
+    explicit_bzero(p, sizeof(p));
+    if (r == 1) { kprintf("[auth] %s: network login for '%s' accepted\n", proc_name(g_p), u); return 0; }
+    if (r == -2) { kprintf("[auth] %s: network login refused: the account has no password\n", proc_name(g_p)); return -2; }
+    kprintf("[auth] %s: wrong user name or password ('%s')\n", proc_name(g_p), u);
+    return -1;
+}
+
+typedef struct { char *out; uint64_t cap, len; int trunc; } shell_cap_t;
+static void shell_line(cmd_ctx_t *c, const char *text) {
+    shell_cap_t *sc = (shell_cap_t *)c->user;
+    uint64_t n = strlen(text);
+    if (sc->len + n + 1 > sc->cap) { sc->trunc = 1; return; }
+    memcpy(sc->out + sc->len, text, n);
+    sc->out[sc->len + n] = '\n';
+    sc->len += n + 1;
+}
+static int64_t sys_shell(const char *line, char *out, uint64_t cap, char *cwd) {
+    if (cap > 65536) cap = 65536;
+    if (!ustr_ok(line, 512) || cap < 64 || !uok(out, cap) || !uok(cwd, SMOL_PATH_MAX)) return -VFS_EINVAL;
+    cmd_ctx_t *c = (cmd_ctx_t *)kzalloc(sizeof(*c));
+    char *l = (char *)kmalloc(512);
+    if (!c || !l) { kfree(c); kfree(l); return -VFS_ENOMEM; }
+    shell_cap_t sc = { out, cap, 0, 0 };
+    char cw[SMOL_PATH_MAX];
+    memcpy(cw, cwd, SMOL_PATH_MAX); cw[SMOL_PATH_MAX - 1] = 0;
+    vfs_stat_t st;
+    if (vfs_normalize("/", cw, c->cwd, sizeof(c->cwd)) < 0 || vfs_stat(c->cwd, &st) < 0 || !st.is_dir) strcpy(c->cwd, "/");
+    strncpy(l, line, 511); l[511] = 0;
+    c->line = shell_line; c->user = &sc; c->remote = 1;
+    cmd_run(c, l);
+    if (c->clear && sc.len + 8 <= cap) { memcpy(out + sc.len, "\x1b[2J\x1b[H", 7); sc.len += 7; }
+    if (sc.trunc && sc.len + 22 <= cap) { memcpy(out + sc.len, "[output truncated]\n", 19); sc.len += 19; }
+    memcpy(cwd, c->cwd, SMOL_PATH_MAX < sizeof(c->cwd) ? SMOL_PATH_MAX : sizeof(c->cwd));
+    cwd[SMOL_PATH_MAX - 1] = 0;
+    kfree(c); kfree(l);
+    return (int64_t)sc.len;
+}
+
+static int64_t sys_identity(smol_identity_t *id) {
+    if (!uok(id, sizeof(*id))) return -1;
+    smol_identity_t k;
+    memset(&k, 0, sizeof(k));
+    strncpy(k.computer, setup_computer_name(), sizeof(k.computer) - 1);
+    const char *a = setup_account_name();
+    if (a) strncpy(k.user, a, sizeof(k.user) - 1);
+    k.has_password = setup_has_password();
+    k.ip = net_local_ip();
+    k.entropy_ready = rand_entropy_ready();
+    *id = k;
+    return 0;
+}
+
+static int64_t sys_svc_status(const char *text) {
+    if (!ustr_ok(text, 96)) return -1;
+    proc_set_status(g_p, text);
+    return 0;
+}
+
+// Calls that hold no kernel lock while they run or wait: a kill ends the
+// process at once instead of at the end of the call (see proc_kill).
+static int call_interruptible(uint64_t nr) {
+    switch (nr) {
+        case SYS_SLEEP: case SYS_YIELD: case SYS_READ: case SYS_GETRANDOM: case SYS_POLL:
+        case SYS_SOCKET: case SYS_BIND: case SYS_LISTEN: case SYS_ACCEPT: case SYS_CONNECT:
+        case SYS_SEND: case SYS_RECV: case SYS_SENDTO: case SYS_RECVFROM: case SYS_RESOLVE: case SYS_NETINFO:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+void syscall_dispatch(isr_frame_t *f) {
+    int64_t ret = -1;
+    uint64_t a0 = f->rdi, a1 = f->rsi, a2 = f->rdx, a3 = f->r10;
+    (void)a3;
+    proc_t *cur = g_p;
+    proc_call_begin(cur, call_interruptible(f->rax));
+    switch (f->rax) {
+        case SYS_EXIT:      if (g_p) proc_exit((int)(int64_t)a0); task_exit(); break;
+        case SYS_WRITE:     ret = sys_write((int)a0, (const char *)a1, a2); break;
+        case SYS_READ:      ret = sys_read((int)a0, (char *)a1, a2); break;
+        case SYS_GETPID:    ret = g_p ? proc_pid(g_p) : task_id(task_current()); break;
+        case SYS_YIELD:     sched_yield(); ret = 0; break;
+        case SYS_SLEEP:     task_sleep_ms((uint32_t)a0); ret = 0; break;
+        case SYS_FSREAD:    ret = sys_fsread((const char *)a0, (char *)a1, a2); break;
+        case SYS_FSWRITE:   ret = sys_fswrite((const char *)a0, (const char *)a1, a2); break;
+        case SYS_FSLIST:    ret = sys_fslist((char *)a0, a1); break;
+        case SYS_TIME:      ret = (int64_t)pit_ticks(); break;
+        case SYS_PUTS_GFX:  ret = sys_puts_gfx((const char *)a0); break;
+        case SYS_BEEP:      pcspk_beep((uint32_t)a0, (uint32_t)(a1 > 2000 ? 2000 : a1)); ret = 0; break;
+        case SYS_RTC_NOW:   ret = (int64_t)rtc_unix_now(); break;
+        case SYS_RAND:      ret = (int64_t)rand64(); break;
+        case SYS_POWER_OFF: power_off(); break;
+        case SYS_REBOOT:    power_reboot(); break;
+        case SYS_DISK_INFO: ret = sys_disk_info((uint32_t *)a0); break;
+        case SYS_BRK:       ret = g_p ? (int64_t)proc_brk(g_p, a0) : -1; break;
+        case SYS_SPAWN:     ret = g_p ? sys_spawn((const char *)a0, (const char *)a1) : -1; break;
+        case SYS_WAIT:      ret = g_p ? sys_wait((int)(int64_t)a0, (int *)a1) : -1; break;
+        case SYS_KILL:      ret = proc_kill((int)(int64_t)a0); break;
+        case SYS_WIN_CREATE: ret = g_p ? sys_win_create((smol_win_desc_t *)a0) : -1; break;
+        case SYS_WIN_CLOSE: ret = g_p ? proc_win_close(g_p, (int)(int64_t)a0) : -1; break;
+        case SYS_WIN_FLUSH: ret = g_p ? proc_win_flush(g_p, (int)(int64_t)a0) : -1; break;
+        case SYS_WIN_TITLE: ret = g_p ? sys_win_title((int)(int64_t)a0, (const char *)a1) : -1; break;
+        case SYS_EVENT_WAIT: ret = g_p ? sys_event_wait((smol_event_t *)a0, (int)a1) : -1; break;
+        case SYS_MSGBOX:    ret = sys_msgbox((const char *)a0, (const char *)a1); break;
+        case SYS_PROMPT:    ret = g_p ? sys_prompt((const char *)a0, (const char *)a1, (const char *)a2, (int)(int64_t)a3) : -1; break;
+        case SYS_RTC_READ:  ret = sys_rtc_read((smol_rtc_t *)a0); break;
+        case SYS_FSUNLINK:  ret = sys_fsunlink((const char *)a0); break;
+        case SYS_FSSTAT:    ret = sys_fsstat((const char *)a0, (smol_stat_t *)a1); break;
+        case SYS_SYSINFO:   ret = sys_sysinfo((smol_sysinfo_t *)a0); break;
+        case SYS_OPEN2:     ret = g_p ? sys_open2((const char *)a0, (int)a1) : -1; break;
+        case SYS_CLOSE:     ret = g_p ? sys_close((int)(int64_t)a0) : -1; break;
+        case SYS_PREAD:     ret = g_p ? sys_pread((int)(int64_t)a0, (void *)a1, a2) : -1; break;
+        case SYS_PWRITE:    ret = g_p ? sys_pwrite((int)(int64_t)a0, (const void *)a1, a2) : -1; break;
+        case SYS_LSEEK:     ret = g_p ? sys_lseek((int)(int64_t)a0, (int64_t)a1, (int)a2) : -1; break;
+        case SYS_STAT:      ret = g_p ? sys_stat((const char *)a0, (smol_stat_t *)a1) : -1; break;
+        case SYS_FSTAT:     ret = g_p ? sys_fstat((int)(int64_t)a0, (smol_stat_t *)a1) : -1; break;
+        case SYS_MKDIR: case SYS_RMDIR: case SYS_UNLINK: case SYS_CHDIR:
+                            ret = g_p ? sys_path1((int)f->rax, (const char *)a0) : -1; break;
+        case SYS_RENAME:    ret = g_p ? sys_rename((const char *)a0, (const char *)a1) : -1; break;
+        case SYS_READDIR:   ret = g_p ? sys_readdir((const char *)a0, (uint32_t)a1, (smol_dirent_t *)a2) : -1; break;
+        case SYS_GETCWD:    ret = g_p ? sys_getcwd((char *)a0, a1) : -1; break;
+        case SYS_FTRUNCATE: ret = g_p ? sys_ftruncate((int)(int64_t)a0, a1) : -1; break;
+        case SYS_SOCKET:    ret = g_p ? sys_socket((int)a0) : -1; break;
+        case SYS_BIND:      ret = g_p ? (sockfd((int)a0) < 0 ? -VFS_EBADF : sock_bind(sockfd((int)a0), (uint16_t)a1)) : -1; break;
+        case SYS_LISTEN:    ret = g_p ? (sockfd((int)a0) < 0 ? -VFS_EBADF : sock_listen(sockfd((int)a0), (int)a1)) : -1; break;
+        case SYS_ACCEPT:    ret = g_p ? sys_accept((int)a0, (smol_sockaddr_t *)a1, (int)a2) : -1; break;
+        case SYS_CONNECT:   ret = g_p ? (sockfd((int)a0) < 0 ? -VFS_EBADF : sock_connect(sockfd((int)a0), (uint32_t)a1, (uint16_t)a2, !(a3 & SMOL_MSG_DONTWAIT))) : -1; break;
+        case SYS_SEND:      ret = g_p ? (sockfd((int)a0) < 0 ? -VFS_EBADF : !uok((void *)a1, a2) ? -VFS_EINVAL : sock_send(sockfd((int)a0), (const void *)a1, (uint32_t)a2, !(a3 & SMOL_MSG_DONTWAIT))) : -1; break;
+        case SYS_RECV:      ret = g_p ? (sockfd((int)a0) < 0 ? -VFS_EBADF : !uok((void *)a1, a2) ? -VFS_EINVAL : sock_recv(sockfd((int)a0), (void *)a1, (uint32_t)a2, !(a3 & SMOL_MSG_DONTWAIT))) : -1; break;
+        case SYS_SENDTO:    ret = g_p ? sys_sendto((int)a0, (const void *)a1, a2, (const smol_sockaddr_t *)a3) : -1; break;
+        case SYS_RECVFROM:  ret = g_p ? sys_recvfrom((int)a0, (void *)a1, a2, (smol_sockaddr_t *)a3, (int)f->r8) : -1; break;
+        case SYS_RESOLVE:   ret = g_p ? sys_resolve((const char *)a0, (uint32_t *)a1) : -1; break;
+        case SYS_NETINFO:   ret = g_p ? sys_netinfo((smol_netinfo_t *)a0) : -1; break;
+        case SYS_GETRANDOM: ret = g_p ? sys_getrandom((void *)a0, a1) : -1; break;
+        case SYS_POLL:      ret = g_p ? sys_poll((smol_pollfd_t *)a0, a1, (int64_t)a2) : -1; break;
+        case SYS_AUTH:      ret = g_p ? sys_auth((const char *)a0, (const char *)a1) : -1; break;
+        case SYS_SHELL:     ret = g_p ? sys_shell((const char *)a0, (char *)a1, a2, (char *)a3) : -1; break;
+        case SYS_IDENTITY:  ret = g_p ? sys_identity((smol_identity_t *)a0) : -1; break;
+        case SYS_SVC_STATUS: ret = g_p ? sys_svc_status((const char *)a0) : -1; break;
+        default:
+            kprintf("[syscall] unknown nr=%lu from rip=%p (%s)\n",
+                    f->rax, (void *)f->rip, g_p ? proc_name(g_p) : "kernel task");
+            ret = -1;
+    }
+    f->rax = (uint64_t)ret;
+    proc_call_end(cur);                  // v5.1: a kill requested during the call happens here
+}
+
+void syscall_init(void) {
+    kprintf("[syscall] INT 0x80 ready (%d calls)\n", SYS_MAX);
+}
+#endif /* !PIHOLE_BUILD */
