@@ -1,6 +1,50 @@
                        SmolOS — changelog
                        ==================
 
+v5.4 — user accounts; web pages that work in every browser
+----------------------------------------------------------
+  * Several accounts. Control Panel > User Accounts adds, removes and
+    changes them; each account is an Administrator or a Standard user
+    and has its own folder, C:\Users\<name> (Documents, Desktop,
+    Downloads). C:\Users\Public is for sharing between accounts. A
+    computer set up with an older SmolOS keeps its account: it becomes
+    the first Administrator and its Documents and Downloads move into
+    its folder. Until an account is made, SmolOS runs as one
+    Administrator called "user" without a password, as before.
+  * The Welcome screen shows every account; pick one and type its
+    password. Start > Log Off ends your programs and shows the Welcome
+    screen again for the next person.
+  * The system itself checks every file access, whatever program asks:
+    a Standard user may change only their own folder and C:\Users\
+    Public (and C:\www when Web Hosting allows it), may read the rest,
+    and never sees other people's folders or C:\system. Administrators
+    may do everything except read passwords and private keys. Switching
+    network services on, ports below 1024, turning the computer off
+    from a program and changing other accounts need an Administrator.
+  * Remote Shell (ssh, sftp, scp) and File Sharing log each person on
+    as their own account: sftp starts in their own folder, and each
+    account has its own file-sharing password (User Accounts > Sharing
+    password). SSH keys go into C:\Users\<name>\.ssh\authorized_keys.
+  * Web hosting works with today's web sites: module scripts (.mjs),
+    fonts, source maps and more are sent with the right type (browsers
+    refused module scripts before); file names with "+" work; the
+    server answers up to 16 visitors at once and keeps connections open
+    for the next file, so one visitor who connects and sends nothing no
+    longer holds up everyone else. The secure web server lets a second
+    browser on the same computer in too.
+  * Web Browser: "Always trust" on a certificate warning now trusts
+    that one certificate for that one site, for you only (it used to
+    let a certificate vouch for any site, for everyone).
+  * A security check of the whole system. Fixed: a program could use
+    a port below 1024 by asking for 65616; seeking far into a file on
+    the RAM disk could stop the computer; a new window could show a
+    little of another program's memory; a file name pattern such as
+    *a*a*a*a*b could freeze the SSH or file-sharing server; a disk with
+    a damaged folder could stop the computer; one user could use up
+    every open file of a server, or one computer every login slot.
+    Floods of half-open network connections are limited, and a forged
+    "reset" now has to hit exactly the right number.
+
 v5.3 — copy files over SSH (sftp and scp)
 -----------------------------------------
   * With Remote Shell on (Control Panel > Remote Shell), other

@@ -416,3 +416,54 @@ Read `versions/v5.3/changes.md` and `STABILITY.md` ("v5.3").
   (drivers: sound, USB, AHCI) — see `HANDOFF.md` at the top of the
   repository.
 
+
+## v5.4 addendum — user accounts (item 4), the security audit, web pages
+
+Read `versions/v5.4/changes.md` and `STABILITY.md` ("v5.4").
+
+- **Accounts**: `src/kernel/users.c` (the kernel side: load/save
+  `C:\system\users.cfg`, logins, changes, homes, migration from the
+  v5.1–v5.3 `setup.cfg` account and `smb.cfg` sharing password),
+  `users_db.c` (parse/format, pure code), `acc.c` (the path rules, pure
+  code), `session.c` (who is at the desktop; Log Off), `logon.c` (the
+  Welcome screen, run by the window manager task), `app_users.c`
+  (Control Panel > User Accounts). Every task has `uid`
+  (`task_set_uid`, `cred_current`); kernel code that must reach system
+  files for a user wraps the call in `cred_enter_system()` /
+  `cred_leave()`. `vfs.c` checks every path call through `acc()`.
+  Demo mode: no `users.cfg` and no old `setup.cfg` account = one
+  Administrator "user" (uid 1000) without a password.
+- **Syscalls added** (`include/smolos/abi.h`): `SYS_SETUSER` 65 (SYSTEM
+  only), `SYS_USERINFO` 66, `SYS_SHAREHASH` 67 (SYSTEM only),
+  `SYS_ACCESS` 68; `SYS_AUTH` is SYSTEM only now and returns the uid.
+  The daemons' platform layer has `plat_become()`, `plat_user()`,
+  `plat_share_hash()`, `plat_access()`; `tools/daemon_host.c` applies
+  `acc.c` to every file call for the user the host daemon acts as
+  (`SMOL_USERS="name:pw:admin|standard[:sharepw],..."`).
+- **Tests**: `tools/test_access.c` (rules, 4 000 000 random checks
+  against a reference), `tools/test_users.c` (users.cfg parser),
+  `tools/test_sftp.sh` (108 checks, two accounts), `tools/test_smb.sh`
+  (new: three accounts, 50 checks incl. `fuzz_smbd.py` as a Standard
+  user), `tools/fuzz_xfer.c` (users + a digest of protected files),
+  `tools/fuzz_fat32.c` (new: damaged volumes, watchdog),
+  `tools/fuzz_netproto.c` (+ SYN flood / reset checks),
+  `tools/test_browser.sh` (88 checks, pins). QEMU: new suites `users`
+  (two accounts, Log Off, Standard-user refusals), `webpages` (headless
+  Chromium through Playwright against both web servers:
+  `tools/web_pages_check.js`, site in `tools/websuite/`) and `pihole`
+  (the Pi-hole edition's admin page; needs `make BUILD=build-pihole
+  PIHOLE=1` first). `tools/fatput.py --users SPEC` writes a v5.4
+  `users.cfg` for tests. The older scripts `cd \` first where they rely
+  on `C:\` (the Terminal starts in the user's home now).
+- **Web servers**: `src/kernel/httpd.c` is a non-blocking state machine
+  per connection now (16 slots, keep-alive); it sleeps in
+  `task_nap_ms()` and `tcp_watch()` / `tcp_listen_watch()` wake it.
+  Content types for both web servers: `include/smolos/mime.h`.
+- **Limits raised**: per-process fds 128, VFS handles 256, sockets 64,
+  TCP connections 64; the daemons budget their own files (sftp 12 per
+  connection; smbd 16 per connection, 48 in all).
+- **The user decides the order of work.** Do not work on the Pi-hole
+  edition unless the user asks (it must still build and fit: ≤ 587 776
+  bytes). Next is the "Server edition" (web setup and admin UI like
+  Synology DSM): the user's 20 answers and the plan are in `HANDOFF.md`
+  and `docs/SERVER_PLAN.md`.

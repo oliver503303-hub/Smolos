@@ -188,6 +188,9 @@ static void now_dos(uint16_t *t, uint16_t *d) {
 }
 
 // ---------------------------------------------------------------- dir entries
+#define DIR_MAX_SLOTS 65536u          // 32-byte entries in one folder (FAT's own limit: 2 MiB)
+static struct { int valid; uint32_t dir_first, index, slot, gen; } g_rd;   // fat_readdir()'s resume point
+static uint32_t g_dir_gen;                                                   // bumped by every folder change
 typedef struct __attribute__((packed)) {
     uint8_t  name[11];
     uint8_t  attr, ntres, ctime_tenth;
@@ -200,6 +203,7 @@ typedef struct __attribute__((packed)) {
 typedef struct { uint32_t first; fat_ent_t cur; } dirwalk_t;
 
 static int dir_slot_ptr(fat_ent_t *dir, uint32_t slot, uint8_t **ptr, uint32_t *lba_out, int grow) {
+    if (slot >= DIR_MAX_SLOTS) return -1;
     uint32_t off = slot * 32;
     uint32_t cidx = off / V.cs;
     uint32_t c = chain_at(dir, cidx);
@@ -243,6 +247,10 @@ static int dir_next(fat_ent_t *dir, uint32_t *slot, char *name, int name_cap, fa
     uint16_t lfn[260]; int lfn_len = -1; uint8_t lfn_sum = 0; uint32_t lfn_first = 0; int lfn_ok = 0;
     for (;;) {
         uint8_t *p; uint32_t lba;
+        // v5.4: a folder has at most DIR_MAX_SLOTS entries (the FAT limit).
+        // A damaged or crafted disk whose folder clusters loop back, with
+        // no end marker, made every scan of that folder endless.
+        if (*slot >= DIR_MAX_SLOTS) return 0;
         if (dir_slot_ptr(dir, *slot, &p, &lba, 0) < 0) return 0;
         uint32_t here = (*slot)++;
         if (p[0] == 0) return 0;                       // end of directory
@@ -511,6 +519,7 @@ static int dir_is_empty(fat_ent_t *dir) {
 int fat_mounted(void) { return V.mounted; }
 
 int fat_mount(uint32_t part_lba, uint32_t part_sectors) {
+    g_dir_gen++;
     memset(&V, 0, sizeof(V));
     cache_invalidate_all();
     uint8_t *bs;
@@ -544,7 +553,8 @@ int fat_mount(uint32_t part_lba, uint32_t part_sectors) {
     return 0;
 }
 
-void fat_unmount(void) { V.mounted = 0; cache_invalidate_all(); }
+void fat_unmount(void) {
+    g_dir_gen++; V.mounted = 0; cache_invalidate_all(); }
 
 int fat_lookup(const char *path, fat_ent_t *out) {
     if (!V.mounted) return -1;
@@ -552,11 +562,20 @@ int fat_lookup(const char *path, fat_ent_t *out) {
     return walk(path, &parent, last, sizeof(last), out, 0) == 0 ? 0 : -1;
 }
 
+// v5.4: a folder is listed with fat_readdir(path, 0), (path, 1), ...; each
+// call used to scan from the first entry, so listing took quadratic time
+// (a crafted folder of 65,536 entries froze Explorer and "ls" for many
+// minutes). A call for the entry after the one last returned, in the same
+// folder, carries on from there. Any change to any folder resets it.
 int fat_readdir(const char *path, uint32_t index, fat_dirent_t *out) {
     if (!V.mounted) return -1;
     fat_ent_t dir;
     if (fat_lookup(path, &dir) < 0 || !(dir.attr & ATTR_DIR)) return -1;
     uint32_t slot = 0, n = 0; char nm[256];
+    if (g_rd.valid && g_rd.gen == g_dir_gen && g_rd.dir_first == dir.first && g_rd.index == index && index > 0) {
+        slot = g_rd.slot; n = index;
+    }
+    g_rd.valid = 0;
     for (;;) {
         fat_ent_t e;
         int r = dir_next(&dir, &slot, nm, sizeof(nm), &e, 0);
@@ -566,6 +585,7 @@ int fat_readdir(const char *path, uint32_t index, fat_dirent_t *out) {
         strncpy(out->name, nm, sizeof(out->name) - 1); out->name[sizeof(out->name) - 1] = 0;
         out->size = e.size; out->is_dir = (e.attr & ATTR_DIR) != 0; out->mtime = e.mtime;
         out->attr = e.attr;
+        g_rd.valid = 1; g_rd.gen = g_dir_gen; g_rd.dir_first = dir.first; g_rd.index = index + 1; g_rd.slot = slot;
         return 0;
     }
 }
@@ -582,6 +602,7 @@ static int name_valid(const char *n) {
 
 int fat_create(const char *path, int is_dir, fat_ent_t *out) {
     if (!V.mounted) return -1;
+    g_dir_gen++;
     fat_ent_t parent, found; char last[256];
     int r = walk(path, &parent, last, sizeof(last), &found, 0);
     if (r == 0) {                                          // exists already
@@ -619,6 +640,7 @@ int fat_create(const char *path, int is_dir, fat_ent_t *out) {
 }
 
 int fat_unlink(const char *path) {
+    g_dir_gen++;
     if (!V.mounted) return -1;
     fat_ent_t parent, e; char last[256]; uint32_t ls;
     if (walk(path, &parent, last, sizeof(last), &e, &ls) != 0) return -1;
@@ -630,6 +652,7 @@ int fat_unlink(const char *path) {
 }
 
 int fat_rename(const char *from, const char *to) {
+    g_dir_gen++;
     if (!V.mounted) return -1;
     fat_ent_t p1, e; char l1[256]; uint32_t ls;
     if (walk(from, &p1, l1, sizeof(l1), &e, &ls) != 0 || e.is_root) return -1;
@@ -789,6 +812,7 @@ void fat_cache_stats(uint32_t *hits, uint32_t *misses) { if (hits) *hits = g_cac
 // 32 reserved sectors, two FATs, root at cluster 2, cluster size by
 // volume size (512 B <= 64 MiB, 1 KiB <= 256 MiB, else 4 KiB).
 int fat_mkfs(uint32_t lba, uint32_t sectors, const char *label) {
+    g_dir_gen++;
     if (sectors < 4096) return -1;
     uint32_t mib = sectors / 2048;
     uint32_t cb = mib <= 64 ? 512 : mib <= 256 ? 1024 : 4096;

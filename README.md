@@ -1,4 +1,4 @@
-# SmolOS — Desktop Edition v5.3 (classic-XP-style)
+# SmolOS — Desktop Edition v5.4 (classic-XP-style)
 
 A small but real custom 64-bit x86 operating system that boots from
 BIOS into a graphical desktop with a working window manager, mouse,
@@ -59,8 +59,16 @@ stack gains a loopback path so the browser can open `http://localhost/`
 (see `versions/v5.2/changes.md`). v5.3 adds **file transfer over SSH**:
 `sftp` and `scp` (also the classic `scp -O`) copy files to and from
 SmolOS with the Remote Shell login, never reaching `C:\system` (see
-`versions/v5.3/changes.md`).
-**Proxmox/QEMU-only** — see `versions/v5.3/proxmox.md`.
+`versions/v5.3/changes.md`). v5.4 adds **user accounts**: several
+accounts (Administrator or Standard user) with their own folders
+`C:\Users\<name>`, a Welcome screen with Log Off, Control Panel >
+User Accounts, and permissions **checked by the kernel** on every file
+access, for the desktop, the Terminal, programs, SSH/SFTP/scp and file
+sharing alike. The same release makes hosted web pages work in today's
+browsers (module scripts, fonts, many visitors at once) and fixes what a
+security check of the whole system found (see
+`versions/v5.4/changes.md`).
+**Proxmox/QEMU-only** — see `versions/v5.4/proxmox.md`.
 
 This started as a teal splash screen and a fake Win98 desktop. It is
 now a full(ish) toy OS:
@@ -128,12 +136,20 @@ now a full(ish) toy OS:
   servers are ring-3 programs in `user/daemons/` sharing a small
   platform layer that also builds on Linux for testing
   (`tools/daemon_host.c`).
+- **User accounts** (v5.4) — `src/kernel/users.c` (accounts in
+  `C:\system\users.cfg`: PBKDF2-SHA256 passwords, a CRC line, crash-safe
+  copies), `acc.c` (the path rules, pure code, fuzzed on Linux),
+  `session.c` / `logon.c` (Welcome screen, Log Off), `app_users.c`
+  (Control Panel > User Accounts). Every task carries a user; `vfs.c`
+  checks each file operation. Homes are `C:\Users\<name>`;
+  `C:\Users\Public` is shared; `C:\system` is for Administrators, and
+  passwords and private keys are for the system only.
 - **Web Browser** (v5.2) — `user/browser/`: HTTP/1.1 (keep-alive,
   chunked, gzip, redirects, cookies), TLS 1.2 through BearSSL
   (`lib/bearssl`, Mozilla roots in `lib/certs`, your own in
   `C:\system\certs`), an HTML parser and a layout engine for text,
   lists, tables and forms, pictures by stb_image (`lib/stb`),
-  downloads to `C:\Downloads`. Its network and parsing code also builds
+  downloads to `C:\Users\<name>\Downloads`. Its network and parsing code also builds
   on Linux and was fuzzed there (`tools/test_browser.sh`).
 - **HTTPS hosting** (v5.2) — `user/daemons/httpsd`: `C:\www` over TLS
   1.2 (ECDHE + AES-GCM / ChaCha20-Poly1305 only), a self-made P-256
@@ -317,9 +333,10 @@ You should see:
 
 1. `SmolOS booting...` from the BIOS console (real mode).
 2. Black boot splash: the SmolOS name plus sliding blue progress blocks.
-3. The blue "Welcome" screen with the `user` tile selected. Type any
-   password (or none) and press **Enter**. Tab switches to editing the
-   user name.
+3. The blue "Welcome" screen. Until you make accounts there is one,
+   `user` (an Administrator without a password): press **Enter**. With
+   several accounts, click yours (or use Up/Down), type its password and
+   press **Enter**.
 4. The Welcome / Tour wizard auto-opens — flip through the pages or
    click Skip to dismiss.
 5. The desktop: hills wallpaper, icon column, green **start** button
@@ -342,17 +359,25 @@ You should see:
 - **Host a web site** (v5.1) — Control Panel > Web Hosting: tick "Host
   this web site", put your pages in `C:\www` (its README.txt says what
   a site needs), browse to `http://<SmolOS address>/`.
-- **Share your files** (v5.1) — Control Panel > File Sharing: set a
-  sharing password, tick "Share drive C:", then on another computer
-  open `\\SMOLOS-PC\C` (Windows) or `smb://<address>/C` (macOS,
-  Linux) and log on with your user name and that password.
+- **Make accounts** (v5.4) — Control Panel > User Accounts: Add user
+  (Administrator or Standard user), Remove, Change type, Set password,
+  Sharing password. Each account gets `C:\Users\<name>`; Start > Log
+  Off returns to the Welcome screen.
+- **Share your files** (v5.1) — Control Panel > File Sharing: tick
+  "Share drive C:", give your account a sharing password (Control Panel
+  > User Accounts > Sharing password), then on another computer open
+  `\\SMOLOS-PC\C` (Windows) or `smb://<address>/C` (macOS, Linux) and
+  log on with your user name and that password. Each person sees what
+  their account may see.
 - **Log in remotely** (v5.1) — Control Panel > Remote Shell: set the
   account password, tick "Allow remote logins", then `ssh
   <user>@<address>` from another computer; compare the host key
   fingerprint shown on the page the first time.
 - **Copy files over SSH** (v5.3) — with Remote Shell on: `sftp
   <user>@<address>` (put, get, ls, mkdir, rename, rm, reput/reget) or
-  `scp file <user>@<address>:/Documents/`; `/` is `C:\`.
+  `scp file <user>@<address>:/Users/<user>/Documents/`; `/` is `C:\`
+  and sftp starts in your own folder (v5.4). Keys go into
+  `C:\Users\<user>\.ssh\authorized_keys`.
 - **Browse the web** (v5.2) — Start > Web Browser (or the desktop
   icon): type an address, a file such as `C:\www\index.html`, or words
   to search for. The padlock is green on a verified https site; click
@@ -430,7 +455,8 @@ You should see:
 
 ## Customising
 
-- **Default username**: edit `do_login()` in `src/kernel/kernel.c`.
+- **Accounts**: Control Panel > User Accounts (v5.4); the Welcome
+  screen is `src/kernel/logon.c`.
 - **Wallpaper**: drop a new photo in `assets/`, point
   `tools/gen_wallpaper.py` at it and rerun it (needs Pillow); it
   regenerates `src/kernel/asset_wallpaper.c`. `desktop.c` upscales the

@@ -1,0 +1,350 @@
+                       SmolOS — changelog
+                       ==================
+
+v5.4 — user accounts; web pages that work in every browser
+----------------------------------------------------------
+  * Several accounts. Control Panel > User Accounts adds, removes and
+    changes them; each account is an Administrator or a Standard user
+    and has its own folder, C:\Users\<name> (Documents, Desktop,
+    Downloads). C:\Users\Public is for sharing between accounts. A
+    computer set up with an older SmolOS keeps its account: it becomes
+    the first Administrator and its Documents and Downloads move into
+    its folder. Until an account is made, SmolOS runs as one
+    Administrator called "user" without a password, as before.
+  * The Welcome screen shows every account; pick one and type its
+    password. Start > Log Off ends your programs and shows the Welcome
+    screen again for the next person.
+  * The system itself checks every file access, whatever program asks:
+    a Standard user may change only their own folder and C:\Users\
+    Public (and C:\www when Web Hosting allows it), may read the rest,
+    and never sees other people's folders or C:\system. Administrators
+    may do everything except read passwords and private keys. Switching
+    network services on, ports below 1024, turning the computer off
+    from a program and changing other accounts need an Administrator.
+  * Remote Shell (ssh, sftp, scp) and File Sharing log each person on
+    as their own account: sftp starts in their own folder, and each
+    account has its own file-sharing password (User Accounts > Sharing
+    password). SSH keys go into C:\Users\<name>\.ssh\authorized_keys.
+  * Web hosting works with today's web sites: module scripts (.mjs),
+    fonts, source maps and more are sent with the right type (browsers
+    refused module scripts before); file names with "+" work; the
+    server answers up to 16 visitors at once and keeps connections open
+    for the next file, so one visitor who connects and sends nothing no
+    longer holds up everyone else. The secure web server lets a second
+    browser on the same computer in too.
+  * Web Browser: "Always trust" on a certificate warning now trusts
+    that one certificate for that one site, for you only (it used to
+    let a certificate vouch for any site, for everyone).
+  * A security check of the whole system. Fixed: a program could use
+    a port below 1024 by asking for 65616; seeking far into a file on
+    the RAM disk could stop the computer; a new window could show a
+    little of another program's memory; a file name pattern such as
+    *a*a*a*a*b could freeze the SSH or file-sharing server; a disk with
+    a damaged folder could stop the computer; one user could use up
+    every open file of a server, or one computer every login slot.
+    Floods of half-open network connections are limited, and a forged
+    "reset" now has to hit exactly the right number.
+
+v5.3 — copy files over SSH (sftp and scp)
+-----------------------------------------
+  * With Remote Shell on (Control Panel > Remote Shell), other
+    computers can copy files to and from this one: "sftp you@pc"
+    browses and copies (put, get, ls, mkdir, rename, rm, resume with
+    reput / reget, df), "scp file you@pc:/Documents/" copies in one
+    go, "scp -r" whole folders. Old scp clients ("scp -O") work too.
+    Same logins as the remote shell: the account password or a key in
+    C:\system\ssh\authorized_keys.
+  * Paths start at C:\ ("/Documents" is C:\Documents). C:\system
+    (passwords, keys, settings) is never shown and cannot be read or
+    changed this way, the same as with file sharing.
+  * Fixed: a fast download could outrun a slow network and end the
+    connection; transfers now wait for the network.
+  * Fixed: about once in twenty starts, switching a network service on
+    could lose the folder it had just made (SSH then reported "cannot
+    save the host key"). Asking for the free disk space right after
+    start-up could scramble the disk cache of another program that was
+    writing at that moment; it now waits its turn.
+
+v5.2 — a web browser, and secure (HTTPS) web hosting
+-----------------------------------------------------
+  * Web Browser (Start menu, desktop): opens web sites over http and
+    https, files on this computer (C:\www\index.html, file:///C:/) and
+    pictures. Back / Forward / Reload / Stop / Home, an address bar
+    that also searches, links, lists, tables, forms (text, password,
+    check boxes, radio buttons, drop-downs, text areas; GET and POST),
+    PNG / JPEG / GIF / BMP pictures, cookies (kept in memory only),
+    downloads into C:\Downloads, "view-source:". No JavaScript, no
+    style sheets: pages look like they did in 1999, which most pages
+    survive.
+  * Secure connections use BearSSL: TLS 1.2 with ECDHE and AES-GCM or
+    ChaCha20-Poly1305 (no TLS 1.3: BearSSL does not have it). The
+    certificate of every https site is checked against Mozilla's list
+    of 121 authorities; a padlock shows the result. For a server that
+    made its own certificate (your router, another SmolOS) the browser
+    shows the certificate's fingerprint and lets you continue once or
+    trust it for good. Your own authorities go into C:\system\certs.
+  * Web Hosting: "Also serve it securely" publishes C:\www over https
+    (port 443) as well. The first time, SmolOS makes its own key and
+    certificate; the page shows its fingerprint so visitors can check
+    the one their browser shows. Put a real certificate into
+    C:\system\https to use that instead. Off by default.
+  * The browser can open this computer's own web site
+    (http://localhost/): the network stack has a loopback path now.
+  * Explorer and the Terminal's "open" start web pages and pictures in
+    the browser.
+
+v5.1 — web hosting, file sharing (SMB) and remote shell (SSH)
+-------------------------------------------------------------
+  * Web Hosting (Control Panel): put your pages in C:\www; the folder
+    has a README.txt that says what it needs (index.html, site.cfg,
+    404.html). Settings: port, home page, not-found page, folder
+    lists, a request log.
+  * File Sharing (Control Panel): other computers open \\SMOLOS-PC\C
+    (SMB 2.1, NTLMv2 logon, every message signed). A separate sharing
+    password; C:\system is never shared; can be read-only.
+  * Remote Shell (Control Panel): log in from another computer with
+    ssh and use the Terminal's commands. Password or ed25519 key;
+    no port forwarding. The cryptography is OpenSSH's own code
+    (curve25519, ed25519, chacha20-poly1305) from the signed 9.9p2
+    release, unchanged.
+  * All three are OFF until you switch them on. Wrong passwords are
+    slowed down and repeated failures block the address for a while.
+  * Account passwords are stored as PBKDF2-SHA256 (was a fast hash);
+    older setup.cfg files are upgraded at the next logon. Remote Shell
+    can set or change the password.
+  * The kernel random numbers are a ChaCha20 generator fed by timer
+    jitter and interrupt timing (was predictable without RDRAND).
+  * Stopping a program in the middle of a disk write no longer leaves
+    the file system locked. Terminal: ps lists programs, kill <pid>.
+  * Fixed: the Terminal background was beige, long message boxes ran
+    off the edge, the log formatter ignored "%-15s".
+
+v5.0 — a real file system and a real network
+---------------------------------------------
+  * FAT32 on the disk (roadmap item 4): folders, long file names, files
+    of any size, readable by every other operating system. The
+    installer partitions and formats it; Explorer browses folders
+    (New Folder, Rename, Delete); the Terminal has cd, mkdir, rmdir,
+    mv, cp, df; programs use fopen/opendir/stat/chdir on paths like
+    C:\Documents\notes.txt. No disk: C: is a RAM disk.
+  * TCP/IP (roadmap item 5): a full TCP with sockets for programs
+    (socket/connect/listen/accept/send/recv, DNS via gethostbyname),
+    a web server that serves C:\www on port 80, and an NTP client that
+    sets the clock. Try "run tcpget", "run fetch <url> <file>".
+  * Control Panel > Network Services: every service has a switch and
+    is OFF by default (only the ping reply is on, so LAN scans see the
+    PC). Saved in C:\system\services.cfg. SMB and SSH are listed for
+    later versions.
+  * Any amount of memory (v4.2): RAM above 1 GiB is used by programs.
+
+v4.2 — any amount of memory
+---------------------------
+  * The kernel maps every byte of RAM the BIOS reports (up to 64 GiB):
+    programs, heaps and window buffers use memory above 1 GiB, the
+    kernel heap stays below it. Tested from 32 MiB to 8 GiB.
+  * Window back-buffers are the size of the window, not the screen.
+  * Fixed: a program's first memory request could return garbage when
+    another task made a system call at the same moment.
+
+v4.1 — a C library for programs
+--------------------------------
+  * user/libc + user/include: <stdio.h>, <stdlib.h>, <string.h>,
+    <ctype.h>, <errno.h>, <time.h>, <unistd.h>, <assert.h>. Ordinary
+    C programs with main(argc, argv) build against it, print through
+    a console window (80x25, scrollback), read typed lines from stdin,
+    open files on the SmolOS drive with fopen/fgets/fprintf, use
+    malloc/free, qsort, strtol, time/gmtime and friends.
+  * Six programs in the app pack: hello_c, cat, wc, guess, primes and
+    libctest (447 self-checks, ALL PASS). Start them from the Terminal
+    ("run primes 200000", "run list") or the Run dialog.
+  * The GUI apps now share the libc (strings, printf, heap); every
+    program is ~10 KiB smaller (section garbage collection).
+  * Kernel fixes: a window repaint requested while the desktop was
+    already redrawing was silently lost (text programs lost their last
+    lines); the first FOCUS event of a new window carried a garbage
+    rectangle read through a NULL pointer.
+
+v4.0 — applications are user-space processes
+---------------------------------------------
+  * Twenty desktop programs (Notepad, WordPad, Paint, Calculator,
+    Clock, Charmap, Hex View, Image Viewer, Command Prompt and the
+    games) now run as ring-3 processes, each in its own address
+    space, loaded from an ELF64 image in the app pack (apps.pak). A
+    crashing program is ended and reaped; the desktop, the kernel and
+    every other program keep running (try Crash Test in All Programs).
+  * Kernel: process manager (spawn/exit/wait/kill, orphan reaper),
+    ELF loader, per-process page tables (image at 1 GiB, heap via brk,
+    256 KiB stack with a guard page, window back-buffers at 2 GiB),
+    FPU/SSE state saved per task, 33 system calls with every pointer
+    checked against the caller's own page tables, per-process event
+    queues, kernel-side window proxy that blits the program's
+    back-buffer. Task Manager's End Task ends a process even if it is
+    stuck; the second click on a window's X after 2 s does the same.
+  * User runtime (user/lib): crt0, syscalls, string/printf/heap, the
+    kernel's gfx and wm APIs re-implemented on a shared back-buffer —
+    the ported apps compiled unchanged.
+  * The app pack lives after the SmolFS data area (LBA 18561) on a
+    disk and after the kernel on the CD; Setup installs it; an ATAPI
+    reader fetches it from the CD.
+  * Kernel shrinks from 352 KiB to 316 KiB.
+
+v3.3 — a real installer
+------------------------
+  * smolos.iso is now an installer CD. Booting it runs SmolOS Setup
+    (blue text-mode setup): it partitions the first IDE disk, writes
+    the master boot record, stage2 and the kernel (CRC-checked copy
+    from memory, every sector read back and compared), formats the
+    SmolFS file system, copies the starter documents and reboots.
+    Repair mode rewrites the boot code and kernel and keeps your
+    files. ESC runs SmolOS from the CD without installing.
+  * First start after Setup asks for a computer name, your name and a
+    password (setup.cfg on the disk); the Welcome screen then checks
+    the password. System Information shows the computer name.
+  * El Torito CD boot fixed: stage1 reserves the boot info table and
+    both stages compute sectors from the device's sector size, so the
+    same bytes boot from a 2048-byte-sector CD and a 512-byte-sector
+    disk. Disk layout is now 2048-byte aligned: stage2 at byte 2048,
+    kernel at byte 34816 (was 512 / 33280). The SmolFS partition is
+    unchanged (LBA 2048).
+  * The bootloaders keep all run-time state in scratch memory, so the
+    copies Setup installs are byte-identical to the build.
+  * Same desktop and apps as v3.2.
+
+v3.2 — real kernel heap
+------------------------
+  * kfree works. The bump allocator (whose kfree was a no-op, so every
+    closed app leaked its state and Paint leaked 576 KiB per open) is
+    replaced by src/kernel/kheap.c: 16 size-class free lists carved
+    from 64 KiB arenas, large blocks (> 4 KiB) taken from and returned
+    to the PMM, 32-byte block headers with address-keyed front guards
+    and an 8-byte trailer guard, 0xDD poison on free, zero-fill on
+    allocation, per-class and per-call-site leak counters, krealloc
+    and ksize.
+  * Misuse is detected and survived, never trusted: double free,
+    foreign pointer, buffer overflow (on free and by the walker),
+    write after free (poison check), free-list corruption. Each is
+    counted and logged on serial with the caller address.
+  * New shell command `heap` (summary), `heap classes`, `heap leaks`
+    (live blocks by allocation site), `heap check` (deep walk). The
+    watchdog heartbeat now runs a light integrity walk every 30 s and
+    prints live block and fault counts.
+  * Dialog completion callbacks are bound to the owner window's
+    handler as well as its state pointer (freed state addresses are
+    now recycled).
+  * New host test tools/test_kheap.c (ASan/UBSan): 300 k random ops,
+    Paint-style churn, every detector exercised.
+  * Same desktop, apps and disk layout as v3.1.
+
+v3.1 — network path hardening
+------------------------------
+  * ARP cache can no longer be poisoned by unsolicited ARP or passive
+    IP learning (fill-only; rebinding needs a reply to our own request;
+    gateway slot never evicted; conflicts logged). IPv4 header checksum
+    verified, fragments dropped. ICMP echo not answered for non-unicast
+    sources. DNS replies validated by resolver IP, port, ID, QR, RCODE;
+    negative answers cached. DHCP lease time parsed, NAK handled,
+    backoff, lease expiry. Ping retried until ARP resolves. virtio-net
+    validates used-ring ids/addresses/lengths, TX double-free guarded.
+  * New host-side fuzzer tools/fuzz_netproto.c (ASan/UBSan) — 2.5 M
+    mutated frames, no findings on the shipped parsers.
+  * Same desktop, apps and disk layout as v3.0.
+
+v3.0 — classic-XP-style desktop + reliability sweep
+----------------------------------------------------
+  * The whole desktop is reskinned in the style of an early-2000s
+    "Luna" desktop: CC0 photo wallpaper of green hills (NOT the
+    copyrighted "Bliss"; see assets/README.md), blue rounded title
+    bars with a red close button, blue-gradient taskbar with a green
+    start button and tray clock, two-column Start menu with user
+    picture and cascading submenus, "Welcome" login screen, beige
+    dialogs, white context menu, blue screen on panic. All icons are
+    drawn procedurally (tools/gen_icons.py).
+
+  * Kernel fixes: atomic sched_yield (a PIT tick mid-switch could
+    save one task's stack pointer into another's slot), deferred
+    task-stack release, 32 KiB task stacks, syscalls on a trap gate
+    (SYS_READ used to halt the machine), bounded + tear-free RTC reads
+    with correct 12-hour handling, ATA locking/range-check/abort +
+    PIT-independent timeout, SmolFS bitmap-failure and superblock
+    geometry safety, fs_write reports disk-full instead of losing the
+    file, spurious IRQ 7/15, safe i8042 mouse init, volatile mouse
+    state + virtio rings, unbounded ksnprintf, watchdog that sees a
+    wedged desktop.
+
+  * Window manager: context menu actually painted, no stale drag into
+    freed windows, cursor kept on partial repaints, mouse-move events,
+    10th desktop icon visible, dialogs ignore right-click, prompt
+    callbacks can't run into a closed app.
+
+  * ~40 app fixes (Maze stack overflow, Explorer deleting the wrong
+    file, Volume divide-by-zero panic, Notepad menu wiping the buffer,
+    WordPad drawing over other windows, Tetris/Snake/Breakout/
+    Calculator/Clock/Music Box/Paint/Solitaire/Task Manager/Network/
+    PCI Inspector/Hex View/Files/Control Panel/shell). See
+    versions/v3.0/changes.md.
+
+  * On-disk layout, partition table and bootloaders unchanged.
+
+v1.3 — kernel-only release
+--------------------------
+  * P1: stage2 walks INT 15h E820 and passes the BIOS memory map to
+        the kernel. PMM consumes the real map: PCI MMIO holes / ACPI /
+        reserved regions stay reserved, no longer handed out to apps.
+        Falls back to the v1.2 flat-1-GiB assumption if the BIOS
+        doesn't supply a map.
+
+  * P2: include/smolos/version.h is now the single source of truth
+        for the version string. Boot banner, About, Help, terminal
+        'ver', shell 'ver', and the ISO/IMG filename all read from
+        the same macros.
+
+  * P3: ships two artefacts side by side:
+          - smolos.iso (bootable demo CD; ramfs fallback, clearly
+            labelled in the boot banner and Explorer status bar)
+          - smolos.img (writable raw image, SmolFS pre-formatted on
+            the host with a starter file set)
+        new host tools: tools/mkfs.smolfs, tools/fsck.smolfs.
+        new make target: smolfs-format.
+
+  * P4: shell + GUI commands. dir/ls, type/cat, copy/cp, mkdir, rm/del,
+        touch, cd, pwd, stat, hexdump in both the kernel terminal pane
+        and the windowed Terminal app. Explorer double-click now
+        dispatches to Notepad for text and HexView for binary
+        (90%-printable-ASCII heuristic).
+
+  * P5: stage2 now prints a structured diagnostic on disk-read
+        failure (drive, lba, count, ah, retry) instead of just the
+        AH status byte.
+
+  * P6: text-mode VGA fallback. If every VBE LFB mode fails, stage2
+        sets INT 10h text mode 0x03 and signals the kernel via a
+        boot_info flag. The kernel skips splash / login / WM and runs
+        a polled-keyboard recovery shell on the boot stack.
+
+  * P7: kernel panic now dumps RAX..R15, RIP, RFLAGS, CR0/CR2/CR3/CR4,
+        CS/SS, exception error code, an RBP backtrace (or top-16 RSP
+        with a code-address heuristic), and 16 bytes at RIP. Renders
+        in both VESA and text-fallback modes. Ctrl+Alt+Del actually
+        works (direct PS/2 polling, no IRQ infrastructure required).
+
+  * P8: dropped misleading branding. 'Microsoft(R) SmolDOS' /
+        '(C)Copyright Oliver 1985-2026.' / 'MS-DOS Prompt' /
+        '32 GiB host disk minimum spec' / 'Ubuntu Edition' all gone.
+        Renamed to 'Command Prompt' / 'Desktop Edition' / '(C) 2026
+        Oliver'. Login screen now reads '(demo build - any password
+        accepted)'.
+
+  * P9: README.TXT, VERSION.TXT, BOOT.TXT, LICENSE.TXT, and
+        CHANGELOG.TXT shipped in the ISO root.
+
+
+Earlier releases
+----------------
+v1.2 — kernel stability hardening (kwatchdog, stack canaries, dirty
+       SmolFS detection + lightweight fsck, ATA timeouts, recoverable
+       kernel-mode faults).
+v1.1 — Pi-hole edition with real blocklist and tighter disk image.
+v1.0 — Ubuntu-Edition reskin, 1 GiB PMM, 8 MiB SmolFS, virtio-net,
+       ring-3 isolation.
+v0.4 — full source tree shipped, BUILD.md mandate.
+v0.3 / v0.2 / v0.1 — early kernel work.
