@@ -36,7 +36,14 @@ static int tx_wait(void) {
     return 0;
 }
 
+#ifndef PIHOLE_BUILD
+extern void klog_putc(char c);              // v5.5: sysstat.c keeps the log in memory too
+#endif
+
 void serial_putc(char c) {
+#ifndef PIHOLE_BUILD
+    klog_putc(c);
+#endif
     if (c == '\n') {
         if (tx_wait()) outb(COM1, '\r');
     }

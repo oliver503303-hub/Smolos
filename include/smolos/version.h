@@ -9,8 +9,8 @@
 #define SMOLOS_VERSION_H
 
 #define SMOLOS_VERSION_MAJOR 5
-#define SMOLOS_VERSION_MINOR 4
-#define SMOLOS_VERSION_STR   "5.4"
+#define SMOLOS_VERSION_MINOR 5
+#define SMOLOS_VERSION_STR   "5.5"
 #define SMOLOS_BUILD_DATE    __DATE__
 
 // Convenience strings used by various banners. Keep them centralised so
@@ -18,6 +18,7 @@
 #define SMOLOS_NAME            "SmolOS"
 #define SMOLOS_EDITION_DESKTOP "Desktop Edition"
 #define SMOLOS_EDITION_PIHOLE  "Pi-hole Edition"
+#define SMOLOS_EDITION_SERVER  "Server"            // v5.5: "SmolOS Server"
 #define SMOLOS_THEME_NAME      "classic-XP-style (Luna-inspired) desktop"
 #define SMOLOS_VERSION_TAG     "v" SMOLOS_VERSION_STR
 

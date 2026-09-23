@@ -461,6 +461,10 @@ void        setup_run(const boot_info_t *bi);
 int         setup_first_boot(void);             // loads setup.cfg; 1 = run setup_oobe
 void        setup_oobe(char *user_out, int user_max);   // makes the first Administrator (users.c)
 const char *setup_computer_name(void);
+int         setup_desktop_on(void);             // v5.5: 1 = the desktop runs on the computer's own screen
+int         setup_set_desktop(int on);          // Administrators (Server edition)
+int         setup_name_valid(const char *name); // 1-15 letters, digits, '-'
+int         setup_set_computer_name(const char *name);   // Administrators; USERS_E* on errors
 // v5.4: the accounts and their passwords are in users.h
 
 #endif

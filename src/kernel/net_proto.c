@@ -119,6 +119,17 @@ static int      g_dhcp_attempts;
 static uint64_t g_dhcp_lease_tick;          // tick at bind time
 static uint32_t g_dhcp_lease_secs;          // most-recent lease length, default 3600
 static int      g_link_was_up;              // last seen link_up() value
+#ifndef PIHOLE_BUILD
+// v5.5: a fixed address instead of DHCP, and a fallback address used when
+// no DHCP server has answered for a while (netcfg.c sets both from
+// C:\system\network.cfg). DHCP keeps asking while the fallback is in
+// use and takes over when a server answers.
+static int      g_fixed;                    // 1: g_ip.. are fixed, DHCP is off
+static uint32_t g_fb_ip, g_fb_mask;         // 0 = no fallback
+static uint32_t g_fb_after_ticks = 6000;    // 60 s without a lease
+static int      g_on_fallback;
+static uint64_t g_link_up_tick;
+#endif
 
 // ARP cache: 8 entries, round-robin eviction that never evicts the
 // gateway. Entries learned passively (from IP traffic or unsolicited
@@ -486,10 +497,16 @@ static void handle_ip(const uint8_t *frame, uint32_t flen) {
     if (ntohs(ip->flags_frag) & 0x3FFF) return;
 
     uint32_t dst = ntohl(ip->dst);
+#ifndef PIHOLE_BUILD
+    // v5.5: mDNS (224.0.0.251, UDP only) for the <name>.local responder
+    if (dst == 0xE00000FB && ip->proto != IP_PROTO_UDP) return;
+    if (g_ip && dst != g_ip && dst != 0xFFFFFFFF && dst != 0xE00000FB) return;
+#else
     if (g_ip && dst != g_ip && dst != 0xFFFFFFFF) {
         // Not for us and not a broadcast.
         return;
     }
+#endif
 
     // Passive ARP learning. If the source IP is on our subnet, drop the
     // sender's MAC into the ARP cache so a reactive responder (the
@@ -723,6 +740,14 @@ static void handle_dhcp_reply(const uint8_t *upayload, uint32_t plen) {
             // and any in-flight conversation are stale. Rebind cleanly.
             for (int i = 0; i < ARP_N; i++) g_arp[i].valid = 0;
         }
+#ifndef PIHOLE_BUILD
+        if (g_fixed) return;                          // switched to a fixed address meanwhile
+        if (g_on_fallback) {
+            kprintf("[net] a DHCP server answered: leaving the fallback address\n");
+            g_on_fallback = 0;
+            for (int i = 0; i < ARP_N; i++) g_arp[i].valid = 0;
+        }
+#endif
         g_ip      = yiaddr;
         g_netmask = subnet;
         g_gateway = router;
@@ -890,6 +915,10 @@ uint32_t net_dns_ip(void)     { return g_dns; }
 const char *net_status_str(void) {
     if (!net_present()) return "no NIC";
     if (!net_link_up()) return "no link";
+#ifndef PIHOLE_BUILD
+    if (g_fixed) return "online (fixed address)";
+    if (g_on_fallback) return "online (fallback address, no DHCP server)";
+#endif
     switch (g_dhcp_state) {
         case 0: return "DHCP init";
         case 1: return "DHCP discover";
@@ -898,6 +927,63 @@ const char *net_status_str(void) {
     }
     return "?";
 }
+
+#ifndef PIHOLE_BUILD
+// v5.5 (netcfg.c): ip 0 = back to DHCP.
+void net_set_fixed(uint32_t ip, uint32_t mask, uint32_t gw, uint32_t dns) {
+    uint64_t fl = irq_save_cli();
+    for (int i = 0; i < ARP_N; i++) g_arp[i].valid = 0;
+    if (ip) {
+        g_fixed = 1; g_on_fallback = 0;
+        g_ip = ip; g_netmask = mask; g_gateway = gw; g_dns = dns;
+        g_dhcp_state = 0;
+    } else {
+        int was = g_fixed;
+        g_fixed = 0;
+        if (was) { g_ip = g_netmask = g_gateway = g_dns = 0; g_on_fallback = 0; }
+        g_dhcp_state = 0; g_dhcp_xid = rand32(); g_dhcp_attempts = 0; g_dhcp_last_send_tick = 0;
+        g_link_up_tick = pit_ticks();
+    }
+    irq_restore(fl);
+}
+void net_set_fallback(uint32_t ip, uint32_t mask, uint32_t after_secs) {
+    uint64_t fl = irq_save_cli();
+    if (g_on_fallback && (ip != g_fb_ip || mask != g_fb_mask)) {   // move to the new one (or none)
+        g_ip = ip; g_netmask = mask;
+        if (!ip) { g_on_fallback = 0; g_gateway = g_dns = 0; }
+    }
+    g_fb_ip = ip; g_fb_mask = mask;
+    if (after_secs) g_fb_after_ticks = after_secs * 100;
+    irq_restore(fl);
+}
+// 0 none, 1 DHCP, 2 fixed, 3 fallback
+uint32_t net_addr_source(void) {
+    if (!g_ip) return 0;
+    return g_fixed ? 2 : g_on_fallback ? 3 : 1;
+}
+
+// v5.5: one UDP datagram to a multicast group (mDNS), TTL 255 as RFC 6762 asks.
+int net_send_udp_mcast(uint32_t group, uint16_t sport, uint16_t dport, const void *data, uint16_t len) {
+    if (len > 1400 || !g_ip || !net_present()) return -1;
+    uint8_t buf[14 + 20 + 8 + 1400];
+    uint8_t mac[6] = { 0x01, 0x00, 0x5E, (uint8_t)((group >> 16) & 0x7F), (uint8_t)(group >> 8), (uint8_t)group };
+    eth_build(buf, mac, ETH_TYPE_IP);
+    ip_hdr_t  *ip  = (ip_hdr_t *)(buf + 14);
+    udp_hdr_t *udp = (udp_hdr_t *)(buf + 14 + 20);
+    memcpy(buf + 14 + 20 + 8, data, len);
+    udp->src_port = htons(sport);
+    udp->dst_port = htons(dport);
+    udp->length   = htons((uint16_t)(8 + len));
+    udp->check    = 0;
+    udp->check    = htons(cksum16(udp, 8 + len, pseudo_sum(g_ip, group, IP_PROTO_UDP, (uint16_t)(8 + len))));
+    if (udp->check == 0) udp->check = 0xFFFF;
+    ip_build(ip, IP_PROTO_UDP, g_ip, group, (uint16_t)(8 + len));
+    ip->ttl = 255;
+    ip->check = 0;
+    ip->check = htons(cksum16(ip, 20, 0));
+    return net_send_frame(buf, (uint32_t)(14 + 20 + 8 + len));
+}
+#endif
 
 int net_ping(uint32_t dest_ip) {
     if (!net_present() || !net_link_up() || !g_ip) return 0;
@@ -996,10 +1082,19 @@ void net_proto_tick(void) {
     if (link != g_link_was_up) {
         if (!link) {
             kprintf("[net] link down\n");
+#ifndef PIHOLE_BUILD
+            if (!g_fixed && (g_dhcp_state == 3 || g_on_fallback)) {
+                kprintf("[net] dropping the address (link lost)\n");
+                g_ip = g_netmask = g_gateway = g_dns = 0;
+                g_on_fallback = 0;
+            }
+            g_link_up_tick = 0;
+#else
             if (g_dhcp_state == 3) {
                 kprintf("[net] dropping DHCP lease (link lost)\n");
                 g_ip = g_netmask = g_gateway = g_dns = 0;
             }
+#endif
             g_dhcp_state = 0;
         } else {
             kprintf("[net] link up\n");
@@ -1012,6 +1107,17 @@ void net_proto_tick(void) {
     if (!link) return;
 
     uint64_t now = pit_ticks();
+#ifndef PIHOLE_BUILD
+    if (link && !g_link_up_tick) g_link_up_tick = now ? now : 1;
+    if (g_fixed) goto after_dhcp;
+    if (g_dhcp_state != 3 && g_dhcp_state != 4 && !g_on_fallback && g_fb_ip &&
+        now - g_link_up_tick > g_fb_after_ticks) {
+        g_ip = g_fb_ip; g_netmask = g_fb_mask; g_gateway = 0; g_dns = 0;
+        g_on_fallback = 1;
+        char ips[24]; net_ip_str(g_ip, ips, sizeof(ips));
+        kprintf("[net] no DHCP server answered: using the fallback address %s\n", ips);
+    }
+#endif
 
     // DHCP state machine. PIT @ 100 Hz, so 200 ticks = 2 s.
     // States: 0 init, 1 discover sent, 2 request sent (offer phase),
@@ -1058,6 +1164,9 @@ void net_proto_tick(void) {
         }
     }
 
+#ifndef PIHOLE_BUILD
+after_dhcp:
+#endif
     // Ping: re-send while ARP was unresolved (every 200 ms), time out
     // 3 s after the echo actually left.
     if (g_ping_outstanding && !g_ping_sent && now - g_ping_retry_tick >= 20) {

@@ -4,3 +4,6 @@ __pycache__/
 *.pyc
 build-pihole/
 build-test/
+build-server/
+build-check/
+build-check-pi/

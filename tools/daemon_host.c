@@ -36,6 +36,7 @@
 #include "plat.h"
 #include "../src/kernel/acc.c"          // the kernel's access rules, unchanged
 
+typedef struct { uint32_t uid; int32_t admin, has_password, has_share_password; char name[32]; char home[64]; } smol_host_userinfo_t;
 static const char *root(void) { const char *r = getenv("SMOL_ROOT"); return r && *r ? r : "./hostroot"; }
 static void hpath(const char *p, char *out, size_t cap) { snprintf(out, cap, "%s%s", root(), p); }
 
@@ -47,6 +48,7 @@ static uint32_t g_cur_uid = PLAT_UID_SYSTEM;
 static void load_accounts(void) {
     if (g_nacct >= 0) return;
     g_nacct = 0;
+    if (getenv("SMOL_NOACCOUNTS")) return;          // v5.5: a new server, not set up yet
     const char *e = getenv("SMOL_USERS");
     char buf[1024];
     snprintf(buf, sizeof(buf), "%s", e && *e ? e : "tester:secret:admin:sharepass1");
@@ -182,13 +184,16 @@ long plat_shell(const char *line, char *out, size_t cap, char *cwd) {
     else if (!strncmp(line, "cd ", 3)) { snprintf(cwd, 260, "/%s", line + 3); n = 0; }
     else if (!strcmp(line, "big")) { for (n = 0; n < 20000 && (size_t)n + 1 < cap; n++) out[n] = (n % 64 == 63) ? '\n' : (char)('a' + n % 26); }
     else if (!strcmp(line, "clear")) n = snprintf(out, cap, "\x1b[2J\x1b[H");
+    else if (!strcmp(line, "net config")) n = snprintf(out, cap, "mode=dhcp\ncfg_ip=\ncfg_mask=\ncfg_gateway=\ncfg_dns=\nfallback=192.168.1.250/24\nmdns=1\nmdns_name=hosttest.local\nsource=dhcp\nip=127.0.0.1\nmask=255.0.0.0\ngateway=\ndns=\nmac=52:54:00:12:34:56\nlink=1\nstatus=online\n");
+    else if (!strcmp(line, "services config")) n = snprintf(out, cap, "icmp=1\nicmp_status=answering ping\nhttp=0\nhttp_status=off\nhttps=0\nhttps_status=off\nntp=0\nntp_status=off\nntp_server=pool.ntp.org\nsmb=0\nsmb_status=off\nssh=0\nssh_status=off\nwebadmin=1\nwebadmin_status=on\ntz=0\n");
     else n = snprintf(out, cap, "unknown command: %s (try 'help')\n", line);
     if (n > (long)cap) n = (long)cap;
     return n;
 }
+static char g_computer[32] = "HOSTTEST";
 void plat_identity(plat_identity_t *id) {
     memset(id, 0, sizeof(*id));
-    strcpy(id->computer, "HOSTTEST");
+    strcpy(id->computer, g_computer);
     load_accounts();
     int k = (int)g_cur_uid - 1000;
     if (k >= 0 && k < g_nacct) { snprintf(id->user, sizeof(id->user), "%s", g_acct[k].name); id->has_password = g_acct[k].pw[0] != 0; }
@@ -196,10 +201,140 @@ void plat_identity(plat_identity_t *id) {
     id->entropy_ready = 1;
 }
 void plat_status(const char *text) { fprintf(stderr, "[status] %s\n", text); }
+// v5.5: a host stand-in for the kernel's log ring (SYS_KLOG): what the
+// daemon logs, as "ticks TAB [tag] text" lines
+static char g_klog[64 * 1024];
+static uint64_t g_klog_head;
+static void klog_add(const char *text) {
+    char line[400];
+    int n = snprintf(line, sizeof(line), "%lu\t[webadmind] %s\n", (unsigned long)(plat_ms() / 10), text);
+    if (n < 0) return;
+    if (n >= (int)sizeof(line)) n = (int)sizeof(line) - 1;
+    for (int i = 0; i < n; i++) { g_klog[g_klog_head % sizeof(g_klog)] = line[i]; g_klog_head++; }
+}
 void plat_log(const char *fmt, ...) {
+    char b[300];
     va_list ap; va_start(ap, fmt);
-    fprintf(stderr, "[log] "); vfprintf(stderr, fmt, ap); fprintf(stderr, "\n");
+    vsnprintf(b, sizeof(b), fmt, ap);
     va_end(ap);
+    fprintf(stderr, "[log] %s\n", b);
+    klog_add(b);
+}
+long plat_klog(uint64_t *pos, char *buf, size_t cap) {
+    uint64_t head = g_klog_head, p = *pos, oldest = head > sizeof(g_klog) ? head - sizeof(g_klog) : 0;
+    if (p > head) p = head;
+    if (p < oldest) { p = oldest; while (p < head && g_klog[p % sizeof(g_klog)] != '\n') p++; if (p < head) p++; }
+    size_t n = (size_t)(head - p), whole = 0;
+    if (n > cap) n = cap;
+    for (size_t i = 0; i < n; i++) { buf[i] = g_klog[(p + i) % sizeof(g_klog)]; if (buf[i] == '\n') whole = i + 1; }
+    *pos = p + whole;
+    return (long)whole;
+}
+void plat_stats(plat_stats_t *s) {
+    memset(s, 0, sizeof(*s));
+    uint64_t t = plat_ms() / 10;
+    s->ticks = t; s->idle_ticks = t - t / 7;
+    s->net_rx_bytes = t * 1500; s->net_tx_bytes = t * 900; s->net_rx_packets = t * 2; s->net_tx_packets = t;
+    s->disk_read_sectors = t * 3; s->disk_write_sectors = t; s->disk_reads = t / 2; s->disk_writes = t / 4;
+    s->mem_total = 1024ull << 20; s->mem_free = 900ull << 20; s->heap_used = 3u << 20; s->heap_total = 16u << 20;
+    s->vol_total = plat_disk_total(); s->vol_free = plat_disk_free();
+    s->procs = 4; s->tasks = 9; s->tcp_conns = 2; s->tcp_listen = 2;
+    s->ip = 0x7F000001; s->mask = 0xFF000000; s->addr_source = 1; s->link_up = 1; s->edition = 1;
+    s->boot_unix = (uint64_t)time(0) - t / 100;
+    snprintf(s->cpu, sizeof(s->cpu), "Host test CPU");
+}
+// SYS_ACCOUNT on the host accounts (same checks as the kernel)
+static int host_is_admin(void) {
+    if (g_cur_uid == PLAT_UID_SYSTEM) return 1;
+    int k = (int)g_cur_uid - 1000;
+    return k >= 0 && k < g_nacct && g_acct[k].admin;
+}
+static int host_name_ok(const char *n) {
+    size_t l = strlen(n);
+    if (l < 1 || l > 20) return 0;
+    for (size_t i = 0; i < l; i++) { char c = n[i]; if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-')) return 0; }
+    return n[0] != '.' && n[0] != '-';
+}
+static int host_admins(void) { int n = 0; for (int i = 0; i < g_nacct; i++) n += g_acct[i].admin; return n; }
+long plat_account(int op, const char *a, const char *b, const char *c, long n) {
+    load_accounts();
+    int i = a && op != 7 ? acct_find(a) : -1;
+    switch (op) {
+    case 0:                                           // SETUP
+        if (g_cur_uid != PLAT_UID_SYSTEM) return -3;
+        if (g_nacct > 0) return -5;
+        if (!host_name_ok(a) || !b || !b[0] || !c || !c[0] || strlen(c) > 15) return -4;
+        memset(&g_acct[0], 0, sizeof(g_acct[0]));
+        snprintf(g_acct[0].name, sizeof(g_acct[0].name), "%s", a);
+        snprintf(g_acct[0].pw, sizeof(g_acct[0].pw), "%s", b);
+        g_acct[0].admin = 1; g_nacct = 1;
+        snprintf(g_computer, sizeof(g_computer), "%s", c);
+        return 1000;
+    case 1:                                           // ADD
+        if (!host_is_admin()) return -3;
+        if (!host_name_ok(a) || !b) return -4;
+        if (i >= 0) return -5;
+        if (g_nacct >= 16) return -8;
+        memset(&g_acct[g_nacct], 0, sizeof(g_acct[0]));
+        snprintf(g_acct[g_nacct].name, sizeof(g_acct[0].name), "%s", a);
+        snprintf(g_acct[g_nacct].pw, sizeof(g_acct[0].pw), "%s", b);
+        g_acct[g_nacct].admin = n == 1;
+        return 1000 + g_nacct++;
+    case 2:                                           // REMOVE (the host keeps uids by shifting: fine for tests)
+        if (!host_is_admin()) return -3;
+        if (i < 0) return -9;
+        if (1000u + (uint32_t)i == g_cur_uid) return -10;
+        if (g_acct[i].admin && host_admins() <= 1) return -6;
+        for (int k = i; k < g_nacct - 1; k++) g_acct[k] = g_acct[k + 1];
+        g_nacct--;
+        return 0;
+    case 3:                                           // TYPE
+        if (!host_is_admin()) return -3;
+        if (i < 0) return -9;
+        if (!n && g_acct[i].admin && host_admins() <= 1) return -6;
+        g_acct[i].admin = n == 1;
+        return 0;
+    case 4:                                           // PASSWORD
+        if (i < 0) return -9;
+        if (1000u + (uint32_t)i != g_cur_uid && !host_is_admin()) return -3;
+        if (1000u + (uint32_t)i == g_cur_uid && g_acct[i].pw[0] && strcmp(b ? b : "", g_acct[i].pw)) return -1;
+        snprintf(g_acct[i].pw, sizeof(g_acct[i].pw), "%s", c ? c : "");
+        return 0;
+    case 5:                                           // SHAREPW
+        if (i < 0) return -9;
+        if (1000u + (uint32_t)i != g_cur_uid && !host_is_admin()) return -3;
+        if (b && b[0] && strlen(b) < 8) return -4;
+        snprintf(g_acct[i].share, sizeof(g_acct[i].share), "%s", b ? b : "");
+        return 0;
+    case 6: return host_is_admin() ? 0 : -3;          // WWW
+    case 7: {                                         // AT
+        if (n < 0 || n >= g_nacct) return 1;
+        smol_host_userinfo_t *u = (smol_host_userinfo_t *)(void *)a;
+        memset(u, 0, sizeof(*u));
+        u->uid = 1000u + (uint32_t)n; u->admin = g_acct[n].admin; u->has_password = g_acct[n].pw[0] != 0;
+        u->has_share_password = g_acct[n].share[0] != 0;
+        snprintf(u->name, sizeof(u->name), "%s", g_acct[n].name);
+        return 0;
+    }
+    case 8: return g_nacct == 0 ? 1 : 0;              // STATE
+    case 9:                                           // HOSTNAME
+        if (!host_is_admin()) return -3;
+        if (!a || !a[0] || strlen(a) > 15) return -4;
+        snprintf(g_computer, sizeof(g_computer), "%s", a);
+        return 0;
+    }
+    return -22;
+}
+int plat_user_at(int i, plat_user_t *u) {
+    smol_host_userinfo_t k;
+    memset(&k, 0, sizeof(k));
+    long r = plat_account(7, (const char *)(void *)&k, 0, 0, i);
+    if (r != 0) return r > 0 ? 1 : (int)r;
+    memset(u, 0, sizeof(*u));
+    u->uid = k.uid; u->admin = k.admin; u->has_password = k.has_password; u->has_share_password = k.has_share_password;
+    snprintf(u->name, sizeof(u->name), "%s", k.name);
+    snprintf(u->home, sizeof(u->home), "/Users/%s", u->name);
+    return 0;
 }
 void plat_time_str(char *out, size_t cap) {
     time_t t = time(0); struct tm tm; localtime_r(&t, &tm);

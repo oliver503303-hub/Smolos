@@ -409,6 +409,11 @@ void sched_yield(void) {
 
 void sched_tick(void) {
     if (!g_started) return;
+#ifndef PIHOLE_BUILD
+    // v5.5: CPU use for the resource graphs = ticks that found the idle task running
+    extern void sysstat_idle_tick(void);
+    if (g_current >= 0 && !strcmp(g_tasks[g_current].name, "idle")) sysstat_idle_tick();
+#endif
     sched_yield();
 }
 

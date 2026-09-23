@@ -21,7 +21,16 @@
 #include "wm.h"
 #include "cmdshell.h"
 #include "users.h"
+#include "netcfg.h"
 #include "smolos/version.h"
+
+extern int system_shutdown(int reboot);                 // shutdown.c (v5.5)
+extern int64_t klog_read(uint64_t *pos, char *out, uint64_t cap);   // sysstat.c
+#ifdef SERVER_BUILD
+#define EDITION_NAME "Server"
+#else
+#define EDITION_NAME SMOLOS_EDITION_DESKTOP
+#endif
 
 #define CMD_COLS 96
 
@@ -82,6 +91,21 @@ static int t_copy(const char *from, const char *to) {
 static cmd_ctx_t *g_heap_sink;
 static void t_heap_line(const char *line) { if (g_heap_sink) cmd_out(g_heap_sink, line); }
 
+// v5.5: "2026-09-23" / "20:15[:00]": up to max numbers split by sep;
+// returns how many, or -1 when something else is in the text.
+static int t_nums(const char *q, char sep, int *v, int max) {
+    int k = 0;
+    while (*q && k < max) {
+        int d = 0, x = 0;
+        while (*q >= '0' && *q <= '9' && d < 4) { x = x * 10 + (*q++ - '0'); d++; }
+        if (!d) return -1;
+        v[k++] = x;
+        if (*q == sep) q++;
+        else if (*q) return -1;
+    }
+    return *q ? -1 : k;
+}
+
 // bounded strcat (the kernel has no strncat)
 static void t_cat(char *dst, size_t cap, const char *src) {
     size_t l = strlen(dst);
@@ -133,7 +157,12 @@ static void run_locked(cmd_ctx_t *c, char *line) {
                 "commands: help clear ls dir cd pwd cat type cp copy mv ren\n"
                 "          write touch rm del mkdir rmdir stat hexdump df\n"
                 "          ps kill uptime ver echo free heap date whoami hostname\n"
-                "          users netstat services ntp ntpserver web [restart]");
+                "          users netstat services ntp ntpserver web [restart]\n"
+                "          net timezone log shutdown restart"
+#ifdef SERVER_BUILD
+                " desktop"
+#endif
+                );
         if (c->remote) cmd_out(c, "          exit (ends this session)");
         else cmd_out(c, "          open run [list]");
         cmd_out(c, "heap [classes|leaks|check]  kernel heap stats");
@@ -158,7 +187,84 @@ static void run_locked(cmd_ctx_t *c, char *line) {
         }
         if (users_demo()) cmd_out(c, "  (no accounts made yet: this is the built-in one)");
     } else if (!strcmp(argv[0], "hostname")) {
-        cmd_out(c, setup_computer_name());
+        // v5.5: `hostname <name>` renames the computer (Administrators)
+        if (argc >= 2) {
+            int r = setup_set_computer_name(argv[1]);
+            if (r == USERS_EDENIED) cmd_out(c, DENIED);
+            else if (r == USERS_EINVAL) cmd_out(c, "use 1 to 15 letters, digits or '-' (not first or last)");
+            else if (r < 0) cmd_out(c, "could not save C:\\system\\setup.cfg");
+            else cmd_out(c, "saved: the new name is used from now on");
+        } else cmd_out(c, setup_computer_name());
+    } else if (!strcmp(argv[0], "net")) {
+        netcfg_command(c, argc, argv);                    // v5.5 (netcfg.c)
+    } else if (!strcmp(argv[0], "shutdown") || !strcmp(argv[0], "restart")) {
+        // v5.5: stops the services and programs, then turns off / restarts
+        int r = system_shutdown(argv[0][0] == 'r');
+        cmd_out(c, r < 0 ? DENIED : argv[0][0] == 'r' ? "restarting..." : "shutting down...");
+    } else if (!strcmp(argv[0], "desktop")) {
+#ifdef SERVER_BUILD
+        // v5.5: the desktop on this computer's own screen (off by default)
+        if (argc >= 2) {
+            int on = !strcmp(argv[1], "on") || !strcmp(argv[1], "1");
+            int r = setup_set_desktop(on);
+            if (r == USERS_EDENIED) { cmd_out(c, DENIED); return; }
+            if (r < 0) { cmd_out(c, "could not save C:\\system\\setup.cfg"); return; }
+            extern int srv_console_desktop_now(void);
+            if (on && srv_console_desktop_now() == 0) cmd_out(c, "the desktop is starting on the computer's screen");
+            else cmd_out(c, on ? "saved: the desktop is on" : "saved: the status page replaces the desktop after a restart");
+        } else cmd_out(c, setup_desktop_on() ? "the desktop is on (desktop off: after a restart only the status page)" : "the desktop is off (desktop on)");
+#else
+        cmd_out(c, "the Desktop Edition always shows its desktop");
+#endif
+    } else if (!strcmp(argv[0], "timezone")) {
+        // v5.5: minutes east of UTC; the clock keeps local time, NTP adds this
+        if (argc >= 2) {
+            const char *v = argv[1];
+            int m = 0, neg = 0, ok = 1;
+            if (!strcmp(v, "UTC") || !strcmp(v, "utc") || !strcmp(v, "0")) m = 0;
+            else {
+                if (*v == '+' || *v == '-') { neg = *v == '-'; v++; } else ok = 0;
+                int h = 0, mm = 0, d = 0;
+                while (*v >= '0' && *v <= '9' && d < 2) { h = h * 10 + (*v++ - '0'); d++; }
+                if (!d) ok = 0;
+                if (*v == ':') { v++; d = 0; while (*v >= '0' && *v <= '9' && d < 2) { mm = mm * 10 + (*v++ - '0'); d++; } if (d != 2 || mm > 59) ok = 0; }
+                if (*v) ok = 0;
+                m = h * 60 + mm;
+                if (neg) m = -m;
+            }
+            int r = ok ? services_set_tz(m) : -1;
+            if (r == SERVICES_EDENIED) cmd_out(c, DENIED);
+            else if (r < 0) cmd_out(c, "usage: timezone UTC | timezone +HH:MM | timezone -HH:MM  (-12:00 to +14:00)");
+            else cmd_out(c, "saved: the next time sync uses it");
+        } else {
+            int m = services_tz(); char b[48];
+            ksnprintf(b, sizeof(b), "UTC%c%02d:%02d", m < 0 ? '-' : '+', (m < 0 ? -m : m) / 60, (m < 0 ? -m : m) % 60);
+            cmd_out(c, b);
+        }
+    } else if (!strcmp(argv[0], "log")) {
+        // v5.5: the end of the system log (Administrators)
+        if (!users_caller_is_admin()) { cmd_out(c, DENIED); return; }
+        int want = 20;
+        if (argc >= 2) { want = 0; for (const char *q = argv[1]; *q >= '0' && *q <= '9' && want < 1000; q++) want = want * 10 + (*q - '0'); }
+        if (want < 1) want = 1;
+        if (want > 200) want = 200;
+        static char lb[65 * 1024];                        // the whole ring (64 KiB)
+        uint64_t pos = 0;
+        int64_t n = klog_read(&pos, lb, sizeof(lb) - 1);
+        if (n < 0) n = 0;
+        lb[n] = 0;
+        int64_t start = n;
+        for (int lines = 0; start > 0; start--)
+            if (lb[start - 1] == '\n' && start != n && ++lines >= want) break;
+        char *p = lb + start;
+        while (*p) {                                      // each line: ticks TAB text
+            char *nl = strchr(p, '\n');
+            if (nl) *nl = 0;
+            char *tab = strchr(p, '\t');
+            cmd_out(c, tab ? tab + 1 : p);
+            if (!nl) break;
+            p = nl + 1;
+        }
     } else if (c->remote && (!strcmp(argv[0], "open") || !strcmp(argv[0], "run"))) {
         cmd_out(c, "not available over the network: it starts a program on the desktop");
     } else if (!strcmp(argv[0], "ls") || !strcmp(argv[0], "dir")) {
@@ -277,7 +383,36 @@ static void run_locked(cmd_ctx_t *c, char *line) {
         }
         if (!n) cmd_out(c, "  (no listeners or connections)");
     } else if (!strcmp(argv[0], "services")) {
+#ifdef SERVER_BUILD
+        static const char *names[] = { "icmp", "http", "https", "ntp", "smb", "ssh", "webadmin" };
+        const int nnames = 7;
+#else
         static const char *names[] = { "icmp", "http", "https", "ntp", "smb", "ssh" };
+        const int nnames = 6;
+#endif
+        if (argc == 2 && !strcmp(argv[1], "config")) {
+            // v5.5: key=value lines for the web admin
+            for (int i = 0; i < nnames; i++) {
+                char b[200];
+                ksnprintf(b, sizeof(b), "%s=%d", names[i], services_get(names[i]) == 1); cmd_out(c, b);
+                ksnprintf(b, sizeof(b), "%s_status=%s", names[i], services_status(names[i])); cmd_out(c, b);
+                ksnprintf(b, sizeof(b), "%s_available=%d", names[i], services_available(names[i]) ? 1 : 0); cmd_out(c, b);
+            }
+            char b[120];
+            ksnprintf(b, sizeof(b), "ntp_server=%s", services_ntp_server()); cmd_out(c, b);
+            ksnprintf(b, sizeof(b), "tz=%d", services_tz()); cmd_out(c, b);
+            ksnprintf(b, sizeof(b), "www_editors=%d", users_www_editors()); cmd_out(c, b);
+            ksnprintf(b, sizeof(b), "desktop=%d", setup_desktop_on()); cmd_out(c, b);
+            return;
+        }
+        if (argc >= 3 && !strcmp(argv[1], "restart")) {
+            // v5.5: read a program's settings again (sshd, smbd, httpsd, webadmind)
+            if (!users_caller_is_admin()) { cmd_out(c, DENIED); return; }
+            if (services_get(argv[2]) != 1) { cmd_out(c, "that service is off (or unknown)"); return; }
+            services_restart(argv[2]);
+            cmd_out(c, "restarted");
+            return;
+        }
         if (argc >= 3 && !strcmp(argv[1], "ntpserver")) {
             int r = services_set_ntp_server(argv[2]);
             cmd_out(c, r == SERVICES_EDENIED ? DENIED : r < 0 ? "bad server name" : "saved");
@@ -291,13 +426,13 @@ static void run_locked(cmd_ctx_t *c, char *line) {
         } else if (argc == 2 && !strcmp(argv[1], "ntpserver")) {
             cmd_out(c, "usage: services ntpserver <host[:port]>");
         } else {
-            for (int i = 0; i < 6; i++) {
-                char b[160];
+            for (int i = 0; i < nnames; i++) {
+                char b[180];
                 int v = services_get(names[i]);
                 ksnprintf(b, sizeof(b), "  %s%s %s  %s", names[i], strlen(names[i]) < 4 ? " " : "", v ? "on " : "off", services_status(names[i]));
                 cmd_out(c, b);
             }
-            cmd_out(c, "  usage: services <name> on|off   |   ntp sync   |   ntpserver <host>");
+            cmd_out(c, "  usage: services <name> on|off | restart <name>  |  ntp sync  |  ntpserver <host>");
         }
     } else if (!strcmp(argv[0], "web")) {
         // v5.1: web hosting status / reload of C:\www\site.cfg
@@ -388,7 +523,7 @@ static void run_locked(cmd_ctx_t *c, char *line) {
         char vb[96];
         ksnprintf(vb, sizeof(vb),
                   "%s %s %s (build %s)",
-                  SMOLOS_NAME, SMOLOS_EDITION_DESKTOP, SMOLOS_VERSION_TAG,
+                  SMOLOS_NAME, EDITION_NAME, SMOLOS_VERSION_TAG,
                   SMOLOS_BUILD_DATE);
         cmd_out(c, vb);
     } else if (!strcmp(argv[0], "echo")) {
@@ -418,12 +553,26 @@ static void run_locked(cmd_ctx_t *c, char *line) {
         else                                kheap_dump(t_heap_line, KHEAP_DUMP_SUMMARY);
         g_heap_sink = 0;
     } else if (!strcmp(argv[0], "date")) {
-        uint64_t sec = pit_ticks() / 100;
+        // v5.5: the clock (local time); `date set YYYY-MM-DD HH:MM[:SS]` sets it
+        if (argc >= 4 && !strcmp(argv[1], "set")) {
+            if (!users_caller_is_admin()) { cmd_out(c, DENIED); return; }
+            int v[6] = { 0, 0, 0, 0, 0, 0 };
+            int ok = t_nums(argv[2], '-', v, 3) == 3 && t_nums(argv[3], ':', v + 3, 3) >= 2;
+            if (!ok || v[0] < 2000 || v[0] > 2099 || v[1] < 1 || v[1] > 12 || v[2] < 1 || v[2] > 31 || v[3] > 23 || v[4] > 59 || v[5] > 59) {
+                cmd_out(c, "usage: date set YYYY-MM-DD HH:MM[:SS]"); return;
+            }
+            rtc_time_t t = { 0 };
+            t.year = v[0]; t.month = v[1]; t.day = v[2]; t.hour = v[3]; t.minute = v[4]; t.second = v[5];
+            rtc_set_unix(rtc_unix(&t));
+            kprintf("[time] clock set by hand to %04d-%02d-%02d %02d:%02d:%02d\n", v[0], v[1], v[2], v[3], v[4], v[5]);
+            cmd_out(c, "clock set");
+            return;
+        }
+        rtc_time_t t; rtc_read(&t);
+        int m = services_tz();
         char b[64];
-        ksnprintf(b, sizeof(b), "%02u:%02u:%02u",
-                  (uint32_t)((sec / 3600) % 24),
-                  (uint32_t)((sec / 60) % 60),
-                  (uint32_t)(sec % 60));
+        ksnprintf(b, sizeof(b), "%04d-%02d-%02d %02d:%02d:%02d  (UTC%c%02d:%02d)", t.year, t.month, t.day, t.hour, t.minute, t.second,
+                  m < 0 ? '-' : '+', (m < 0 ? -m : m) / 60, (m < 0 ? -m : m) % 60);
         cmd_out(c, b);
     } else if (!strcmp(argv[0], "open") && argc >= 2) {
         extern void notepad_open_file(const char *);

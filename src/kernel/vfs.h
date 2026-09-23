@@ -57,6 +57,7 @@ typedef struct {
 void    vfs_init(void);                         // mount the disk volume or fall back to ramfs
 int     vfs_uses_disk(void);
 const char *vfs_volume_name(void);              // "FAT32 on IDE disk" / "ramfs"
+void     vfs_quiesce(void);           // v5.5: shutdown: no file operation after this
 uint64_t vfs_total_bytes(void);
 uint64_t vfs_free_bytes(void);
 

@@ -92,6 +92,9 @@ void vfs_init(void) {
 }
 
 int vfs_uses_disk(void) { return g_uses_disk; }
+// v5.5: before the power goes off: wait for the file operation in progress
+// (if any) and let no other start. Never returns the lock.
+void vfs_quiesce(void) { vlock(); }
 const char *vfs_volume_name(void) { return g_uses_disk ? "FAT32 on IDE disk" : "RAM disk (no disk found)"; }
 // v5.3: under the lock like everything else. The first fat_free_bytes()
 // after boot reads the whole FAT through the sector cache; unlocked, it

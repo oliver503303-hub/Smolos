@@ -14,4 +14,7 @@ int         services_set_ntp_server(const char *s);  // 0, -1 bad name, -3 denie
 int         services_icmp_enabled(void);
 int         services_save(void);
 const char *services_status(const char *name);   // one-line status for the applet
+void        services_stop_all(void);             // v5.5: a clean shutdown
+int         services_set_tz(int minutes);        // v5.5: time zone, minutes east of UTC; 0, -1 bad, -3 denied
+int         services_tz(void);
 #endif

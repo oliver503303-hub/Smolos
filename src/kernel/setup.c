@@ -563,8 +563,15 @@ void setup_run(const boot_info_t *bi) {
 // v5.4: the accounts live in users.c (C:\system\users.cfg). setup.cfg
 // keeps the computer name and the first-boot marker; the account fields
 // an older setup.cfg has are read once by users.c, to upgrade them.
+#ifdef SERVER_BUILD
+static char g_computer[32] = "SmolOS";      // v5.5: answers as smolos.local until setup names it
+#else
 static char g_computer[32] = "SMOLOS-PC";
+#endif
 static int  g_firstboot;
+#ifndef PIHOLE_BUILD
+static int  g_desktop;                      // v5.5 Server edition: 1 = the desktop on the computer's own screen
+#endif
 
 static void cfg_load(void) {
     char buf[512];
@@ -582,6 +589,9 @@ static void cfg_load(void) {
         const char *v = eq + 1;
         if (!strcmp(line, "firstboot")) g_firstboot = v[0] == '1';
         else if (!strcmp(line, "computer") && v[0]) { strncpy(g_computer, v, sizeof(g_computer) - 1); g_computer[sizeof(g_computer) - 1] = 0; }
+#ifndef PIHOLE_BUILD
+        else if (!strcmp(line, "desktop")) g_desktop = v[0] == '1';
+#endif
     }
     explicit_bzero(buf, sizeof(buf));
 }
@@ -591,12 +601,52 @@ const char *setup_computer_name(void) { return g_computer; }
 
 #ifndef PIHOLE_BUILD
 static int cfg_save(void) {
-    char buf[96];
-    ksnprintf(buf, sizeof(buf), "firstboot=0\ncomputer=%s\n", g_computer);
+    char buf[120];
+    ksnprintf(buf, sizeof(buf), "firstboot=0\ncomputer=%s\ndesktop=%d\n", g_computer, g_desktop);
     uint32_t old = cred_enter_system();
     int r = fs_write("/system/setup.cfg", buf, (uint32_t)strlen(buf));
     cred_leave(old);
     return r;
+}
+
+// v5.5: the Desktop Edition always shows its desktop; the Server edition
+// only when an Administrator turned it on (web admin > Hardware & Power,
+// or the Terminal's `desktop on`).
+int setup_desktop_on(void) {
+#ifdef SERVER_BUILD
+    return g_desktop;
+#else
+    return 1;
+#endif
+}
+int setup_set_desktop(int on) {
+    if (!users_caller_is_admin()) return USERS_EDENIED;
+    g_desktop = on ? 1 : 0;
+    return cfg_save() < 0 ? USERS_ESAVE : 0;
+}
+
+// v5.5: 1-15 letters, digits and '-' (a NetBIOS-sized name that is also a
+// valid host name), not starting or ending with '-'.
+int setup_name_valid(const char *n) {
+    int l = (int)strlen(n);
+    if (l < 1 || l > 15 || n[0] == '-' || n[l - 1] == '-') return 0;
+    for (int i = 0; i < l; i++) {
+        char c = n[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-')) return 0;
+    }
+    return 1;
+}
+int setup_set_computer_name(const char *name) {
+    if (!users_caller_is_admin()) return USERS_EDENIED;
+    if (!name || !setup_name_valid(name)) return USERS_EINVAL;
+    strncpy(g_computer, name, sizeof(g_computer) - 1);
+    g_computer[sizeof(g_computer) - 1] = 0;
+    g_firstboot = 0;
+    if (cfg_save() < 0) return USERS_ESAVE;
+    kprintf("[setup] computer name is now '%s'\n", g_computer);
+    extern void mdns_name_changed(void);
+    mdns_name_changed();
+    return 0;
 }
 
 // Three fields, Tab/Enter to move on, Enter on the last one finishes.

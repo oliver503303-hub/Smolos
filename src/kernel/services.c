@@ -14,9 +14,19 @@
 
 #define CFG_PATH "/system/services.cfg"
 
-static struct { int http, ntp, icmp, smb, ssh, https; char ntp_server[64]; int loaded; } g = { 0, 0, 1, 0, 0, 0, "pool.ntp.org", 0 };
+// v5.5: webadmin (the Server edition's web admin, user/daemons/webadmind)
+// is the one service that starts on: without it a new server cannot be
+// set up. The Desktop Edition does not include it.
+#ifdef SERVER_BUILD
+#define WEBADMIN_DEFAULT 1
+#else
+#define WEBADMIN_DEFAULT 0
+#endif
+static struct { int http, ntp, icmp, smb, ssh, https, webadmin; char ntp_server[64]; int loaded; } g = { 0, 0, 1, 0, 0, 0, WEBADMIN_DEFAULT, "pool.ntp.org", 0 };
 
 extern void ntp_set_enabled(int on);
+extern void ntp_set_tz(int minutes);
+extern int  ntp_tz(void);
 extern const char *ntp_status(void);
 
 static void parse(const char *text) {
@@ -33,6 +43,12 @@ static void parse(const char *text) {
                 else if (!strcmp(line, "smb")) g.smb = v[0] == '1';
                 else if (!strcmp(line, "ssh")) g.ssh = v[0] == '1';
                 else if (!strcmp(line, "https")) g.https = v[0] == '1';
+                else if (!strcmp(line, "webadmin")) g.webadmin = v[0] == '1';
+                else if (!strcmp(line, "tz")) {                    // v5.5: minutes east of UTC
+                    int neg = v[0] == '-', m = 0;
+                    for (const char *q = v + (v[0] == '-' || v[0] == '+'); *q >= '0' && *q <= '9' && m < 100000; q++) m = m * 10 + (*q - '0');
+                    if (m <= 14 * 60) ntp_set_tz(neg ? -m : m);
+                }
                 else if (!strcmp(line, "ntp_server") && v[0]) { strncpy(g.ntp_server, v, sizeof(g.ntp_server) - 1); g.ntp_server[sizeof(g.ntp_server) - 1] = 0; }
             }
             n = 0;
@@ -42,9 +58,9 @@ static void parse(const char *text) {
 }
 
 int services_save(void) {
-    char buf[256];
-    ksnprintf(buf, sizeof(buf), "# SmolOS network services (1 = on)\nicmp=%d\nhttp=%d\nhttps=%d\nntp=%d\nntp_server=%s\nsmb=%d\nssh=%d\n",
-              g.icmp, g.http, g.https, g.ntp, g.ntp_server, g.smb, g.ssh);
+    char buf[320];
+    ksnprintf(buf, sizeof(buf), "# SmolOS network services (1 = on)\nicmp=%d\nhttp=%d\nhttps=%d\nntp=%d\nntp_server=%s\nsmb=%d\nssh=%d\nwebadmin=%d\ntz=%d\n",
+              g.icmp, g.http, g.https, g.ntp, g.ntp_server, g.smb, g.ssh, g.webadmin, ntp_tz());
     uint32_t old = cred_enter_system();              // v5.4: the kernel's own file
     vfs_mkdir_p("/system");
     int r = vfs_write_file(CFG_PATH, buf, strlen(buf)) < 0 ? -1 : 0;
@@ -54,8 +70,8 @@ int services_save(void) {
 
 typedef struct { const char *svc, *exe; int pid; } daemon_t;
 // v5.2: https (the secure web server, user/daemons/httpsd)
-#define NDAEMONS 3
-static daemon_t g_daemons[NDAEMONS] = { { "ssh", "sshd", 0 }, { "smb", "smbd", 0 }, { "https", "httpsd", 0 } };
+#define NDAEMONS 4
+static daemon_t g_daemons[NDAEMONS] = { { "ssh", "sshd", 0 }, { "smb", "smbd", 0 }, { "https", "httpsd", 0 }, { "webadmin", "webadmind", 0 } };
 
 static daemon_t *daemon_of(const char *svc) {
     for (int i = 0; i < NDAEMONS; i++) if (!strcmp(g_daemons[i].svc, svc)) return &g_daemons[i];
@@ -88,6 +104,7 @@ static void apply(void) {
     daemon_apply(daemon_of("ssh"), g.ssh);
     daemon_apply(daemon_of("smb"), g.smb);
     daemon_apply(daemon_of("https"), g.https);
+    daemon_apply(daemon_of("webadmin"), g.webadmin);
 }
 
 // v5.1: settings of a daemon changed (Control Panel): start it again so
@@ -99,6 +116,11 @@ void services_restart(const char *name) {
     daemon_apply(d, 1);
 }
 
+// v5.5: stop every network service program (a clean shutdown).
+void services_stop_all(void) {
+    for (int i = 0; i < NDAEMONS; i++) daemon_apply(&g_daemons[i], 0);
+}
+
 void services_init(void) {
     web_ensure_files();                // C:\www with README.txt, site.cfg, 404.html (v5.1)
     char buf[512];
@@ -106,8 +128,8 @@ void services_init(void) {
     int64_t n = vfs_read_file(CFG_PATH, buf, sizeof(buf) - 1);
     cred_leave(old);
     if (n > 0) { buf[n] = 0; parse(buf); g.loaded = 1; }
-    kprintf("[services] icmp=%d http=%d https=%d ntp=%d (server %s) smb=%d ssh=%d%s\n",
-            g.icmp, g.http, g.https, g.ntp, g.ntp_server, g.smb, g.ssh, n > 0 ? "" : " [defaults: no services.cfg]");
+    kprintf("[services] icmp=%d http=%d https=%d ntp=%d (server %s) smb=%d ssh=%d webadmin=%d%s\n",
+            g.icmp, g.http, g.https, g.ntp, g.ntp_server, g.smb, g.ssh, g.webadmin, n > 0 ? "" : " [defaults: no services.cfg]");
     apply();
 }
 
@@ -118,6 +140,7 @@ int services_get(const char *name) {
     if (!strcmp(name, "smb")) return g.smb;
     if (!strcmp(name, "ssh")) return g.ssh;
     if (!strcmp(name, "https")) return g.https;
+    if (!strcmp(name, "webadmin")) return g.webadmin;
     return -1;
 }
 int services_available(const char *name) {
@@ -132,9 +155,10 @@ int services_set(const char *name, int on) {
     if (!strcmp(name, "http")) g.http = on;
     else if (!strcmp(name, "ntp")) g.ntp = on;
     else if (!strcmp(name, "icmp")) g.icmp = on;
-    else if (!strcmp(name, "smb") || !strcmp(name, "ssh") || !strcmp(name, "https")) {
+    else if (!strcmp(name, "smb") || !strcmp(name, "ssh") || !strcmp(name, "https") || !strcmp(name, "webadmin")) {
         if (!services_available(name)) return -2;       // program missing from the app pack
-        if (!strcmp(name, "smb")) g.smb = on; else if (!strcmp(name, "ssh")) g.ssh = on; else g.https = on;
+        if (!strcmp(name, "smb")) g.smb = on; else if (!strcmp(name, "ssh")) g.ssh = on;
+        else if (!strcmp(name, "https")) g.https = on; else g.webadmin = on;
     }
     else return -1;
     apply();
@@ -148,6 +172,14 @@ int services_set_ntp_server(const char *s) {
     return services_save();
 }
 int services_icmp_enabled(void) { return g.icmp; }
+// v5.5: the time zone, minutes east of UTC (-12:00 .. +14:00)
+int services_set_tz(int minutes) {
+    if (!users_caller_is_admin()) return SERVICES_EDENIED;
+    if (minutes < -12 * 60 || minutes > 14 * 60) return -1;
+    ntp_set_tz(minutes);
+    return services_save();
+}
+int services_tz(void) { return ntp_tz(); }
 const char *services_status(const char *name) {
     if (!strcmp(name, "http")) return httpd_status();
     if (!strcmp(name, "ntp")) return ntp_status();

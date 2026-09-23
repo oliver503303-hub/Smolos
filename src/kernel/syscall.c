@@ -563,6 +563,88 @@ static int64_t sys_identity(smol_identity_t *id) {
     return 0;
 }
 
+// v5.5: accounts for the web admin (and any program): each change runs
+// as the user the caller acts as, with the same checks as Control Panel >
+// User Accounts. SMOL_ACCT_SETUP makes the first Administrator of a new
+// Server edition; only SYSTEM (the web admin itself) may, and only while
+// no account exists.
+static int copy_ustr(const char *u, char *k, int cap) {
+    if (!u) { k[0] = 0; return 0; }
+    if (!ustr_ok(u, (uint64_t)cap)) return -1;
+    strncpy(k, u, (size_t)cap - 1); k[cap - 1] = 0;
+    return 0;
+}
+static int64_t sys_account(int op, const char *ua, const char *ub, const char *uc, int64_t n) {
+    char a[64], b[132], c[132];
+    int64_t r;
+    if (op == SMOL_ACCT_AT) {
+        smol_userinfo_t *out = (smol_userinfo_t *)(uintptr_t)ua;
+        if (!uok(out, sizeof(*out))) return -VFS_EINVAL;
+        user_info_t u;
+        if (n < 0 || !users_at((int)n, &u)) return 1;
+        smol_userinfo_t k;
+        memset(&k, 0, sizeof(k));
+        k.uid = u.uid; k.admin = u.admin; k.has_password = u.has_password; k.has_share_password = u.has_share_password;
+        strncpy(k.name, u.name, sizeof(k.name) - 1);
+        ksnprintf(k.home, sizeof(k.home), "C:\\Users\\%s", u.name);
+        *out = k;
+        return 0;
+    }
+    if (op == SMOL_ACCT_STATE) return users_damaged() ? 2 : users_demo() ? 1 : 0;
+    if (copy_ustr(ua, a, sizeof(a)) < 0 || copy_ustr(ub, b, sizeof(b)) < 0 || copy_ustr(uc, c, sizeof(c)) < 0) return -VFS_EINVAL;
+    uint32_t uid = a[0] ? users_find(a) : 0;
+    switch (op) {
+    case SMOL_ACCT_SETUP:
+        if (proc_uid(g_p) != ACC_UID_SYSTEM || cred_current() != ACC_UID_SYSTEM) { r = USERS_EDENIED; break; }
+        if (!users_demo()) { r = USERS_EEXIST; break; }
+        if (!setup_name_valid(c) || !b[0]) { r = USERS_EINVAL; break; }
+        r = users_first_account(a, b);
+        if (r > 0) {
+            int e = setup_set_computer_name(c);
+            if (e < 0) kprintf("[setup] WARN: the computer name '%s' was not saved: %s\n", c, users_strerror(e));
+            kprintf("[setup] set up from the web: computer '%s', Administrator '%s'\n", c, a);
+        }
+        break;
+    case SMOL_ACCT_ADD:      r = users_add(a, n == 1, b); break;
+    case SMOL_ACCT_REMOVE:   r = uid ? users_remove(uid, n == 1) : USERS_ENOUSER; break;
+    case SMOL_ACCT_TYPE:     r = uid ? users_set_admin(uid, n == 1) : USERS_ENOUSER; break;
+    case SMOL_ACCT_PASSWORD: r = uid ? users_set_password(uid, b, c) : USERS_ENOUSER; break;
+    case SMOL_ACCT_SHAREPW:  r = uid ? users_set_share_password(uid, b) : USERS_ENOUSER; break;
+    case SMOL_ACCT_WWW:      r = users_set_www_editors(n == 1); break;
+    case SMOL_ACCT_HOSTNAME: r = setup_set_computer_name(a); break;
+    default:                 r = -VFS_EINVAL; break;
+    }
+    explicit_bzero(b, sizeof(b)); explicit_bzero(c, sizeof(c));
+    return r;
+}
+
+static int64_t sys_stats(smol_stats_t *out) {
+    if (!uok(out, sizeof(*out))) return -VFS_EINVAL;
+    extern void sysstat_fill(smol_stats_t *s);
+    smol_stats_t *k = (smol_stats_t *)kmalloc(sizeof(*k));
+    if (!k) return -VFS_ENOMEM;
+    sysstat_fill(k);
+    *out = *k;
+    kfree(k);
+    return 0;
+}
+
+// v5.5: the system log names accounts and files: Administrators only.
+static int64_t sys_klog(uint64_t *upos, char *out, uint64_t cap) {
+    if (!users_caller_is_admin()) return -VFS_EACCES;
+    if (cap > 32768) cap = 32768;
+    if (!uok(upos, sizeof(*upos)) || !cap || !uok(out, cap)) return -VFS_EINVAL;
+    extern int64_t klog_read(uint64_t *pos, char *out, uint64_t cap);
+    char *k = (char *)kmalloc(cap);
+    if (!k) return -VFS_ENOMEM;
+    uint64_t pos = *upos;
+    int64_t n = klog_read(&pos, k, cap);
+    if (n > 0) memcpy(out, k, (size_t)n);
+    kfree(k);
+    *upos = pos;
+    return n;
+}
+
 static int64_t sys_svc_status(const char *text) {
     if (!ustr_ok(text, 96)) return -1;
     proc_set_status(g_p, text);
@@ -655,6 +737,9 @@ void syscall_dispatch(isr_frame_t *f) {
         case SYS_USERINFO:  ret = g_p ? sys_userinfo((const char *)a0, (int32_t)a1, (smol_userinfo_t *)a2) : -1; break;
         case SYS_SHAREHASH: ret = g_p ? sys_sharehash((const char *)a0, (uint8_t *)a1) : -1; break;
         case SYS_ACCESS:    ret = g_p ? sys_access((const char *)a0, (int)a1) : -1; break;
+        case SYS_ACCOUNT:   ret = g_p ? sys_account((int)a0, (const char *)a1, (const char *)a2, (const char *)a3, (int64_t)f->r8) : -1; break;
+        case SYS_STATS:     ret = g_p ? sys_stats((smol_stats_t *)a0) : -1; break;
+        case SYS_KLOG:      ret = g_p ? sys_klog((uint64_t *)a0, (char *)a1, a2) : -1; break;
         default:
             kprintf("[syscall] unknown nr=%lu from rip=%p (%s)\n",
                     f->rax, (void *)f->rip, g_p ? proc_name(g_p) : "kernel task");
