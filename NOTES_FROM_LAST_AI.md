@@ -462,8 +462,99 @@ Read `versions/v5.4/changes.md` and `STABILITY.md` ("v5.4").
 - **Limits raised**: per-process fds 128, VFS handles 256, sockets 64,
   TCP connections 64; the daemons budget their own files (sftp 12 per
   connection; smbd 16 per connection, 48 in all).
-- **The user decides the order of work.** Do not work on the Pi-hole
-  edition unless the user asks (it must still build and fit: ≤ 587 776
-  bytes). Next is the "Server edition" (web setup and admin UI like
+- **The user decides the order of work.** (v5.5: **Never work on the Pi-hole edition** (the owner, 2026-09-24: "Never do the pihole, forget about it").) Next is the "Server edition" (web setup and admin UI like
   Synology DSM): the user's 20 answers and the plan are in `HANDOFF.md`
   and `docs/SERVER_PLAN.md`.
+
+## v5.5 addendum — the Server Edition
+
+Read `versions/server-v5.5/changes.md` (the Server line's first
+release; `versions/v5.5/` is the Desktop Edition from the same tree),
+`STABILITY.md` ("v5.5") and `docs/SERVER_PLAN.md` (the owner's 20
+answers, the plan, and a status table saying what differs from it).
+
+- **The flavour**: `make BUILD=build-server SERVER=1` (`-DSERVER_BUILD`).
+  It is the desktop edition's code (DESKTOP_C) plus `src/kernel/srv_*.c`
+  (SERVER_C: `srv_console.c` the VM-screen status page, `srv_serial.c`
+  the serial console), with the web admin on by default and no desktop
+  on the screen unless switched on (`setup.cfg desktop=1`). The Pi-hole
+  build has none of it: every shared-file change is `#ifndef
+  PIHOLE_BUILD` and its kernel stays 572 713 bytes (rebuilt, it differs
+  from the committed one only in the build date and its CRC). Releases
+  go to `versions/server-vX.Y/` (one flavour per folder), numbered like
+  the tree.
+- **webadmind** (`user/daemons/webadmind/`, a ring-3 daemon like sshd,
+  run as SYSTEM, `plat_become(uid)` for everything done for the
+  signed-in Administrator): `webadmind.c` HTTP/1.1 + TLS (BearSSL)
+  connections, pipelining, lingering close, bodies streamed to files,
+  actions after the answer went out (restart/shutdown); `api.c` routes,
+  sessions (cookie + CSRF + Origin + Host checks), sign-in with pauses,
+  accounts, info/stats/log, the web terminal, power; `files.c` File
+  Station; `settings.c` Control Panel (each section runs Terminal
+  commands through `SYS_SHELL`, so SSH can do the same), export/import;
+  `update.c` update upload/apply/discard; `cert.c`; `ui/` the web
+  desktop (plain HTML/CSS/JS, no frameworks), turned into the generated
+  `ui_assets.c` (gzip) by `tools/gen_webui.py` — commit the generated
+  file with the UI change.
+- **Kernel pieces**: `SYS_ACCOUNT` 69, `SYS_STATS` 70, `SYS_KLOG` 71;
+  the kernel log ring (`sysstat.c`); `netcfg.c` + `mdns.c` + the
+  fixed/fallback address in `net_proto.c`; `shutdown.c` (clean
+  shutdown); `acpi.c` (FADT, power button on the SCI); `qga.c` (QEMU
+  guest agent: a *polled* legacy virtio-console with the multiport
+  protocol); `srv_serial.c`; `update.c` + `update_fmt.c` (update files;
+  `update_fmt.c` is pure code, also built on the host); `vfs_grow.c`
+  (C: made again over a bigger disk, with a rescue copy at the disk's
+  end). New Terminal commands: `hostname`, `net`, `desktop`,
+  `timezone`, `date set`, `log`, `services restart|config`,
+  `shutdown`, `restart`, `update check|apply`, `disk [grow [off]]`.
+  `services.cfg` has `webadmin`, `serial`, `qga`, `tz` besides the old
+  switches.
+- **Update files**: `tools/mkupdate.py`, made by `make` next to each
+  image (`build*/smolos-5.5-<flavour>.sup`; not for Pi-hole). Header
+  layout in `update_fmt.h`. The kernel checks everything a boot checks
+  (kernel header CRC, pack CRCs, sizes against the disk layout) before
+  writing; the web admin keeps the upload at `C:\system\update.sup`.
+- **Tests**: host — `tools/test_webadmin.sh` (136 API checks + an HTTP
+  fuzzer, ASan/UBSan; `tools/daemon_host.c` has stand-ins for the
+  kernel commands the web admin runs, including the real update
+  checker), `tools/test_printf.c`, `tools/test_update.c`; QEMU suites
+  `server` (Chromium: `tools/server_ui_check.js`, 58 checks, 31
+  screenshots), `vm` (`tools/test_vm.py`: guest agent, agent off, power
+  button, serial console, no serial port, an update installed through
+  the web admin, an install from the Server CD), `lan`
+  (`tools/test_lan.py`: a raw-Ethernet LAN peer over `-netdev socket`),
+  `grow` (`tools/test_grow.py` + `tools/storage_ui_check.js`). The same
+  VM features ship in the Desktop Edition: `python3 tools/test_vm.py
+  build/smolos.img OUT desktop` (agent, power button, `update` over
+  SSH) and `python3 tools/test_grow.py build/smolos.img OUT desktop`
+  (`disk grow` over SSH, no grow by itself) run them there (suites
+  `vmdesk`, `growdesk`); suite `upgrade` (`tools/test_upgrade.py`)
+  repairs versions/v5.4's disk with the new CD. 26 suites in all.
+  `tools/qemu_drive.py` gained
+  `serial_sock=` (COM1 on a unix socket, output still in serial.log),
+  `serial_none=`, and the script verbs `qmp` and `waitexit`.
+- **Lessons learned the hard way** (each cost an hour tonight):
+  - `ksnprintf` never advanced its format pointer once the buffer was
+    full (`EMIT(*fmt++)` skipped its argument): any too-long output
+    spun for billions of rounds, since v1.2. Fixed; `test_printf.c`.
+  - A polled PCI device still raises its interrupt line, and QEMU puts
+    virtio-serial on IRQ 11 with virtio-net: nobody clearing it storms
+    the CPU. `irq_dispatch` now clears qga's ISR; a new polled device
+    must do the same (or never enable its interrupts).
+  - Nothing may sleep before `sched_start()`: `task_sleep_ms` in an
+    `*_init()` hangs the boot. Put the waiting into the device's task.
+  - A fresh system has one account (the password-less demo "user"):
+    "no account made yet" is `users_demo()`, not `users_count() == 0`.
+  - Anything that must run before C: is trusted (finishing an
+    interrupted grow) runs before `fs_init()` and `users_init()`.
+  - QEMU's socket chardev sends every UART byte as its own packet: a
+    test client must read all the time or the guest's output stalls.
+  - HTTPS in the Server Edition starts once the random generator has
+    entropy (QEMU without `rdrand`: ~64 interrupts); tests poke the
+    plain port until "listening on port 5001" appears.
+- **Sizes**: server kernel 558 KB, desktop 548 KB; stage2 loads at most
+  574 KiB (587 776 bytes, `LAY_KERNEL_MAX`), so about 29 KB are left
+  for the Server Edition's kernel. Move code to ring 3 before it runs
+  out.
+- **The owner decides the order of work.** **Never work on the Pi-hole edition** (the owner, 2026-09-24: "Never do the pihole, forget about it"); no
+  item-5 drivers unless asked.
