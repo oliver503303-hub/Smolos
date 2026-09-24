@@ -24,6 +24,7 @@
 #include <setjmp.h>
 #include <signal.h>
 #include <sys/time.h>
+#include <time.h>
 
 #define IMG_SECTORS (8 * 1024)             // 4 MiB
 #define IO_LIMIT    2000000L
@@ -223,6 +224,51 @@ int main(int argc, char **argv) {
     walk_dir("/", 0);
     printf("seed: %ld folders, %ld files, %ld bytes read\n", g_dirs, g_files, g_bytes);
     fat_unmount();
+
+    // v5.6: a big file written in odd chunks reads back exactly, and the
+    // time to write it grows with its size, not with its square (every
+    // write used to walk the cluster chain from the first cluster).
+    {
+        static uint8_t ref[1 << 20], back[1 << 20];
+        for (uint32_t i = 0; i < sizeof(ref); i++) ref[i] = (uint8_t)(i * 31 + (i >> 9));
+        double t[2]; uint32_t sizes[2] = { 1u << 18, 1u << 20 };
+        for (int k = 0; k < 2; k++) {
+            memcpy(g_img, seed, (size_t)IMG_SECTORS * 512);
+            if (fat_mount(0, IMG_SECTORS) < 0) { printf("seed does not mount\n"); return 2; }
+            fat_ent_t e;
+            if (fat_create("/linear.bin", 0, &e) < 0) { printf("FAIL: linear: cannot create\n"); return 1; }
+            clock_t c0 = clock();
+            for (uint32_t off = 0; off < sizes[k]; ) {
+                uint32_t n = 1 + (off * 7 + 1234) % 3001;
+                if (n > sizes[k] - off) n = sizes[k] - off;
+                if (fat_write(&e, off, ref + off, n) != (int64_t)n) { printf("FAIL: linear: write at %u\n", off); return 1; }
+                off += n;
+            }
+            t[k] = (double)(clock() - c0) / CLOCKS_PER_SEC;
+            // overwrite ranges through another lookup (its cursor starts at 0)
+            fat_ent_t w;
+            if (fat_lookup("/linear.bin", &w) < 0) { printf("FAIL: linear: lookup\n"); return 1; }
+            for (uint32_t off = 5000; off + 700 < sizes[k]; off += 40000) {
+                for (uint32_t i = 0; i < 700; i++) ref[off + i] ^= 0x5A;
+                if (fat_write(&w, off, ref + off, 700) != 700) { printf("FAIL: linear: overwrite at %u\n", off); return 1; }
+            }
+            fat_ent_t r;
+            if (fat_lookup("/linear.bin", &r) < 0 || r.size != sizes[k]) { printf("FAIL: linear: size %u\n", r.size); return 1; }
+            for (uint32_t off = 0; off < sizes[k]; ) {
+                uint32_t n = 4096 < sizes[k] - off ? 4096 : sizes[k] - off;
+                if (fat_read(&r, off, back + off, n) != (int64_t)n) { printf("FAIL: linear: read at %u\n", off); return 1; }
+                off += n;
+            }
+            if (memcmp(back, ref, sizes[k])) { printf("FAIL: linear: %u bytes read back differ\n", sizes[k]); return 1; }
+            for (uint32_t off = 5000; off + 700 < sizes[k]; off += 40000)
+                for (uint32_t i = 0; i < 700; i++) ref[off + i] ^= 0x5A;
+            fat_unmount();
+        }
+        double ratio = t[0] > 0 ? t[1] / t[0] : 0;
+        printf("linear: 256 KiB written in %.3f s, 1 MiB in %.3f s (x%.1f; 4 is linear, 16 quadratic); both read back exactly\n",
+               t[0], t[1], ratio);
+        if (t[0] > 0.002 && ratio > 8) { printf("FAIL: writing a file takes time growing faster than its size\n"); return 1; }
+    }
 
     // Fixed case first: the root folder's cluster chain loops back on
     // itself and the cluster holds only entries (no end marker), so a

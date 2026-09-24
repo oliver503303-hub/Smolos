@@ -250,9 +250,11 @@ typedef struct task task_t;
 void   sched_init(void);
 task_t *task_spawn_kernel(const char *name, void (*entry)(void *), void *arg);
 #define TASK_NAME_MAX 24
+// v5.6: the task starts BLOCKED, already tied to its process: the caller
+// finishes its bookkeeping, then task_wake() lets it run
 task_t *task_spawn_user(const char *name, uint64_t entry,
                         uint64_t pml4_pa, uint64_t user_rsp,
-                        uint64_t arg0, uint64_t arg1, uint32_t uid);
+                        uint64_t arg0, uint64_t arg1, uint32_t uid, void *proc);
 // v5.4: credentials (see task.c and users.c)
 uint32_t task_uid(task_t *t);
 void     task_set_uid(task_t *t, uint32_t uid);

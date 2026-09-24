@@ -48,6 +48,18 @@ DESKTOP = False                           # the Desktop Edition's image (argumen
 READY = 'listening on port 5000'          # the boot has finished (desktop: the Welcome screen)
 
 
+def smolos_version():
+    """the version the build carries (include/smolos/version.h)"""
+    top = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for line in open(os.path.join(top, 'include', 'smolos', 'version.h')):
+        if line.startswith('#define SMOLOS_VERSION_STR'):
+            return line.split('"')[1]
+    raise SystemExit('no SMOLOS_VERSION_STR in version.h')
+
+
+VER = smolos_version()
+
+
 def ok(cond, what, detail=''):
     global passed, failed
     if cond:
@@ -539,16 +551,23 @@ def noserial_boot(img, out):
 
 def patched_kernel(path):
     """the kernel with its boot banner changed to "(BUILD ...)" and its
-    CRC fixed: a kernel that is valid and visibly different"""
+    CRC fixed: a kernel that is valid and visibly different. v5.6: a
+    compressed kernel (version 2, scripts/lz4k.py) is unpacked, patched
+    and packed again."""
     import struct, zlib
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'scripts'))
+    import lz4k
     k = bytearray(open(path, 'rb').read())
+    packed = struct.unpack_from('<I', k, 8)[0] == 2
+    if packed:
+        k = bytearray(lz4k.unpack(bytes(k)))
     i = k.find(b'booting (build ')
     if i < 0:
         raise ValueError('no boot banner in ' + path)
     k[i:i + 15] = b'booting (BUILD '
     struct.pack_into('<I', k, 32, 0)
     struct.pack_into('<I', k, 32, zlib.crc32(bytes(k)) & 0xFFFFFFFF)
-    return bytes(k)
+    return lz4k.pack(bytes(k)) if packed else bytes(k)
 
 
 class Web:
@@ -601,7 +620,7 @@ def update_boot(img, out):
     import mkupdate
     b = os.path.join(top, 'build-server')
     rd = lambda n: open(os.path.join(b, n), 'rb').read()
-    sup = mkupdate.build('server', '5.5', 'test', rd('boot.bin'), rd('stage2.bin'),
+    sup = mkupdate.build('server', VER, 'test', rd('boot.bin'), rd('stage2.bin'),
                          patched_kernel(os.path.join(b, 'kernel.bin')), rd('apps.pak'))
     uimg = os.path.join(out, 'update.img')
     shutil.copy(img, uimg)
@@ -640,7 +659,7 @@ def update_boot(img, out):
         st, j = w.req('POST', '/webapi/update', bytes(bad), 'application/octet-stream')
         ok(st == 422 and 'damaged' in j.get('error', ''), 'a damaged update file is refused by the kernel', (st, j))
         st, j = w.req('POST', '/webapi/update', sup, 'application/octet-stream')
-        ok(st == 200 and j.get('ok') and j.get('build') == 'test' and j.get('version') == '5.5', 'the update file is uploaded and checked', (st, j))
+        ok(st == 200 and j.get('ok') and j.get('build') == 'test' and j.get('version') == VER, 'the update file is uploaded and checked', (st, j))
         st, j = w.req('POST', '/webapi/update/apply', '')
         ok(st == 200 and j.get('ok'), 'the update is installed', (st, j))
         # the server restarts (QEMU runs with -no-reboot: it exits)
@@ -648,7 +667,7 @@ def update_boot(img, out):
         while vm.proc.poll() is None and time.time() - t0 < 90:
             time.sleep(0.3)
         ok(vm.proc.poll() is not None, 'the server restarted after installing', vm.serial()[-300:])
-        ok('[update] installed SmolOS server 5.5' in vm.serial() and '[power] the disk is idle: restarting' in vm.serial(),
+        ok('[update] installed SmolOS server ' + VER in vm.serial() and '[power] the disk is idle: restarting' in vm.serial(),
            'installed, then a clean restart', vm.serial()[-600:])
     finally:
         with open(os.path.join(out, 'update1-serial.log'), 'w') as f:
@@ -804,7 +823,7 @@ def desktop_update_boot(img, out):
     sys.path.insert(0, os.path.join(top, 'tools'))
     import mkupdate
     rd = lambda d, n: open(os.path.join(top, d, n), 'rb').read()
-    sup = mkupdate.build('xp', '5.5', 'test', rd('build', 'boot.bin'), rd('build', 'stage2.bin'),
+    sup = mkupdate.build('xp', VER, 'test', rd('build', 'boot.bin'), rd('build', 'stage2.bin'),
                          patched_kernel(os.path.join(top, 'build', 'kernel.bin')), rd('build', 'apps.pak'))
     bad = bytearray(sup)
     bad[len(bad) // 3] ^= 0x10
@@ -812,7 +831,7 @@ def desktop_update_boot(img, out):
     files = {'update.sup': sup, 'bad.sup': bytes(bad)}
     srv = os.path.join(top, 'build-server')
     if os.path.exists(os.path.join(srv, 'kernel.bin')):
-        files['server.sup'] = mkupdate.build('server', '5.5', 'test', rd('build-server', 'boot.bin'), rd('build-server', 'stage2.bin'),
+        files['server.sup'] = mkupdate.build('server', VER, 'test', rd('build-server', 'boot.bin'), rd('build-server', 'stage2.bin'),
                                              rd('build-server', 'kernel.bin'), rd('build-server', 'apps.pak'))
     for n, data in files.items():
         with open(os.path.join(tmp, n), 'wb') as f:
@@ -836,7 +855,7 @@ def desktop_update_boot(img, out):
             got = ssh(port, 'Oliver', 'secret', 'update check', 30)
             if 'installed=' not in got:
                 time.sleep(2)
-        ok('ok=1' in got and 'edition=xp' in got and 'build=test' in got and 'version=5.5' in got,
+        ok('ok=1' in got and 'edition=xp' in got and 'build=test' in got and 'version=' + VER in got,
            'update check: the file is whole and for this edition', got)
         got = ssh(port, 'Bob', 'bobpw', 'update apply')
         ok('ok=0' in got and 'Administrator' in got, 'a Standard user cannot install an update', got)
@@ -848,7 +867,7 @@ def desktop_update_boot(img, out):
                "the Server edition's update file is refused (nothing written)", got)
         got = ssh(port, 'Oliver', 'secret', 'update apply')
         ok('ok=1' in got and 'The update is installed' in got, 'update apply installs it', got)
-        ok('[update] installed SmolOS xp 5.5' in vm.serial(), 'the kernel log says so', vm.serial()[-400:])
+        ok('[update] installed SmolOS xp ' + VER in vm.serial(), 'the kernel log says so', vm.serial()[-400:])
         got = ssh(port, 'Oliver', 'secret', 'update check')
         ok('ok=0' in got, 'the installed file was removed', got)
         ssh(port, 'Oliver', 'secret', 'restart', 20)

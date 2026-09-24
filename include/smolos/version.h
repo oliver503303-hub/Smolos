@@ -9,8 +9,8 @@
 #define SMOLOS_VERSION_H
 
 #define SMOLOS_VERSION_MAJOR 5
-#define SMOLOS_VERSION_MINOR 5
-#define SMOLOS_VERSION_STR   "5.5"
+#define SMOLOS_VERSION_MINOR 6
+#define SMOLOS_VERSION_STR   "5.6"
 #define SMOLOS_BUILD_DATE    __DATE__
 
 // Convenience strings used by various banners. Keep them centralised so

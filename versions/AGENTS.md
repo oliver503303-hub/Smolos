@@ -103,7 +103,8 @@ folder:**
   `make run-img`, `make run-disk`, and `make PIHOLE=1` targets
   working. (2026-09-24: the owner said never to work on the Pi-hole
   edition again; it is frozen at `pihole-v2.0`: don't build, test,
-  fix or change it.) They are documented in the README and per-version
+  fix or change it. The same day the Desktop Edition was frozen at
+  `v5.5`: only the Server line (`server-vX.Y`) is worked on.) They are documented in the README and per-version
   proxmox.md / BUILD.md files.
 - `README.md`, `STABILITY.md` — yes when adding new features or new
   caveats. Keep them honest: describe what's actually shipped.

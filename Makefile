@@ -166,7 +166,7 @@ KERNEL_OBJS := $(BUILD)/entry.o $(filter-out $(BUILD)/entry.o,$(ASM_OBJS) $(C_OB
 USER_DIR   := user
 USER_BUILD := $(BUILD)/user
 USER_APPS  := hello crashtest breakout calculator charmap clock hexview imageviewer life maze memorymatch minesweeper notepad paint pong reversi snake solitaire tetris tictactoe wordpad dosprompt
-USER_PROGS := hello_c cat guess primes wc libctest tcpget fetch diskstress
+USER_PROGS := hello_c cat guess primes wc libctest tcpget fetch diskstress crashme
 USER_CFLAGS := -ffreestanding -fno-stack-protector -fno-pic -fno-pie -mno-red-zone \
                -fno-omit-frame-pointer -Wall -Wextra -Wshadow -O2 -nostdlib -fno-builtin \
                -ffunction-sections -fdata-sections \
@@ -357,9 +357,16 @@ $(BUILD)/kcrypto_md4.o: lib/crypto/smol/md4.c lib/crypto/smol/md4.h | dirs
 $(BUILD)/kernel.elf: $(KERNEL_OBJS)
 	$(LD) $(LDFLAGS) -o $@ $^
 
-$(BUILD)/kernel.bin: $(BUILD)/kernel.elf scripts/patch_kheader.py
+# v5.6: kernel.raw is the plain image (version-1 header); kernel.bin, what
+# goes on the disk, the CD and into update files, is it compressed (LZ4,
+# version-2 header, scripts/lz4k.py): stage2 unpacks it, so the kernel may
+# outgrow stage2's 575 KiB load window.
+$(BUILD)/kernel.raw: $(BUILD)/kernel.elf scripts/patch_kheader.py
 	$(OBJCOPY) -O binary $< $@
 	python3 scripts/patch_kheader.py $< $@ $(KERNEL_LOAD_ADDR) $(NM)
+
+$(BUILD)/kernel.bin: $(BUILD)/kernel.raw scripts/lz4k.py
+	python3 scripts/lz4k.py pack $< $@
 
 # --- disk image ---
 # v1.1 layout (sectors of 512 bytes):

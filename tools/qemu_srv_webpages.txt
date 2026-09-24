@@ -1,0 +1,18 @@
+# v5.6: the web test site (tools/websuite, put into C:\www by
+# run_regression.sh, suite srvweb) on the Server Edition, whose web
+# servers were switched on in C:\system\services.cfg: headless Chromium
+# (tools/web_pages_check.js) against the plain server (port 80) and the
+# secure one (443). Run with
+#   --nic "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:18080-:80,hostfwd=tcp:127.0.0.1:10443-:443"
+# Host tools: node with the playwright package (npm root -g), Chromium.
+wait listening on port 5000 180
+wait listening on port 80 120
+# HTTPS waits for the random pool, which network traffic fills: ask the
+# plain server until the secure one listens
+host for i in $(seq 240); do grep -q "listening on port 443" serial.log && break; curl -s -m 2 -o /dev/null http://127.0.0.1:18080/; sleep 1; done; grep -c "listening on port 443" serial.log
+wait listening on port 443 30
+sleep 2
+shot 140_srvweb_status_page
+host NODE_PATH=$(npm root -g) timeout 1200 node ${SMOLOS_TOP:-/home/user/Smolos}/tools/web_pages_check.js . http://127.0.0.1:18080 https://127.0.0.1:10443 > pages.txt 2>&1; tail -1 pages.txt
+sleep 1
+shot 141_srvweb_after

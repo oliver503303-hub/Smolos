@@ -19,6 +19,9 @@ const OUT = process.argv[2] || '.';
 const BASE = process.argv[3] || 'http://127.0.0.1:5000';
 const U = new URL(BASE);
 const HTTPS = `https://${U.hostname}:5001`;
+// v5.6: the version the build carries
+const VER = /SMOLOS_VERSION_STR\s+"([^"]+)"/.exec(fs.readFileSync(path.join(__dirname, '..', 'include', 'smolos', 'version.h'), 'utf8'))[1];
+const VER_RE = VER.replace(/\./g, '\\.');
 let passed = 0, failed = 0, shot = 0;
 const errors = [];
 function ok(what, cond, extra) {
@@ -165,7 +168,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await page.waitForSelector('.win h2:has-text("Info Center")');
   await sleep(800);
   await snap(page, 'cp-info-center');
-  ok('Info Center shows the product', await page.isVisible('.win >> text=SmolOS Server 5.5'));
+  ok('Info Center shows the product', await page.isVisible('.win >> text=SmolOS Server ' + VER));
   await page.click('.win .side button:has-text("Terminal & SSH")');
   await page.waitForSelector('.win h2:has-text("Terminal & SSH")');
   await sleep(500);
@@ -196,14 +199,14 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   // cancel (installing restarts the VM: tools/test_vm.py does that part)
   await page.click('.win .side button:has-text("Update & Restore")');
   await page.waitForSelector('.win h2:has-text("Update & Restore")');
-  const sup = path.join(__dirname, '..', 'build-server', 'smolos-5.5-server.sup');
+  const sup = path.join(__dirname, '..', 'build-server', `smolos-${VER}-server.sup`);
   if (fs.existsSync(sup)) {
     await page.setInputFiles('.win input[type=file][accept=".sup"]', sup);
     await page.waitForSelector('.dialog .dh:has-text("Update SmolOS Server?")', { timeout: 180000 });
     await sleep(300);
     await snap(page, 'cp-update-confirm');
     const txt = await page.textContent('.dialog');
-    ok('the update dialog shows the file\'s version and the snapshot advice', /SmolOS Server 5\.5/.test(txt) && /snapshot/i.test(txt), txt.slice(0, 200));
+    ok('the update dialog shows the file\'s version and the snapshot advice', new RegExp('SmolOS Server ' + VER_RE).test(txt) && /snapshot/i.test(txt), txt.slice(0, 200));
     await page.click('.dialog .btn:has-text("Cancel")');
     await sleep(500);
     ok('cancel closes the dialog', !(await page.$('.dialog')));
@@ -252,7 +255,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   }
   await snap(page, 'terminal');
   const tout = await page.textContent('.win .term .out');
-  ok('Terminal: ver says SmolOS Server', /SmolOS Server v5\.5/.test(tout), tout.slice(0, 200));
+  ok('Terminal: ver says SmolOS Server', new RegExp('SmolOS Server v' + VER_RE).test(tout), tout.slice(0, 200));
   ok('Terminal: whoami is Oliver (Administrator)', /Oliver \(Administrator\)/.test(tout));
   // v5.5: only cls clears the window: a file with a "clear screen" escape
   // in it (shown with type) cannot wipe what is there or colour it
@@ -266,12 +269,12 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await page.press(term, 'Enter');
   await sleep(1200);
   const t2 = await page.textContent('.win .term .out');
-  ok('Terminal: a file\'s escape codes do not clear the window', upStatus === 200 && /SmolOS Server v5\.5/.test(t2) && /beforeafter red/.test(t2) && !/\x1b/.test(t2), t2.slice(-200));
+  ok('Terminal: a file\'s escape codes do not clear the window', upStatus === 200 && new RegExp('SmolOS Server v' + VER_RE).test(t2) && /beforeafter red/.test(t2) && !/\x1b/.test(t2), t2.slice(-200));
   await page.fill(term, 'cls');
   await page.press(term, 'Enter');
   await sleep(900);
   const t3 = await page.textContent('.win .term .out');
-  ok('Terminal: cls clears it', !/SmolOS Server v5\.5/.test(t3) && !/before/.test(t3), t3.slice(0, 200));
+  ok('Terminal: cls clears it', !new RegExp('SmolOS Server v' + VER_RE).test(t3) && !/before/.test(t3), t3.slice(0, 200));
   await closeTop();
 
   console.log('== Resource Monitor, Log Center, Package Center, Storage Manager, Help');

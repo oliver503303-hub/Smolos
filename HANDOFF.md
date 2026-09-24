@@ -5,7 +5,42 @@ it first, then `NOTES_FROM_LAST_AI.md` (how the code is organised, one
 addendum per release) and `STABILITY.md` (the rules each release
 follows). This file is about **what is left to do**.
 
-## Where things stand (2026-09-24, v5.5)
+## In progress: server-v5.6 (multicore, memory) — read `docs/SERVER_V56_PLAN.md`
+
+The owner (2026-09-24): **work only on the Server Edition** (the DSM-like
+one). The Desktop Edition stays at v5.5 and the Pi-hole edition at
+pihole-v2.0: don't build, test, fix or change them. The next release is
+`server-v5.6`: up to 8 cores (kernel on core 0, programs and offloaded
+work on the others, then the network on its own core), idle cores
+sleep, core modes for future VMs, a RAM disk cache, pages on first use,
+programs giving memory back, shared code, encrypted swap. A VM manager
+and Docker (Linux containers in a Linux VM) come at the very end.
+
+What must keep working through every phase (the owner: "the most
+important part"): the VM's screen showing the status page with the web
+admin's address, the setup wizard on port 5000, the web desktop on HTTPS
+5001. The `server` and `vm` suites check exactly that.
+
+Phase 0 (done): the tests moved to the Server Edition.
+`tools/run_regression.sh OUTDIR` runs the Server's suites by default
+(`server srvweb vm lan grow srvprog srvmem8g srvnet srvboot`; the
+Desktop Edition's still run by name); `SMP=N` gives every VM N cores.
+`tools/test_srv.py` drives the server without a desktop, over its serial
+console and SSH. Programs run without a window when the desktop is off
+(their output goes to the log, `log`), and Administrators may `run`
+programs over SSH and the serial console. `kernel.bin` is compressed
+(`scripts/lz4k.py`, stage2 unpacks it): the kernel may grow past stage2's
+575 KiB window. `tools/bench_srv.py` takes performance numbers (the
+baseline is in the plan). The new tests found old bugs, fixed: httpsd
+gave up after 30 s without network traffic at boot; a program could run
+before it was tied to its process (output lost, never reaped); `run` from
+a process wrote the arguments to the wrong memory above 1 GiB; a command
+that died holding the shell lock froze every shell; every FAT write
+walked the file's whole cluster chain (writing a big file took time
+growing with the square of its size); a file created in a missing folder
+said "disk full".
+
+## Where things stood (2026-09-24, v5.5)
 
 **v5.5 is the Server Edition** (below): built overnight from the owner's
 20 answers, stages 1–9 of `docs/SERVER_PLAN.md`, with the differences
@@ -76,7 +111,7 @@ questions; the plan built from them is `docs/SERVER_PLAN.md`:
 | 19 | Order | Release v5.4 first, then build this (overnight, without stopping, checking for bugs, making it look like DSM, screenshots in the chat) |
 | 20 | Delivery | A written plan first (`docs/SERVER_PLAN.md`) |
 
-**Never work on the Pi-hole edition** (the owner, 2026-09-24: "Never do the pihole, forget about it").
+**Never work on the Pi-hole edition** (the owner, 2026-09-24: "Never do the pihole, forget about it"), **nor on the Desktop Edition** (the owner, later that day: "work only on this fake dsm edition, dont worry about pihole and desktop edition, dont work on them anymore").
 It is frozen as it is: do not build, test, fix or change it, and do not
 bring it up. Shared code may keep its `#ifdef PIHOLE_BUILD` lines as
 they are; `tools/run_regression.sh` no longer runs the `pihole` suite
@@ -107,7 +142,7 @@ Releases are in `versions/v5.2/` … `versions/v5.5/` (Desktop) and
   host-side test tools only, never copied into the repo or an image.
 - Be honest about limits in docs and to the user (for example: BearSSL
   is TLS 1.2 only, there is no TLS 1.3).
-- **Never work on the Pi-hole edition** (the owner, 2026-09-24: "Never do the pihole, forget about it"). Every
+- **Never work on the Pi-hole edition or the Desktop Edition**: only the Server Edition (the owner, 2026-09-24). Every
   kernel must stay **≤ 587 776 bytes** (stage2 loads at most 574 KiB):
   the Server Edition's kernel is 553 KiB in v5.5, the desktop's 542 KiB.
 

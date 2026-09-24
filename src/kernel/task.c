@@ -205,7 +205,7 @@ extern void user_iretq_trampoline(void);
 
 task_t *task_spawn_user(const char *name, uint64_t entry,
                         uint64_t pml4_pa, uint64_t user_rsp,
-                        uint64_t arg0, uint64_t arg1, uint32_t uid) {
+                        uint64_t arg0, uint64_t arg1, uint32_t uid, void *proc) {
     int slot = find_free();
     if (slot < 0) return 0;
     task_t *t = &g_tasks[slot];
@@ -236,11 +236,11 @@ task_t *task_spawn_user(const char *name, uint64_t entry,
 
     t->rsp     = (uint64_t)sp;
     t->pml4_pa = pml4_pa;
-    t->proc    = 0;
-    t->has_fpu = 1;
-    t->uid     = uid;                       // v5.4: set before the task can run
-    memcpy(t->fx, g_fx_init, sizeof(t->fx));
-    t->state   = TASK_READY;
+    t->proc    = proc;                      // v5.6: before it can run: a program
+    t->has_fpu = 1;                         // that ran without its process had
+    t->uid     = uid;                       // every system call refused and its
+    memcpy(t->fx, g_fx_init, sizeof(t->fx));   // exit never recorded (a timer
+    t->state   = TASK_BLOCKED;              // tick in proc_spawn_as did it)
 
     kprintf("[sched] spawn user '%s' id=%d entry=%p pml4=%p\n",
             t->name, t->id, (void *)entry, (void *)pml4_pa);

@@ -154,6 +154,23 @@ static uint32_t chain_at(fat_ent_t *e, uint32_t idx) {
     e->cur_clus = c; e->cur_idx = i;
     return c;
 }
+// The chain's last cluster and its length. v5.6: walks on from the
+// handle's cursor (valid: truncating resets it, and so does another handle
+// changing the file, vfs.c's sync_siblings) instead of from the first
+// cluster: every fat_write walked the whole chain, so writing a big file
+// took time growing with the square of its size (an SMB upload of 4 MiB
+// hit the client's 20 s request timeout).
+static uint32_t chain_last_of(fat_ent_t *e, uint32_t *count) {
+    uint32_t c = e->first, n = 0, last = 0;
+    if (e->cur_clus >= 2 && e->first >= 2) { c = e->cur_clus; n = e->cur_idx; }
+    while (c >= 2 && !is_eoc(c) && c != BAD && n <= V.nclusters) {
+        last = c; n++;
+        uint32_t nx; if (fat_get(c, &nx) < 0) break;
+        c = nx;
+    }
+    if (count) *count = n;
+    return last;
+}
 static uint32_t chain_last(uint32_t first, uint32_t *count) {
     uint32_t c = first, n = 0, last = 0;
     while (c >= 2 && !is_eoc(c) && c != BAD && n <= V.nclusters) {
@@ -796,7 +813,7 @@ int64_t fat_write(fat_ent_t *e, uint64_t off, const void *buf, uint32_t n) {
     // make sure the chain covers [0, off+n)
     uint64_t need = off + n;
     uint32_t need_clusters = (uint32_t)((need + V.cs - 1) / V.cs);
-    uint32_t have; uint32_t last = chain_last(e->first, &have);
+    uint32_t have; uint32_t last = chain_last_of(e, &have);
     if (e->first < 2) have = 0;
     while (have < need_clusters) {
         uint32_t c = alloc_cluster(last);

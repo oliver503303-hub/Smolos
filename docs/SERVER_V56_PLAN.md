@@ -1,0 +1,200 @@
+# SmolOS Server v5.6 — plan (multicore, memory, later VMs)
+
+The owner's decisions (2026-09-24):
+
+- The release is **server-v5.6**. Work only on the Server Edition (the
+  DSM-like one). The Desktop Edition stays at v5.5 and the Pi-hole
+  edition at pihole-v2.0: they are not built, tested, fixed or changed
+  any more.
+- Use **up to 8 cores**; a VM with more starts only the first 8 (the
+  rest are never started, so they cost the host nothing). With 1 core
+  everything works as in v5.5.
+- **Kernel on core 0, programs and offloaded work on the other cores**,
+  then core 0's own work split (the network on its own core). Idle cores
+  **sleep** and wake the moment work arrives. Cores are never idle while
+  work is waiting anywhere.
+- Cores get **modes** (kernel owner / shared / reserved) so a future VM
+  can have cores to itself, with the other programs offloaded to the
+  rest; a "use only 1 core" switch is the safety fallback.
+- Memory: **a disk cache in free RAM** (IDE is slow), **pages handed out
+  on first use**, **programs give memory they no longer use back**,
+  **shared code** between copies of a program, and **swap on the disk**
+  when RAM runs out.
+- At the very end, once all of this has matured: **a VM manager that
+  runs x86 VMs**, and with it **Docker that runs Linux containers**
+  (inside a small Linux VM, as Docker Desktop does on macOS and
+  Windows: containers need a Linux kernel).
+
+Every phase ends with the full test run at 1, 2, 4 and 8 cores (and 12,
+to check that only 8 start) before the next one starts.
+
+What stays exactly as it is (the owner, 2026-09-24): the VM's screen
+shows the status page with the web admin's address (and the desktop when
+an Administrator turns it on), the web admin on port 5000 sets up a new
+server, and HTTPS on 5001 is the web desktop. The Server Edition is that;
+every phase keeps it working (the `server` and `vm` suites run in every
+test run).
+
+## Phase 0 — groundwork
+
+1. Record the rules above in HANDOFF.md, NOTES_FROM_LAST_AI.md and
+   versions/AGENTS.md.
+2. Tests move to the Server Edition. Programs run without a window when
+   the server's screen shows the status page: a program's window request
+   is refused, the C library then prints to the log (tagged with the
+   program's name), and Administrators may `run` programs from SSH and
+   the serial console. New suites run on the server image: the C
+   library self-test, files, crashes (a new headless `crashme`),
+   `kill`, 8 GiB of RAM, SSH, SFTP, file sharing, the web server and
+   time sync.
+3. `tools/qemu_drive.py` starts VMs with N cores (QEMU's multi-threaded
+   TCG, so the virtual cores really run in parallel);
+   `tools/run_regression.sh` runs the server suites, at `SMP=N` cores.
+4. Numbers before any change (server-v5.5, 1 core): sign-in time,
+   web admin requests per second, SFTP and SMB copy speed, File Station
+   download speed, the host CPU an idle VM uses.
+
+Phase 0 is done. The baseline (`tools/bench_srv.py`, the Phase 0 build,
+1 core, QEMU 8.2 without KVM on a 4-core host; for comparing builds, not
+real speeds):
+
+| What | Baseline |
+| --- | --- |
+| boot until the web admin listens | 11.7 s |
+| web admin sign-in (HTTPS, PBKDF2) | 0.9 s |
+| web admin requests/s, 1 connection / 4 connections | 49.7 / 198.7 |
+| SFTP up / down (4 MiB) | 0.21 / 0.31 MB/s |
+| SMB up / down (4 MiB) | 0.20 / 0.30 MB/s |
+| File Station download (HTTPS) | 0.35 MB/s |
+| `primes 20000000` alone / slowest of 4 | 1.79 s / 2.07 s (4 took 10.9 s) |
+| host CPU of the idle VM | 4.8 % of a core |
+
+The disk is written by programmed I/O, one `outw` per two bytes (256 per
+sector): the IDE part of Phase 6 (string I/O or DMA, the RAM cache) is
+where the transfer numbers should move; the programs and the crypto
+behind SSH and HTTPS gain from the cores in Phase 3.
+
+## Phase 1 — start the cores (nothing moves yet)
+
+0. Room for a bigger kernel: stage2 reads at most 575 KiB of kernel and
+   v5.5's was 567 KiB. kernel.bin is now the kernel compressed with LZ4
+   (scripts/lz4k.py, 567 -> 364 KiB); stage2 unpacks it, checks the
+   unpacked image's CRC, and still starts a plain kernel. The linker
+   stops a kernel whose image and BSS would reach the page allocator
+   (4 MiB).
+1. The ACPI MADT: the cores (local APIC ids), the I/O APIC, interrupt
+   overrides. At most 8 cores.
+2. The local APIC on every core (inter-core interrupts). Device
+   interrupts stay on the 8259 PIC and core 0 in this phase (the I/O
+   APIC takes them over in Phase 4, where the network gets its own
+   core); with 1 core (or the 1-core switch) nothing changes from v5.5.
+3. The local APIC timer, calibrated against the PIT (used from Phase 3).
+4. A startup page at 0x7000 (16 -> 32 -> 64-bit), INIT-SIPI-SIPI, one
+   core at a time with a timeout; a core that does not answer is skipped.
+5. Per core: its own GDT slot for its TSS (the core's number is read
+   back with STR), kernel stack, double-fault stack, idle loop.
+6. The new cores only sleep in this phase.
+
+## How the cores share the kernel: the hop
+
+The kernel keeps running on core 0 only; programs run on the other
+cores. A program that needs the kernel (a system call, a page fault, a
+crash) *hops*: its task is moved to core 0, the call runs there exactly
+as in v5.5, and the task moves back to its own core before it returns
+to the program. The devices' interrupts go to core 0 too. So the whole
+kernel (files, disk, network, processes, the page allocator, the kernel
+heap) still runs on one core at a time, and its `irq_save_cli()`
+sections (84 in 17 files) stay correct as they are: they keep out the
+interrupts of the one core that runs that code.
+
+What does run on the other cores, and gets real locks: the scheduler
+(which task runs where; its table is shared), the entry and exit paths of
+interrupts and system calls, the inter-core interrupts (wake up, flush
+the memory map, stop a killed program), the kernel log (so any core can
+write to it), and later the offload jobs (password checks, SHA-256),
+which only compute on their own buffers. Phase 4 adds a second owner
+core, the network's: a task hops there to use the network.
+
+## Phase 2 — real locks where cores meet
+
+Spinlocks (ticket locks; an interrupt-safe variant; a debug mode that
+records the owner and reports a lock held too long); the scheduler's
+table and the kernel log get them; per-core data (the running task, the
+loaded address space, the idle task and counters of each core); atomic
+counters; the rules written down (which code may run on which core, the
+lock order) in STABILITY.md; host tests with real threads under
+ThreadSanitizer.
+
+## Phase 3 — programs on the other cores, offloading
+
+Kernel tasks on core 0; programs on cores 1..7 (home core from the
+table below, work stealing when a core runs dry, sleeping otherwise,
+woken by an IPI). A program that needs the kernel (system call, page
+fault, crash) moves to core 0 for that and back afterwards. Memory-map
+flushes (TLB shootdown) before core 0 reuses memory another core may
+still map. Killing a program that runs on another core. The offload
+queue: password checks (PBKDF2), SHA-256 of update files and of the
+grow copy, clearing memory for new programs. A stress suite.
+
+## Phase 4 — split core 0's work
+
+The I/O APIC replaces the 8259 PIC with 2+ cores (polarity and trigger
+from the MADT's overrides), so a device's interrupt can go to any core.
+Kernel parts get an owner core; a task moves to the owner to use it.
+The network (card interrupts, TCP/IP, sockets, DHCP, mDNS, NTP, the
+kernel's web server) on its own core; disk, files and processes stay on
+core 0. Measure disk and network working at the same time.
+
+## Phase 5 — core modes, pinning, settings
+
+Modes kernel / shared / reserved; `C:\system\cpu.cfg` (most cores to
+use, modes, pins, the 1-core switch); a Terminal `cpu` command; the web
+admin's Control Panel > Hardware & Power > Processor, a graph per core
+in Resource Monitor, cores in Info Center and on the VM screen.
+"Reserved for VMs" keeps a core free until the VM manager exists.
+
+Default roles (home roles: an idle core helps the busy ones):
+
+| Cores | Roles |
+| --- | --- |
+| 1 | 0 everything |
+| 2 | 0 disk, files, processes, screen · 1 network + programs + offload |
+| 3 | 0 disk, files, processes, screen · 1 network + network services · 2 programs + offload |
+| 4 | 0 disk, files, processes · 1 network · 2 web admin + HTTPS hosting · 3 SSH + file sharing + offload |
+| 5 | as 4, with offload on 4 |
+| 6 | 0 · 1 network · 2 web admin · 3 HTTPS hosting · 4 SSH + file sharing · 5 offload |
+| 7 | as 6, with SSH and file sharing on 4 and 5, offload on 6 |
+| 8 | 0 · 1 network · 2 web admin · 3 HTTPS hosting · 4 SSH · 5 file sharing · 6 offload · 7 programs (later: VMs) |
+
+## Phase 6 — memory
+
+1. A disk cache in free RAM: whole file data too, write-through (a power
+   cut loses nothing a v5.5 disk would keep), given back first when
+   programs need memory.
+2. Pages on first use: a program's stack and heap get real pages when
+   touched (page faults), not up front.
+3. Programs give memory back: the C library returns large free blocks
+   to the kernel.
+4. Shared code: two copies of a program share its read-only pages.
+5. Swap: `C:\system\swapfile`; when RAM is short, the pages least used
+   go there (clock algorithm), and come back on the next touch. Its
+   contents are encrypted with a random key made at each start
+   (ChaCha20, the kernel's own), so nothing readable is left on the
+   disk. Kernel memory is never swapped.
+
+## Phase 7 — release server-v5.6
+
+Before/after numbers at 1/2/4/8 cores; STABILITY.md (the multicore
+rules), proxmox.md (the VM's cores), HANDOFF, README; the full test run
+at 1, 2, 4, 8 and 12 cores and a long soak run at 8; the release folder
+`versions/server-v5.6`, screenshots, pull request, plain report.
+
+## Later — VMs and containers (after the above has matured)
+
+A VM manager for x86 guests: the CPU's virtualization (AMD-V/SVM can be
+tested here under QEMU's emulation; Intel VT-x needs a host with KVM
+and nested virtualization), the guest's memory, a virtual disk,
+network card and firmware, and VMs on reserved cores. Proxmox must
+expose virtualization to the SmolOS VM (CPU type "host", nested
+enabled). Then a Container Manager: Linux containers run inside a small
+Linux VM that the VM manager starts, driven from the web admin.

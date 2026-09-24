@@ -55,8 +55,13 @@ def ppm_to_png(ppm, png):
 
 
 class VM:
-    def __init__(self, img, outdir, mem=1024, nic=True, extra=None, nic_spec=None, serial_sock=None, serial_none=False):
+    def __init__(self, img, outdir, mem=1024, nic=True, extra=None, nic_spec=None, serial_sock=None, serial_none=False, smp=None):
         self.img = img
+        # v5.6: the number of virtual cores: smp=N, else SMOLOS_SMP=N in the
+        # environment (so every test script can run at N cores), else 1.
+        # With more than one QEMU's multi-threaded TCG runs them in
+        # parallel on the host's cores.
+        self.smp = int(smp if smp is not None else (os.environ.get('SMOLOS_SMP') or 1))
         self.outdir = outdir
         os.makedirs(outdir, exist_ok=True)
         # AF_UNIX paths are limited to ~107 bytes: keep the socket in a
@@ -87,6 +92,7 @@ class VM:
         cmd = ['qemu-system-x86_64'] + ([] if self.img is None else    # v5.5: None = no hard disk
                ['-drive', f'format=raw,file={self.img},if=ide']) + [
                '-m', str(self.mem),
+               ] + (['-smp', str(self.smp), '-accel', 'tcg,thread=multi'] if self.smp > 1 else []) + [
                '-display', 'none', '-vga', 'std',
                ] + (['-serial', 'none'] if self.serial_none else
                     ['-chardev', f'socket,id=ser0,path={self.serial_sock},server=on,wait=off,logfile={self.serial_path}',
@@ -336,15 +342,18 @@ def run_script(vm, lines):
 
 
 if __name__ == '__main__':
-    # qemu_drive.py IMG OUTDIR SCRIPT [--cdrom ISO] [--boot d] [--extra "args"] [--mem MiB] [--nic "qemu nic spec"]
+    # qemu_drive.py IMG OUTDIR SCRIPT [--cdrom ISO] [--boot d] [--extra "args"] [--mem MiB] [--nic "qemu nic spec"] [--smp N]
     # IMG is always attached as the IDE disk; --cdrom adds an installer CD
     # and --boot d boots from it (the v3.3 Setup test path).
     args = sys.argv[1:]
     extra = []
     mem = 1024
     nic_spec = None
+    smp = None
     while len(args) > 3:
-        if args[-2] == '--cdrom':
+        if args[-2] == '--smp':
+            smp = int(args[-1]); args = args[:-2]
+        elif args[-2] == '--cdrom':
             extra += ['-cdrom', args[-1]]; args = args[:-2]
         elif args[-2] == '--boot':
             extra += ['-boot', args[-1]]; args = args[:-2]
@@ -357,7 +366,7 @@ if __name__ == '__main__':
         else:
             raise SystemExit('unknown option ' + args[-2])
     img, outdir, script = args[:3]
-    vm = VM(img, outdir, mem=mem, extra=extra, nic_spec=nic_spec)
+    vm = VM(img, outdir, mem=mem, extra=extra, nic_spec=nic_spec, smp=smp)
     vm.start()
     try:
         with open(script) as f:

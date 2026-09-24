@@ -224,3 +224,5 @@ int srv_console_desktop_now(void) {
     return 0;
 }
 void srv_console_mark_wm(void) { g_wm_started = 1; }
+// v5.6: the window manager runs (programs may open windows)
+int srv_desktop_running(void) { return g_wm_started; }

@@ -28,6 +28,7 @@ extern int system_shutdown(int reboot);                 // shutdown.c (v5.5)
 extern int64_t klog_read(uint64_t *pos, char *out, uint64_t cap);   // klog.c
 #ifdef SERVER_BUILD
 #define EDITION_NAME "Server"
+extern int srv_desktop_running(void);                   // srv_console.c (v5.6)
 #else
 #define EDITION_NAME SMOLOS_EDITION_DESKTOP
 #endif
@@ -58,15 +59,32 @@ static int t_path(cmd_ctx_t *c, const char *arg, char *canon) {
 }
 // Commands run one at a time (some keep big buffers in statics).
 static volatile int g_cmd_locked;
+static task_t *g_cmd_owner;                   // v5.6: the task holding it, and its id
+static int     g_cmd_owner_id;
 static void cmd_lock(void) {
     for (;;) {
         uint64_t fl = irq_save_cli();
-        if (!g_cmd_locked) { g_cmd_locked = 1; irq_restore(fl); return; }
+        if (!g_cmd_locked) {
+            g_cmd_locked = 1;
+            g_cmd_owner = task_current(); g_cmd_owner_id = task_id(g_cmd_owner);
+            irq_restore(fl);
+            return;
+        }
+        // v5.6: a command whose task died inside it (a fault in the
+        // kernel ends that program) never unlocks: every shell (web
+        // admin, SSH, serial console) waited for good. Its task is gone:
+        // the lock is taken over.
+        if (g_cmd_owner && (task_is_dead(g_cmd_owner) || task_id(g_cmd_owner) != g_cmd_owner_id)) {
+            g_cmd_owner = task_current(); g_cmd_owner_id = task_id(g_cmd_owner);
+            irq_restore(fl);
+            kprintf("[shell] a command ended with its task: the shell lock was freed\n");
+            return;
+        }
         irq_restore(fl);
         sched_yield();
     }
 }
-static void cmd_unlock(void) { g_cmd_locked = 0; }
+static void cmd_unlock(void) { g_cmd_owner = 0; g_cmd_locked = 0; }
 
 // Streaming copy through the VFS (any size). Returns bytes or -errno.
 // v5.5: the copy itself runs without the shell lock (its buffer is its
@@ -148,6 +166,55 @@ static void who_name(char *out, int cap) {
     out[cap - 1] = 0;
 }
 
+// v5.6: the Server's shells over the network and on the serial console
+// may start programs from the app pack (Administrators): without the
+// desktop they run without a window, their output going to the log. The
+// desktop's own apps and "open" still need the desktop.
+#ifdef SERVER_BUILD
+#define SERVER_RUN_REMOTE 1
+#else
+#define SERVER_RUN_REMOTE 0
+#endif
+
+// "run <program> [arguments]": any program in the app pack (the C
+// programs from user/progs) runs as a process with the rest of the line
+// as its arguments; "run list" names them.
+static void run_program(cmd_ctx_t *c, int argc, char **argv) {
+    const uint8_t *pd; uint32_t psz;
+    if (pak_find(argv[1], &pd, &psz) == 0) {
+        char args[160]; args[0] = 0;
+        for (int i = 2; i < argc; i++) {
+            if (i > 2) t_cat(args, sizeof(args), " ");
+            // v5.6: an argument that was quoted ("two words", "") stays one
+            int q = !argv[i][0] || strchr(argv[i], ' ');
+            if (q) t_cat(args, sizeof(args), "\"");
+            t_cat(args, sizeof(args), argv[i]);
+            if (q) t_cat(args, sizeof(args), "\"");
+        }
+        int pid = proc_spawn_as(argv[1], args, 0, cred_current(), c->cwd);   // v5.4: as you, in this folder
+        char b[120];
+        if (pid <= 0) ksnprintf(b, sizeof(b), "could not start %s", argv[1]);
+#ifdef SERVER_BUILD
+        else if (!srv_desktop_running())
+            ksnprintf(b, sizeof(b), "started %s (pid %d): no window here, its output goes to the log ('log')", argv[1], pid);
+#endif
+        else ksnprintf(b, sizeof(b), "started %s (pid %d)", argv[1], pid);
+        cmd_out(c, b);
+    } else if (!strcmp(argv[1], "list")) {
+        cmd_out(c, "programs in the app pack:");
+        char row[CMD_COLS + 1]; row[0] = 0;
+        for (int i = 0; i < pak_count(); i++) {
+            const char *nm = pak_name_at(i);
+            if (strlen(row) + strlen(nm) + 2 > 70) { cmd_out(c, row); row[0] = 0; }
+            t_cat(row, sizeof(row), "  ");
+            t_cat(row, sizeof(row), nm);
+        }
+        if (row[0]) cmd_out(c, row);
+    } else {
+        cmd_out(c, "unknown app (try 'run list')");
+    }
+}
+
 static void run_locked(cmd_ctx_t *c, char *line) {
     while (*line == ' ') line++;
     if (!*line) return;
@@ -184,7 +251,8 @@ static void run_locked(cmd_ctx_t *c, char *line) {
                 " desktop"
 #endif
                 );
-        if (c->remote) cmd_out(c, "          exit (ends this session)");
+        if (c->remote && SERVER_RUN_REMOTE) cmd_out(c, "          run <program> [arguments], run list, exit (ends this session)");
+        else if (c->remote) cmd_out(c, "          exit (ends this session)");
         else cmd_out(c, "          open run [list]");
         cmd_out(c, "heap [classes|leaks|check]  kernel heap stats");
     } else if (!strcmp(argv[0], "clear") || !strcmp(argv[0], "cls")) {
@@ -286,6 +354,11 @@ static void run_locked(cmd_ctx_t *c, char *line) {
             if (!nl) break;
             p = nl + 1;
         }
+    } else if (c->remote && !strcmp(argv[0], "run") && argc >= 2 && !wm_app_find(argv[1]) && SERVER_RUN_REMOTE) {
+        // v5.6 (Server): a program from the app pack, run below. Without
+        // the desktop it has no window: its output goes to the log.
+        if (!users_caller_is_admin()) { cmd_out(c, DENIED); return; }
+        run_program(c, argc, argv);
     } else if (c->remote && (!strcmp(argv[0], "open") || !strcmp(argv[0], "run"))) {
         cmd_out(c, "not available over the network: it starts a program on the desktop");
     } else if (!strcmp(argv[0], "ls") || !strcmp(argv[0], "dir")) {
@@ -630,34 +703,7 @@ static void run_locked(cmd_ctx_t *c, char *line) {
     } else if (!strcmp(argv[0], "run") && argc >= 2) {
         const wm_app_t *app = wm_app_find(argv[1]);
         if (app && wm_app_launch(app) == 0) { cmd_out(c, "started"); return; }
-        // Not a registered app: any program in the app pack (the C
-        // programs from user/progs) runs as a process with the rest of
-        // the line as its arguments.
-        const uint8_t *pd; uint32_t psz;
-        if (pak_find(argv[1], &pd, &psz) == 0) {
-            char args[160]; args[0] = 0;
-            for (int i = 2; i < argc; i++) {
-                if (i > 2) t_cat(args, sizeof(args), " ");
-                t_cat(args, sizeof(args), argv[i]);
-            }
-            int pid = proc_spawn_as(argv[1], args, 0, cred_current(), c->cwd);   // v5.4: as you, in this folder
-            char b[80];
-            if (pid > 0) ksnprintf(b, sizeof(b), "started %s (pid %d)", argv[1], pid);
-            else ksnprintf(b, sizeof(b), "could not start %s", argv[1]);
-            cmd_out(c, b);
-        } else if (!strcmp(argv[1], "list")) {
-            cmd_out(c, "programs in the app pack:");
-            char row[CMD_COLS + 1]; row[0] = 0;
-            for (int i = 0; i < pak_count(); i++) {
-                const char *nm = pak_name_at(i);
-                if (strlen(row) + strlen(nm) + 2 > 70) { cmd_out(c, row); row[0] = 0; }
-                t_cat(row, sizeof(row), "  ");
-                t_cat(row, sizeof(row), nm);
-            }
-            if (row[0]) cmd_out(c, row);
-        } else {
-            cmd_out(c, "unknown app (try 'run list')");
-        }
+        run_program(c, argc, argv);
     } else {
         char b[80];
         ksnprintf(b, sizeof(b), "unknown command: %s (try 'help')", argv[0]);
