@@ -470,6 +470,10 @@ static void run_locked(cmd_ctx_t *c, char *line) {
         // v5.6: the cores (srv_smp.c)
         extern void smp_cmd(cmd_ctx_t *c, int argc, char **argv);
         smp_cmd(c, argc, argv);
+    } else if (!strcmp(argv[0], "vm")) {
+        // VM Station: virtual machines (srv_vm.c)
+        extern void vm_cmd(cmd_ctx_t *c, int argc, char **argv);
+        vm_cmd(c, argc, argv);
 #endif
     } else if (!strcmp(argv[0], "desktop")) {
 #ifdef SERVER_BUILD

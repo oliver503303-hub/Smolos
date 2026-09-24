@@ -364,6 +364,34 @@ uint64_t pmm_alloc_frame_cache(void) {
     return pa;
 }
 uint64_t mem_available_frames(void) { return g_low.free + g_high.free + bcache_frames(); }
+
+// VM Station (srv_vm.c): one free 2 MiB-aligned run of 512 frames of the
+// high zone (a virtual machine's memory, mapped with 2 MiB nested pages),
+// not zeroed; 0: none. With none free the disk cache gives all its frames
+// back and the search runs once more.
+static uint64_t zone_alloc_2m(zone_t *z) {
+    if (!z->bm || z->free < 512) return 0;
+    uint64_t i = (((z->base + 0x1FFFFF) & ~0x1FFFFFull) - z->base) / PAGE_SIZE;
+    for (; i + 512 <= z->frames; i += 512) {
+        uint64_t k = 0;
+        while (k < 512 && !bm_test(z, i + k)) k++;
+        if (k < 512) continue;
+        for (k = 0; k < 512; k++) bm_set(z, i + k);
+        z->free -= 512;
+        return z->base + i * PAGE_SIZE;
+    }
+    return 0;
+}
+uint64_t pmm_alloc_2m(void) {
+    for (int pass = 0; pass < 2; pass++) {
+        uint64_t flags = spin_lock_irqsave(&g_pmm_lock);
+        uint64_t pa = zone_alloc_2m(&g_high);
+        spin_unlock_irqrestore(&g_pmm_lock, flags);
+        if (pa || !bcache_frames()) return pa;
+        bcache_drop_all();
+    }
+    return 0;
+}
 #else
 #define pressure(low, n) do { } while (0)
 uint64_t mem_available_frames(void) { return g_low.free + g_high.free; }

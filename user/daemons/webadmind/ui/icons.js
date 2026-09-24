@@ -9,7 +9,7 @@ const ICON_BG = {
   ssh: ['#445466', '#27313d'], web: ['#6a5cf0', '#4a3bd4'], smb: ['#f5a524', '#dd7f0e'],
   time: ['#18a2d6', '#0b7fb0'], power: ['#ef5350', '#c62828'], update: ['#22b573', '#138a55'],
   login: ['#2f80ed', '#1c5fc0'], security: ['#1f9d6b', '#12764f'], folder: ['#ffc53d', '#f0a500'],
-  file: ['#ffffff', '#e8edf3'], notify: ['#7c8ea4', '#5a6b80'],
+  file: ['#ffffff', '#e8edf3'], notify: ['#7c8ea4', '#5a6b80'], vm: ['#4f6bed', '#3346c4'], containers: ['#1d91e0', '#0c6fb8'],
 };
 const GLYPH = {
   logo: '<path d="M31 16.5c-1.6-1.6-4-2.5-7-2.5-4.8 0-8 2.4-8 6 0 3.9 3.4 5 7.2 5.9 3.2.8 4.4 1.3 4.4 2.8 0 1.5-1.6 2.4-4 2.4-2.6 0-4.6-1-6-2.6l-2.9 3c1.9 2.2 5 3.5 8.8 3.5 5.2 0 8.5-2.5 8.5-6.3 0-4.1-3.6-5.2-7.6-6.1-2.9-.7-4-1.2-4-2.6 0-1.3 1.3-2.1 3.4-2.1 2 0 3.6.7 4.8 1.9z" fill="#fff"/>',
@@ -35,6 +35,8 @@ const GLYPH = {
   folder: '<path d="M9 15a2 2 0 012-2h9l3 3h14a2 2 0 012 2v16a2 2 0 01-2 2H11a2 2 0 01-2-2z" fill="#fff" opacity=".9"/>',
   file: '<path d="M16 11h11l7 7v19H16z" fill="#fff" stroke="#9aa9b8" stroke-width="1.6" stroke-linejoin="round"/><path d="M27 11v7h7" fill="none" stroke="#9aa9b8" stroke-width="1.6" stroke-linejoin="round"/>',
   notify: '<path d="M24 12a7 7 0 017 7v6l3 4H14l3-4v-6a7 7 0 017-7z" fill="#fff"/><circle cx="24" cy="33" r="3" fill="#fff"/>',
+  containers: '<path d="M10 25h28c-1 6-6 11-14 11s-12-4-14-11z" fill="#fff"/><rect x="13" y="19" width="5" height="5" fill="#fff"/><rect x="19" y="19" width="5" height="5" fill="#fff"/><rect x="25" y="19" width="5" height="5" fill="#fff"/><rect x="19" y="13" width="5" height="5" fill="#fff"/><rect x="25" y="13" width="5" height="5" fill="#fff" opacity=".8"/>',
+  vm: '<rect x="10" y="12" width="28" height="19" rx="2.5" fill="none" stroke="#fff" stroke-width="2.6"/><path d="M18 36h12M24 31v5" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/><rect x="17" y="17" width="14" height="9" rx="1.5" fill="#fff" opacity=".85"/>',
 };
 let _iconSeq = 0;
 function icon(name, cls) {

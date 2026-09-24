@@ -134,6 +134,7 @@ uint64_t mem_available_frames(void);
 uint64_t pmm_alloc_frame_cache(void);          // srv_bcache.c: a frame while more than the floor is free, not zeroed
 uint64_t pmm_cache_floor(void);                // the floor (frames)
 void     pmm_marks(uint64_t *reserve, uint64_t *low, uint64_t *high, uint64_t *floor);
+uint64_t pmm_alloc_2m(void);                   // VM Station: 512 free frames, 2 MiB-aligned, high zone, not zeroed
 #endif
 
 // ----- kheap.c -----

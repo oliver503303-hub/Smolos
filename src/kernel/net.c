@@ -327,6 +327,19 @@ int net_init(void) {
 static void tx_reap(void);
 
 // ----- TX -----
+#ifdef SERVER_BUILD
+// VM Station (srv_vm.c): the server's own frames to a virtual machine on
+// it go to that machine and not to the wire (broadcasts to both); frames
+// from the wire for a virtual machine go to it only (broadcasts to both)
+int vm_net_host_tx(const uint8_t *f, uint32_t len);
+int vm_net_from_wire(const uint8_t *f, uint32_t len);
+int net_send_wire(const void *data, uint32_t len);
+int net_send_frame(const void *data, uint32_t len) {
+    if (len >= 14 && vm_net_host_tx(data, len)) return (int)len;
+    return net_send_wire(data, len);
+}
+#define net_send_frame net_send_wire
+#endif
 // v5.6: the whole send with interrupts off. TCP sends with them off, but
 // ARP, UDP and ICMP send with them on, from the net task and from other
 // tasks: a switch in the middle let a second sender take the same
@@ -360,6 +373,9 @@ int net_send_frame(const void *data, uint32_t len) {
     irq_restore(fl);
     return (int)len;
 }
+#ifdef SERVER_BUILD
+#undef net_send_frame
+#endif
 
 // ----- RX drain -----
 static void rx_drain(void) {
@@ -385,6 +401,9 @@ static void rx_drain(void) {
             // Strip the 10-byte legacy virtio-net header.
             if (got >= sizeof(vnet_hdr_t)) {
                 uint32_t plen = got - sizeof(vnet_hdr_t);
+#ifdef SERVER_BUILD
+                if (!(plen >= 14 && vm_net_from_wire(buf + sizeof(vnet_hdr_t), plen)))
+#endif
                 net_proto_rx(buf + sizeof(vnet_hdr_t), plen);
                 g_rx_pkts++;
                 g_rx_bytes += plen;

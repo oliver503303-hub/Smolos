@@ -628,6 +628,29 @@ int vfs_swap_prepare(uint64_t bytes, fat_extent_t *ext, int max, int *n) {
     *n = k;
     return 0;
 }
+// VM Station (srv_vm.c): a new disk file of a virtual machine, `bytes` long,
+// in C:\system\vms, its clusters taken but not written (the caller writes
+// zeros over the runs of sectors it gets, straight to the disk: through the
+// file system that was one flushed write per FAT sector, 0.3 MB/s). It must
+// not exist yet. 0 (*n runs in ext), or -errno.
+int vfs_prealloc_new(const char *canon, uint64_t bytes, fat_extent_t *ext, int max, int *n) {
+    if (!g_uses_disk) return -VFS_EINVAL;
+    if (bytes > 0xFFFFF000ull || strncmp(canon, "/system/vms/", 12)) return -VFS_EINVAL;   // (canonical: no "..")
+    vlock();
+    fat_ent_t e;
+    int rc = 0, k = -1;
+    if (fat_lookup(canon, &e) == 0) rc = -VFS_EEXIST;
+    else if (fat_create(canon, 0, &e) != 0) rc = -VFS_ENOSPC;
+    else if (fat_prealloc(&e, (uint32_t)bytes) < 0) { fat_unlink(canon); rc = -VFS_ENOSPC; }
+    else if ((k = fat_extents(&e, ext, max)) < 0) { fat_unlink(canon); rc = -VFS_ENOSPC; }
+    vunlock();
+    if (rc < 0) return rc;
+    for (int i = 0; i < k; i++)
+        for (uint32_t d = 0; d < ext[i].sectors; d += 128)
+            bcache_forget(ext[i].lba + d, ext[i].sectors - d < 128 ? ext[i].sectors - d : 128);
+    *n = k;
+    return 0;
+}
 // `swap off --remove`: the file goes (swap is off)
 int vfs_swap_remove(void) {
     if (!g_uses_disk) return -VFS_EINVAL;

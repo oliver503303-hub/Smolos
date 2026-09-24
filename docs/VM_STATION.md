@@ -1,0 +1,108 @@
+# VM Station and Container Manager (SmolOS Server)
+
+VM Station runs virtual machines on the server; Container Manager runs
+Docker containers in one of them. Both are in the Server Edition only and
+do nothing until an Administrator uses them.
+
+## What you need
+
+- **An AMD processor with AMD-V (SVM) and nested paging.** In Proxmox: an
+  AMD host, CPU type `host`, and nested virtualization on the host
+  (`kvm_amd nested=1`). Intel VT-x is not supported. `vm probe` in the
+  Terminal says whether this server can run virtual machines.
+- **A core kept free for virtual machines.** Each VM runs on a core of its
+  own that runs nothing else. Control Panel > Hardware & Power > Processor
+  (or `cpu set reserve=1` in the Terminal), then restart. The server needs
+  at least 3 cores for that (core 0 and one more stay with the server).
+- **Memory.** A VM's memory is taken from the server while it runs, in
+  whole 2 MiB pieces; the server keeps its own reserve free. More than
+  1 GiB in the server is needed (VM memory comes from above the first GiB).
+- **Disk space on C:.** A VM's disks are files in `C:\system\vms\NAME\`,
+  up to 4095 MiB each (FAT32 keeps files under 4 GiB). A new disk is
+  written with zeros first, so a VM never sees what deleted files left.
+
+## VM Station
+
+Package Center > Virtualization > VM Station > Open. Or the Terminal:
+
+| Command | What it does |
+| --- | --- |
+| `vm probe` | can this server run VMs (and a test guest runs once) |
+| `vm list` | every VM and its state |
+| `vm create NAME [mem=MiB] [disk=MiB] [net=on\|off]` | a new VM (its folder, `vm.cfg`, a disk) |
+| `vm set NAME kernel=PATH initrd=PATH "cmdline=..."` | what it boots; also `mem=`, `net=`, `autostart=`, `initrd2=`, `disk1=` .. `disk3=` |
+| `vm disk NAME add MiB` / `vm disk NAME remove N` | disks (a removed disk file in the VM's folder is deleted) |
+| `vm start NAME` / `vm stop NAME` | stop is immediate, like pulling the plug |
+| `vm console NAME [POS]` / `vm send NAME TEXT` | its serial console (COM1) |
+| `vm stat NAME` | counters, and why it stopped |
+| `vm delete NAME` | the VM and its folder |
+
+A VM boots a **64-bit Linux kernel (a bzImage) with its initrd** directly:
+there is no BIOS and no installer CD. Upload the kernel and initrd with
+File Station (for example Alpine Linux's `vmlinuz-virt` and
+`initramfs-virt` from its netboot folder), then set them. Kernel command
+line `console=ttyS0` puts Linux's console on the VM's serial port, which
+the Console window shows and types into.
+
+The VM's small PC: one CPU; the 8259 interrupt controllers; the 8254
+timer; two serial ports (COM1 the console, COM2 for Container Manager's
+agent); the clock (CMOS and kvmclock); PCI with up to three virtio disks
+(`/dev/vda`..`vdc`) and a virtio network card. The network card is
+**bridged**: the VM is another computer on the server's network with a
+MAC address of its own (02:53:4d:..., the same at every start), gets its
+address by DHCP, and can reach the server and the other VMs.
+
+What does not work: other operating systems than 64-bit Linux started
+this way (no BIOS or UEFI, no Windows, no ISO boot); more than one CPU per
+VM; graphics (serial console only); USB; snapshots; moving a VM while it
+runs; Intel processors. A guest that turns paging off is stopped (QEMU's
+emulation without KVM skips nested paging then).
+
+## Container Manager
+
+Package Center > Virtualization > Container Manager > Open > Install.
+Install downloads Alpine Linux 3.24.2's netboot kernel and initramfs
+(about 22 MB) from `dl-cdn.alpinelinux.org` with the server's `fetch`
+program, and uses them only if their SHA-256 is the one written in
+SmolOS (`vm containers` in the Terminal shows the check). It then makes a
+VM called `containers` (1 GiB of memory and a 4000 MiB data disk by
+default) that starts with the server, and starts it.
+
+The VM's first start downloads Alpine's kernel modules and Docker (about
+80 MB) over the internet and formats the data disk; later starts take
+Docker from the data disk. Images and containers live on the data disk.
+When Docker runs, Container Manager lists containers and images, pulls an
+image, runs a container with one port and one variable (it starts again
+with the VM until you stop it), stops, starts and removes containers,
+shows their logs and removes images.
+
+A container's port is on the **VM's own address** (shown at the top of
+Container Manager), not the server's: `http://<VM address>:<port>`.
+
+What does not work yet: volumes, networks, compose files, more than one
+port or variable per container, private registries that need a password,
+limits on memory or CPU per container.
+
+## How it works (for maintainers)
+
+- `src/kernel/srv_vm.c`: the VMs, the `vm` command, the world switch
+  (VMRUN on the VM's core), loading Linux, disk I/O, the bridge, Container
+  Manager's `vm containers`. `srv_vm_dev.c`: the small PC's devices.
+  `srv_vm_tiny.h`: the test guests of `vm tiny`. `srv_ct_ovl.h` (made by
+  `tools/mk_ct_ovl.py`): Container Manager's settings for its Alpine VM
+  and the agent on COM2. `srv_sha256.c`: SHA-256 in pieces.
+- The guest's memory is 2 MiB pieces of the high zone (`pmm_alloc_2m`),
+  zeroed, mapped with 2 MiB nested pages. The server touches it only
+  through `vm_gp` / `vm_copy`, which check every address against it.
+- The VM's task starts on core 0 (memory, files, loading), moves to its
+  core, turns SVM on there and runs the guest; a disk request moves it to
+  core 0 for the file and back.
+- The bridge: two rings a VM; the network task (on the network's core)
+  sends the VM's frames on by MAC address and gives it the frames for it
+  (`vm_net_poll`, `vm_net_from_wire`, `vm_net_host_tx`, one lock).
+- Anything the guest does that this PC cannot do stops the VM, never the
+  server.
+- Tests: `tools/test_vmstation.py` (the test guests; Alpine Linux with a
+  disk and the network), `tools/test_containers.py` (Container Manager
+  from the download to a container answering on its port). Both need QEMU
+  with `-cpu EPYC`.

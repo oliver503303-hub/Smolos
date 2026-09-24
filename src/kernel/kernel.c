@@ -372,6 +372,8 @@ void kmain(boot_info_t *bi) {
         kprintf("[boot] warning: console task spawn failed\n");
     extern void swap_start(void);
     swap_start();                 // v5.6 Phase 6: the encrypted swap file and its pager (srv_swap.c)
+    extern void vm_boot(void);
+    vm_boot();                    // VM Station: the machines in C:\system\vms (srv_vm.c)
 #else
     if (!task_spawn_kernel("wm", wm_main_task, (void *)g_user))
         panic("boot: cannot spawn wm task");
@@ -392,6 +394,10 @@ void net_task(void *arg) {
     // we miss an interrupt.
     for (;;) {
         net_poll();
+#ifdef SERVER_BUILD
+        extern void vm_net_poll(void);
+        vm_net_poll();            // VM Station: the virtual machines' frames out (srv_vm.c)
+#endif
         net_proto_tick();
         // v5.6 Phase 4: on its own core it naps until the card's interrupt
         // (or a packet to itself) wakes it, 20 ms at most
