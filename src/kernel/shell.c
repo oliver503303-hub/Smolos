@@ -130,9 +130,9 @@ static void cmd_help(void) {
     shell_print("  beep [hz] [ms] PC speaker tone");
     shell_print("  rand           random 64-bit number");
     shell_print("  cpu            CPU vendor + brand + features");
-    shell_print("  disk           ATA / SmolFS info");
+    shell_print("  disk           ATA / FAT32 info");
     shell_print("  pci            PCI device table");
-    shell_print("  sync           flush + report SmolFS state");
+    shell_print("  sync           flush + report FAT32 state");
     shell_print("  shutdown       power off the machine");
     shell_print("  reboot         restart the machine");
     shell_print("  panic          deliberately crash");
@@ -487,7 +487,7 @@ static void cmd_stat(const char *name) {
     ksnprintf(b, sizeof(b), "  name : %s", f->name);    shell_print(b);
     ksnprintf(b, sizeof(b), "  size : %u bytes",         f->size); shell_print(b);
     ksnprintf(b, sizeof(b), "  store: %s",
-              fs_uses_disk() ? "SmolFS on IDE disk" : "ramfs (volatile)");
+              fs_uses_disk() ? "FAT32 on IDE disk" : "ramfs (volatile)");
     shell_print(b);
 }
 
@@ -642,7 +642,7 @@ static void run_command(char *line) {
     else if (!strcmp(argv[0], "ver")) {
         char vb[120];
         ksnprintf(vb, sizeof(vb),
-                  "%s %s %s (build %s) - 64-bit kernel, SmolFS, virtio-net, ring-3",
+                  "%s %s %s (build %s) - 64-bit kernel, FAT32, virtio-net, ring-3",
                   SMOLOS_NAME, SMOLOS_EDITION_DESKTOP, SMOLOS_VERSION_TAG,
                   SMOLOS_BUILD_DATE);
         shell_print(vb);

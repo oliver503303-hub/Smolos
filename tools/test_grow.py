@@ -2,6 +2,7 @@
 """Growing C: over a bigger disk (tools/test_grow.py, v5.5).
 
     python3 tools/test_grow.py IMG OUTDIR
+    python3 tools/test_grow.py DESKTOP-IMG OUTDIR desktop
 
 IMG is the Server edition's disk image. Each case prepares a copy with
 known files (a 3 MB file, folders six deep, an empty file, long names,
@@ -24,6 +25,12 @@ back with the same size, contents and time:
             tools/storage_ui_check.js) Storage Manager shows the unused
             space; Expand C:, Restart now; the next start grows C:
 
+With "desktop" IMG is the Desktop Edition's image (build/smolos.img),
+which never grows C: by itself: "new" checks that it does not; then
+again, notasked, asked, count, forged, cut as above, and "terminal"
+(an Administrator types "disk grow" and "restart", over SSH) instead
+of "web".
+
 Writes OUTDIR/checks.txt; the last line reads "test_grow: N passed, 0 failed".
 """
 import hashlib, os, shutil, struct, subprocess, sys, time
@@ -36,6 +43,8 @@ from qemu_drive import VM  # noqa: E402
 LBA = 6144
 passed = failed = 0
 lines = []
+DESKTOP = False                           # the Desktop Edition's image (argument 3)
+READY = 'listening on port 5000'          # the boot has finished (desktop: the Welcome screen)
 
 
 def ok(cond, what, detail=''):
@@ -177,7 +186,7 @@ def forged_case(src, out):
     with open(img, 'r+b') as f:
         f.seek(alba * 512); f.write(arch.ljust(8 * 512, b'\0'))
         f.seek(last * 512); f.write(bytes(h))
-    log = boot(img, out, 'forged', 'listening on port 5000')
+    log = boot(img, out, 'forged', READY)
     ok('interrupted grow' not in log and '[storage] formatting' not in log, 'forged: the header inside C: is ignored', log[-500:])
     after = tree(img)
     ok('/system/owned.txt' not in after, 'forged: nothing planted')
@@ -204,7 +213,7 @@ def freecount_case(src, out):
     vm = VM(img, os.path.join(out, 'count1'))
     vm.start()
     try:
-        vm.wait_serial('listening on port 5000', 120)
+        vm.wait_serial(READY, 120)
         m, cnt, clean, real = fsinfo(img)
         ok(not m and not clean, 'count: while C: is in use it is marked so (no marker, not clean)', (m, clean))
         vm.cmd('system_powerdown')
@@ -215,13 +224,13 @@ def freecount_case(src, out):
         vm.stop()
     m, cnt, clean, real = fsinfo(img)
     ok(m and clean and cnt == real, 'count: a clean shutdown writes the right count (%d free clusters)' % real, (m, clean, cnt, real))
-    log = boot(img, out, 'count2', 'listening on port 5000', kill_at='listening on port 5000')
+    log = boot(img, out, 'count2', READY, kill_at=READY)
     m, cnt, clean, real2 = fsinfo(img)
     ok(not m and not clean, 'count: after a power cut the count is not trusted', (m, clean))
     vm = VM(img, os.path.join(out, 'count3'))
     vm.start()
     try:
-        vm.wait_serial('listening on port 5000', 120)
+        vm.wait_serial(READY, 120)
         mib = [l for l in vm.serial().splitlines() if '[vfs] C: is FAT32' in l]
         vm.cmd('system_powerdown')
         t0 = time.time()
@@ -270,43 +279,97 @@ def web_case(src, out):
     expect_same(before, tree(img), 'web')
 
 
+def terminal_case(src, out):
+    """the Desktop Edition: an Administrator types "disk grow", then
+    "restart" (over SSH here: the Terminal's commands)"""
+    sys.path.insert(0, TOOLS)
+    from test_vm import ssh
+    img = os.path.join(out, 'terminal.img')
+    prepare(src, img, users=True, flag=False)
+    subprocess.run([sys.executable, os.path.join(TOOLS, 'fatput.py'), img, 'system/services.cfg:"icmp=1\\nssh=1\\n"'],
+                   check=True, stdout=subprocess.DEVNULL)
+    before = tree(img)
+    enlarge(img, 768)
+    port = 15525
+    vm = VM(img, os.path.join(out, 'terminal1'), nic_spec='user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:%d-:22' % port)
+    vm.start()
+    try:
+        vm.wait_serial(READY, 120)
+        got = ''
+        t0 = time.time()
+        while time.time() - t0 < 120 and 'grow_possible' not in got:
+            got = ssh(port, 'Oliver', 'secret', 'disk', 30)
+            if 'grow_possible' not in got:
+                time.sleep(2)
+        ok('grow_possible=1' in got and 'grow_pending=0' in got, 'terminal: "disk" shows the unused space', got)
+        got = ssh(port, 'Bob', 'bobpw', 'disk grow')
+        ok('denied' in got.lower() and 'asked to grow' not in vm.serial(), 'terminal: a Standard user cannot ask for it', got)
+        got = ssh(port, 'Oliver', 'secret', 'disk grow')
+        ok('next' in got and 'asked to grow C: at the next start' in vm.serial(), 'terminal: "disk grow" asks for it', got)
+        ssh(port, 'Oliver', 'secret', 'restart', 20)
+        t0 = time.time()
+        while vm.proc.poll() is None and time.time() - t0 < 90:
+            time.sleep(0.3)
+        ok(vm.proc.poll() is not None, 'terminal: "restart" restarts', vm.serial()[-400:])
+    finally:
+        vm.stop()
+    log = boot(img, out, 'terminal2', READY)
+    ok('(an Administrator asked)' in log and 'C: now fills the disk' in log, 'terminal: the next start grows C:', log[-600:])
+    check_grown(img, 768, 'terminal')
+    expect_same(before, tree(img), 'terminal')
+
+
 def main():
+    global DESKTOP, READY
     src, out = sys.argv[1], sys.argv[2]
     os.makedirs(out, exist_ok=True)
+    if len(sys.argv) > 3 and sys.argv[3] == 'desktop':
+        DESKTOP, READY = True, '[logon] Welcome screen'
+    can_expand = '(disk grow in a Terminal expands C:)' if DESKTOP else '(Storage Manager can expand C:)'
     try:
         # new: no account yet
         img = os.path.join(out, 'new.img')
         prepare(src, img, users=False, flag=False)
         before = tree(img)
         enlarge(img, 1024)
-        log = boot(img, out, 'new', 'listening on port 5000')
-        ok('[storage] growing C: from' in log and '(a new server)' in log and 'C: now fills the disk' in log,
-           'new server: C: grows at the first start', log[-800:])
-        check_grown(img, 1024, 'new server')
-        expect_same(before, tree(img), 'new server')
-        # again: nothing more to do
-        log = boot(img, out, 'again', 'listening on port 5000')
-        ok('[storage] growing' not in log and 'after C:' not in log, 'a grown disk boots without growing again', log[-400:])
+        log = boot(img, out, 'new', READY)
+        if DESKTOP:
+            ok(can_expand in log and '[storage] growing' not in log, 'desktop without accounts: C: does not grow by itself', log[-800:])
+            L = layout(img)
+            ok(L['start'] + L['len'] == 32768, 'desktop without accounts: the partition is unchanged', L)
+            expect_same(before, tree(img), 'desktop without accounts')
+            # (the rest runs on a grown disk: the "asked" case's)
+        else:
+            ok('[storage] growing C: from' in log and '(a new server)' in log and 'C: now fills the disk' in log,
+               'new server: C: grows at the first start', log[-800:])
+            check_grown(img, 1024, 'new server')
+            expect_same(before, tree(img), 'new server')
+            # again: nothing more to do
+            log = boot(img, out, 'again', READY)
+            ok('[storage] growing' not in log and 'after C:' not in log, 'a grown disk boots without growing again', log[-400:])
         # notasked: accounts, no request
         img = os.path.join(out, 'notasked.img')
         prepare(src, img, users=True, flag=False)
         before = tree(img)
         enlarge(img, 512)
-        log = boot(img, out, 'notasked', 'listening on port 5000')
-        ok('(Storage Manager can expand C:)' in log and '[storage] growing' not in log, 'set-up server, not asked: C: stays, the log says so', log[-600:])
+        log = boot(img, out, 'notasked', READY)
+        ok(can_expand in log and '[storage] growing' not in log, 'set-up computer, not asked: C: stays, the log says so', log[-600:])
         L = layout(img)
-        ok(L['start'] + L['len'] == 32768, 'set-up server, not asked: the partition is unchanged', L)
-        expect_same(before, tree(img), 'set-up server, not asked')
+        ok(L['start'] + L['len'] == 32768, 'set-up computer, not asked: the partition is unchanged', L)
+        expect_same(before, tree(img), 'set-up computer, not asked')
         # asked
         img = os.path.join(out, 'asked.img')
         prepare(src, img, users=True, flag=True)
         before = tree(img)
         enlarge(img, 1536)
-        log = boot(img, out, 'asked', 'listening on port 5000')
+        log = boot(img, out, 'asked', READY)
         ok('(an Administrator asked)' in log and 'C: now fills the disk' in log and '[users] 2 account' in log,
-           'set-up server, asked: C: grows; the accounts load', log[-800:])
+           'set-up computer, asked: C: grows; the accounts load', log[-800:])
         check_grown(img, 1536, 'asked')
         expect_same(before, tree(img), 'asked', flag_gone=True)
+        if DESKTOP:
+            log = boot(img, out, 'again', READY)
+            ok('[storage] growing' not in log and 'after C:' not in log, 'a grown disk boots without growing again', log[-400:])
         # the free space count across restarts (FSInfo)
         freecount_case(src, out)
         # forged: C: runs to the disk's end (as Setup makes it), and a
@@ -314,7 +377,11 @@ def main():
         # own archive: the next start must ignore it
         forged_case(src, out)
         # web: an Administrator presses Expand C: in Storage Manager
-        web_case(src, out)
+        # (the desktop: types "disk grow" in a Terminal)
+        if DESKTOP:
+            terminal_case(src, out)
+        else:
+            web_case(src, out)
         # cut: the power fails during the grow
         img = os.path.join(out, 'cut.img')
         prepare(src, img, users=True, flag=True, big=7)
@@ -323,7 +390,7 @@ def main():
         boot(img, out, 'cut1', None, kill_at='[storage] formatting C: over')
         L = layout(img)
         ok(L['last'][:8] == b'SMOLGROW', 'power cut: the grow header is on the disk', L['last'][:16])
-        log = boot(img, out, 'cut2', 'listening on port 5000')
+        log = boot(img, out, 'cut2', READY)
         ok('an interrupted grow of C: was found: finishing it' in log and 'C: now fills the disk' in log,
            'the next start finishes the grow from the copy', log[-800:])
         check_grown(img, 1536, 'after the power cut')

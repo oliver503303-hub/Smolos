@@ -65,7 +65,7 @@ static int fb_event(window_t *w, wm_msg_t *m) {
             gfx_fill(cx, cy, cw, tb, COL_LIGHT_GRAY);
             wm_draw_panel_raised(cx, cy, cw, tb);
             const char *backing = fs_uses_disk()
-                ? "Storage: SmolFS on primary IDE disk"
+                ? "Storage: FAT32 on primary IDE disk"
                 : "Storage: in-memory ramfs (no disk found)";
             gfx_text(cx + 8, cy + 10, backing,
                      COL_BLACK, COL_LIGHT_GRAY, 1);

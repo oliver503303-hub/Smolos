@@ -36,6 +36,21 @@
 #include "users.h"
 #endif
 
+// What Setup's screens call the file system and the edition. v5.5: the
+// disk has been FAT32 since v5.0 (the Pi-hole edition keeps its old
+// wording: it is changed only when its owner asks), and the Server
+// edition's CD says so in its title.
+#ifdef PIHOLE_BUILD
+#define SETUP_FS    "SmolFS"
+#else
+#define SETUP_FS    "FAT32"
+#endif
+#ifdef SERVER_BUILD
+#define SETUP_TITLE SMOLOS_NAME " " SMOLOS_EDITION_SERVER " " SMOLOS_VERSION_TAG " Setup"
+#else
+#define SETUP_TITLE SMOLOS_NAME " " SMOLOS_VERSION_TAG " Setup"
+#endif
+
 // ---- on-disk layout (must match Makefile / boot.asm / stage2.asm) ----
 #define LAY_STAGE1_LBA    0
 #define LAY_STAGE2_LBA    4              // byte 2048
@@ -84,7 +99,7 @@ static void screen(const char *status) {
     g_cols = (int)gfx_w() / CELL;
     g_rows = (int)gfx_h() / CELL;
     gfx_clear(COL_BG);
-    tx(1, 0, SMOLOS_NAME " " SMOLOS_VERSION_TAG " Setup", COL_TXT);
+    tx(1, 0, SETUP_TITLE, COL_TXT);
     hline(1, COL_BAR);
     gfx_fill(0, (g_rows - 1) * CELL, g_cols * CELL, CELL, COL_BAR);
     tx_bg(2, g_rows - 1, status, COL_BARTXT, COL_BAR);
@@ -310,7 +325,11 @@ static int seed_files(int row) {
     }
     // First-boot marker: the installed system's first boot runs the
     // account screen and rewrites this file.
+#ifdef SERVER_BUILD
+    const char *cfg = "firstboot=1\ncomputer=SmolOS\n";      // v5.5: smolos.local until the setup wizard names it
+#else
     const char *cfg = "firstboot=1\ncomputer=SMOLOS-PC\n";
+#endif
     if (seed_write("/system/setup.cfg", cfg, (uint32_t)strlen(cfg)) < 0) return -2;
     return 0;
 }
@@ -333,7 +352,7 @@ static int screen_welcome(const disk_t *d) {
     r = para(2, r + 1, g_cols - 4,
              "This part of the Setup program prepares SmolOS to run on your computer. "
              "It writes the boot code and the kernel to the first IDE hard disk, creates "
-             "the SmolFS file system and copies the starter files.", COL_TXT);
+             "the " SETUP_FS " file system and copies the starter files.", COL_TXT);
     r = para(4, r + 1, g_cols - 6, "* To set up SmolOS now, press ENTER.", COL_TXT);
     r = para(4, r + 1, g_cols - 6, "* To repair an existing SmolOS installation "
              "(rewrites the boot code and kernel, keeps your files), press R.", COL_TXT);
@@ -393,7 +412,7 @@ static int screen_disk(const disk_t *d, int repair) {
     tx_bg(4, r + 1, b, COL_HILITE_FG, COL_HILITE_BG);
     r += 3;
     if (d->has_smolfs) {
-        ksnprintf(b, sizeof(b), "    C:  Partition1  [SmolFS]  %s", d->has_boot ? "SmolOS installed" : "files present");
+        ksnprintf(b, sizeof(b), "    C:  Partition1  [" SETUP_FS "]  %s", d->has_boot ? "SmolOS installed" : "files present");
         r = para(4, r, g_cols - 6, b, COL_TXT);
     } else {
         r = para(4, r, g_cols - 6, "    Unpartitioned space", COL_TXT);
@@ -403,7 +422,7 @@ static int screen_disk(const disk_t *d, int repair) {
         r = para(2, r, g_cols - 4, "Repair: Setup will rewrite the master boot record, stage2 and "
                  "the kernel. The FAT32 partition and every file on it are left alone.", COL_TXT);
     } else if (d->has_smolfs) {
-        r = para(2, r, g_cols - 4, "WARNING: this disk already contains a SmolFS file system. "
+        r = para(2, r, g_cols - 4, "WARNING: this disk already contains a " SETUP_FS " file system. "
                  "Setup will create a new partition table, format the partition and "
                  "ALL FILES ON IT WILL BE LOST.", COL_PROG);
         status("F=Format and install   ESC=Quit");
@@ -489,8 +508,13 @@ static void screen_done(int repair) {
              "boot order) and restart. Your computer will restart automatically in 15 seconds.",
              COL_TXT);
     if (!repair)
+#ifdef SERVER_BUILD
+        para(2, r + 1, g_cols - 4, "On the first start the screen shows the server's address: "
+             "open it in a web browser to set the server up.", COL_DIM);
+#else
         para(2, r + 1, g_cols - 4, "On the first start SmolOS asks for a computer name, a user "
              "name and a password.", COL_DIM);
+#endif
     kprintf("[setup] complete; rebooting\n");
     uint64_t end = pit_ticks() + 1500;
     while (pit_ticks() < end) {

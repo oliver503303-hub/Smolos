@@ -34,8 +34,10 @@
 
 #ifdef SERVER_BUILD
 #define UPD_EDITION "server"
+#define UPD_THIS    "The server"
 #else
 #define UPD_EDITION "xp"
+#define UPD_THIS    "SmolOS"
 #endif
 
 static void line(cmd_ctx_t *c, const char *key, const char *val) {
@@ -165,7 +167,7 @@ void update_cmd(cmd_ctx_t *c, int argc, char **argv) {
     kfree(f);
     if (r != 0) {
         char b[200];
-        ksnprintf(b, sizeof(b), "Writing %s to the disk failed (%s). The server may not start: restore the VM snapshot, or install the update again before restarting.",
+        ksnprintf(b, sizeof(b), "Writing %s to the disk failed (%s). " UPD_THIS " may not start: restore the VM snapshot, or install the update again before restarting.",
                   step, r == -3 ? "it did not read back the same" : "disk error");
         kprintf("[update] FAILED writing %s (%d)\n", step, r);
         fail(c, b);
