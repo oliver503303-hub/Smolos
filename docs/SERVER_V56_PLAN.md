@@ -95,6 +95,18 @@ behind SSH and HTTPS gain from the cores in Phase 3.
    back with STR), kernel stack, double-fault stack, idle loop.
 6. The new cores only sleep in this phase.
 
+Phase 1 is done (`src/kernel/srv_smp.c`, `ap_boot.asm`). The Terminal's
+`cpu` lists the cores, `cpu ping` wakes each one and waits for its
+answer, `cpu cores N|all` (Administrators) sets how many start next
+time (`C:\system\cpu.cfg`). The `srvsmp` suite boots 1, 2, 4, 8 and 12
+cores (12: only 8 start), checks `cpu ping`, the 1-core switch and back,
+and what the sleeping cores cost the host (4 % of a host core at 8 cores
+idle, as at 1). The full test run passed at 1, 2, 4 and 8 cores, except
+once at 2 cores: `srvnet` found an old bug in the `fetch` program (when
+its first read returned more than 4 KB, it counted where the file began
+from the wrong end and lost the first KBs, yet said it had saved the
+file); fixed, and `srvnet` passes again at every core count.
+
 ## How the cores share the kernel: the hop
 
 The kernel keeps running on core 0 only; programs run on the other

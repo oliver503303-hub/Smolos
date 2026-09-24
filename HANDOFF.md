@@ -23,7 +23,7 @@ admin's address, the setup wizard on port 5000, the web desktop on HTTPS
 
 Phase 0 (done): the tests moved to the Server Edition.
 `tools/run_regression.sh OUTDIR` runs the Server's suites by default
-(`server srvweb vm lan grow srvprog srvmem8g srvnet srvboot`; the
+(`server srvweb vm lan grow srvprog srvmem8g srvnet srvboot srvsmp`; the
 Desktop Edition's still run by name); `SMP=N` gives every VM N cores.
 `tools/test_srv.py` drives the server without a desktop, over its serial
 console and SSH. Programs run without a window when the desktop is off
@@ -39,6 +39,19 @@ that died holding the shell lock froze every shell; every FAT write
 walked the file's whole cluster chain (writing a big file took time
 growing with the square of its size); a file created in a missing folder
 said "disk full".
+
+Phase 1 (done): the cores start and sleep (`src/kernel/srv_smp.c`,
+`ap_boot.asm`): the ACPI MADT, at most 8 cores (more are never started),
+the local APICs (core 0 in virtual-wire mode: the devices' interrupts
+still come through the 8259 PIC to core 0), the local APIC timer
+calibrated, a startup page at 0x7000, a TSS per core (`cpu_id()` reads
+the core's number back with STR). `cpu`, `cpu ping`, `cpu cores N|all`
+in the Terminal; the `srvsmp` suite. The full run passed at 1, 2, 4 and
+8 cores; at 2 it found an old bug in `fetch` (a download lost its first
+KBs when the first read returned more than 4 KB), fixed.
+
+Next: Phase 2 (the scheduler on every core, spinlocks, the log from any
+core), then Phase 3 (programs on the other cores).
 
 ## Where things stood (2026-09-24, v5.5)
 

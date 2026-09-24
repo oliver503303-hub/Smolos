@@ -36,13 +36,20 @@ int main(int argc, char **argv) {
     while ((r = recv(fd, buf, sizeof(buf), 0)) > 0) {
         char *data = buf; size_t len = (size_t)r;
         if (!in_body) {
-            size_t take = len; if (hn + take > sizeof(head) - 1) take = sizeof(head) - 1 - (size_t)hn;
+            size_t before = (size_t)hn;                     // bytes of head from earlier chunks
+            size_t take = len; if (before + take > sizeof(head) - 1) take = sizeof(head) - 1 - before;
             memcpy(head + hn, buf, take); hn += (int)take; head[hn] = 0;
             char *sep = strstr(head, "\r\n\r\n");
-            if (!sep) continue;
+            if (!sep) {
+                if (hn == (int)sizeof(head) - 1) { fprintf(stderr, "fetch: the reply's header is longer than 4 KB\n"); fclose(out); close(fd); return 1; }
+                continue;
+            }
+            // v5.6: the body starts hlen - before bytes into this chunk. It
+            // was counted from the chunk's end, wrong when the chunk was
+            // longer than the head buffer took: the first KBs of the file
+            // were lost when a first read returned more than 4 KB.
             size_t hlen = (size_t)(sep + 4 - head);
-            size_t consumed_before = (size_t)hn - len;      // bytes of head from earlier chunks
-            data = buf + (hlen - consumed_before); len = (size_t)r - (hlen - consumed_before);
+            data = buf + (hlen - before); len = (size_t)r - (hlen - before);
             in_body = 1;
             char *eol = strchr(head, '\r'); if (eol) *eol = 0;
             printf("%s\n", head);
