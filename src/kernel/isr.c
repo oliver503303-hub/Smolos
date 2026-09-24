@@ -145,8 +145,9 @@ void isr_dispatch(isr_frame_t *f) {
         int r = mm_user_fault(fp, cr2, f->error);
         cli();
         if (r == 1) {
-            int home = task_home(task_current());
-            if (cpu_id() != home) task_hop(home);
+            // back to the core it ran on (a fault is not a call: a program
+            // an idle core borrowed stays there, Phase 5)
+            if (cpu_id() != core) task_hop(core);
             return;
         }
         if (r < 0) {

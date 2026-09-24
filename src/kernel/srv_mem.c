@@ -122,8 +122,9 @@ void mem_swap_cmd(cmd_ctx_t *c, int argc, char **argv) {
     if (argc >= 3 && !strcmp(argv[1], "tamper")) {
         if (!users_caller_is_admin()) { cmd_out(c, DENIED); return; }
         int r = swap_tamper((int)strtol_k(argv[2]));
-        cmd_out(c, r > 0 ? "the tag of one of its pages in the swap file was changed: it ends when it touches that page"
-                         : r == 0 ? "none of its pages is in the swap file" : "no such program");
+        char t[120];
+        ksnprintf(t, sizeof(t), "the tags of %d of its pages in the swap file were changed: it ends when it touches one", r);
+        cmd_out(c, r > 0 ? t : r == 0 ? "none of its pages is in the swap file" : "no such program");
         return;
     }
     if (argc >= 2) { cmd_out(c, "usage: swap [tamper PID]"); return; }

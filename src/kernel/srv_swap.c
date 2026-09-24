@@ -464,10 +464,10 @@ void swap_status(char *out, int cap) {
               (unsigned long)(g_slots * PG >> 20), (unsigned long)(g_nused * 4), (unsigned long)g_outs,
               (unsigned long)g_ins, (unsigned long)g_errors, (unsigned long)g_damaged);
 }
-// `swap tamper PID` (a test, Administrators): the tag of one of that
-// program's pages in the swap file changed, as if the file had been
-// written from outside: the program must end when it touches that page.
-// 1 done; 0 none of its pages is out; -1 no such program.
+// `swap tamper PID` (a test, Administrators): the tags of that program's
+// pages in the swap file changed, as if the file had been written from
+// outside: the program must end at the first of them it touches. How many
+// pages were changed; -1: no such program.
 int swap_tamper(int pid) {
     if (!g_on) return 0;
     for (int i = 0; i < PROC_MAX; i++) {
@@ -476,17 +476,17 @@ int swap_tamper(int pid) {
         mm_lock(p);
         int done = 0;
         uint64_t hi = (p->brk + PG - 1) & ~(PG - 1);
-        for (uint64_t va = SMOL_USER_BASE; va < hi && !done; va += PG) {
+        for (uint64_t va = SMOL_USER_BASE; va < hi; va += PG) {
             uint64_t *pte = vmm_pte(p->pml4, va);
             if (!pte) { va = (va | ((1ULL << 21) - 1)) + 1 - PG; continue; }
             uint64_t e = *pte;
             if ((e & PTE_P) || !(e & PTE_SWAP) || SLOT_OF(e) >= g_slots) continue;
             uint64_t sl = SLOT_OF(e);
             meta(sl)->tag[sl % CHUNK][0] ^= 1;
-            kprintf("[swap] test: the tag of '%s' pid=%d's page at %p (slot %lu) changed\n", p->name, p->pid, (void *)va, (unsigned long)sl);
-            done = 1;
+            done++;
         }
         mm_unlock(p);
+        kprintf("[swap] test: the tags of %d of '%s' pid=%d's pages in the swap file changed\n", done, p->name, p->pid);
         return done;
     }
     return -1;

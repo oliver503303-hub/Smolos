@@ -1289,7 +1289,7 @@ def part_swap(img, out):
             mm = re.search(r'^\s*%d\s+memtest\s+\d+ KiB\s+(\d+) KiB' % p1, sh.run('mem'), re.M)
             out1 = int(mm.group(1)) if mm else 0
         got = sh.run('swap tamper %d' % p1)
-        ok('was changed' in got, 'swap tamper: one of its pages changed in the swap file (a test)', (out1, got))
+        ok('were changed' in got, 'swap tamper: its pages in the swap file changed (a test)', (out1, got))
         how1, log1 = sh.ended('memtest', p1, 600)
         how2, _ = sh.ended('memtest', p2, 900)
         ok(how1.startswith(('killed', 'exited (-9)')) and ("a page of 'memtest' pid=%d came back damaged" % p1) in log1,
