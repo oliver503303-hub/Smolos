@@ -326,13 +326,14 @@ def run(root):
 
     print('== update file (Update & Restore)')
     top = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    sup_path = os.path.join(top, 'build-server', 'smolos-5.5-server.sup')
+    ver = [l.split('"')[1] for l in open(os.path.join(top, 'include', 'smolos', 'version.h')) if l.startswith('#define SMOLOS_VERSION_STR')][0]
+    sup_path = os.path.join(top, 'build-server', 'smolos-%s-server.sup' % ver)
     sup = open(sup_path, 'rb').read() if os.path.exists(sup_path) else None
     ok('the Server update file was built (make BUILD=build-server SERVER=1)', sup is not None, sup_path)
     O = dict(A, **{'Content-Type': 'application/octet-stream'})
     if sup:
         r = req('POST', '/webapi/update', sup, headers=O)
-        ok('upload the update file: checked and described', r.status == 200 and r.json.get('ok') and r.json.get('version') == '5.5'
+        ok('upload the update file: checked and described', r.status == 200 and r.json.get('ok') and r.json.get('version') == ver
            and r.json.get('edition') == 'server' and r.json.get('size') == len(sup) and r.json.get('kernel', 0) > 100000, (r.status, r.body[:300]))
         ok('it waits in C:\\system\\update.sup', rd(root, 'system/update.sup') == sup)
         ok('discard removes it', api('update/discard', {}).status == 200 and not os.path.exists(os.path.join(root, 'system/update.sup')))
@@ -377,7 +378,7 @@ def run(root):
         r = req('POST', '/webapi/update', sup, headers=O)
         ok('upload again', r.status == 200 and r.json.get('ok'))
         r = api('update/apply', {})
-        ok('apply: installed (the host stand-in removes the file)', r.status == 200 and r.json.get('ok') and r.json.get('version') == '5.5'
+        ok('apply: installed (the host stand-in removes the file)', r.status == 200 and r.json.get('ok') and r.json.get('version') == ver
            and not os.path.exists(os.path.join(root, 'system/update.sup')), (r.status, r.body[:200]))
 
     print('== services switches (Package Center, Security, Terminal & SSH, Hardware & Power)')

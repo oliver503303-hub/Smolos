@@ -2,19 +2,26 @@
 # Run every QEMU test script against the current build and summarise.
 #
 #   bash tools/run_regression.sh OUTDIR [suite...]
+#   SMP=4 bash tools/run_regression.sh OUTDIR     (v5.6: every VM with 4 cores)
 #
-# Suites: smoke libc proc fs kill mem8g install users net web https
-# webpages server vm lan grow vmdesk growdesk upgrade ssh sftp share
-# account browser browser2 (default: all; `pihole` only by name). Each suite gets OUTDIR/<suite>/
-# with screenshots, serial.log, driver.log and host.log; OUTDIR/summary.txt
-# lists PASS / FAIL with the reason. A suite fails when the driver stops
-# on an error (a "wait" that never matched, QMP trouble), when the serial
-# log shows a kernel fault / panic, or when one of the suite's own checks
-# below fails. Suites that use the same host ports run one after another;
-# the rest run in parallel (at most 4 VMs at a time).
+# v5.6: the owner froze the Desktop Edition at v5.5 (and the Pi-hole
+# edition at pihole-v2.0): the default suites are the Server Edition's
+# (make BUILD=build-server SERVER=1):
+#   server srvweb vm lan grow srvprog srvmem8g srvnet srvboot  (srvsmp: from Phase 1)
+# The Desktop Edition's suites still run by name, against build/smolos.img:
+#   smoke libc proc fs kill mem8g install users net web https webpages
+#   vmdesk growdesk upgrade ssh sftp share account browser browser2 (and pihole)
+# Each suite gets OUTDIR/<suite>/ with screenshots, serial.log,
+# driver.log and host.log; OUTDIR/summary.txt lists PASS / FAIL with the
+# reason. A suite fails when the driver stops on an error (a "wait" that
+# never matched, QMP trouble), when the serial log shows a kernel fault /
+# panic, or when one of the suite's own checks below fails. Suites that
+# use the same host ports run one after another; the rest run in
+# parallel (at most 4 VMs at a time, 2 with SMP above 2: multi-threaded
+# TCG gives each virtual core a host thread).
 #
 # Needs: qemu-system-x86_64, python3 (Pillow), curl, openssl, smbclient,
-# ssh + sshpass (ssh/share/account/vmdesk/growdesk).
+# ssh + sshpass, node with playwright (server, srvweb).
 set -u
 top=$(cd "$(dirname "$0")/.." && pwd)
 export SMOLOS_TOP=$top
@@ -22,13 +29,19 @@ OUT=${1:?usage: run_regression.sh OUTDIR [suite...]}
 shift
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
-# (pihole is not in the default list: the owner froze the Pi-hole edition, 2026-09-24)
-ALL="smoke libc proc fs kill mem8g install users net web https webpages server vm lan grow vmdesk growdesk upgrade ssh sftp share account browser browser2"
+# v5.6: the number of virtual cores of every VM (tools/qemu_drive.py reads SMOLOS_SMP)
+SMP=${SMP:-1}
+export SMOLOS_SMP=$SMP
+MAXVMS=4
+[ "$SMP" -gt 2 ] && MAXVMS=2
+ALL="server srvweb vm lan grow srvprog srvmem8g srvnet srvboot"
 SUITES=${*:-$ALL}
 IMG=$top/build/smolos.img
 ISO=$top/build/smolos.iso
+SIMG=$(ls "$top"/build-server/smolos-*-server.img 2>/dev/null | head -1)
 DRIVE="python3 $top/tools/qemu_drive.py"
 : > "$OUT/summary.txt"
+echo "SMP=$SMP (virtual cores per VM)" > "$OUT/smp.txt"
 
 result() {   # suite PASS|FAIL reason
     printf '%-9s %s %s\n' "$1" "$2" "$3" | tee -a "$OUT/summary.txt"
@@ -304,8 +317,37 @@ sys.exit(0 if ok else 1)
 PY
 }
 
+# v5.6: the Server Edition without a desktop (tools/test_srv.py): programs,
+# 8 GiB, the network services; and the web test site in Chromium
+suite_srvpart() {   # suite part
+    local s=$1 part=$2
+    if [ -z "$SIMG" ]; then result "$s" FAIL "build-server/*.img missing (make BUILD=build-server SERVER=1)"; return; fi
+    mkdir -p "$OUT/$s"
+    python3 "$top/tools/test_srv.py" "$SIMG" "$OUT/$s" "$part" > "$OUT/$s/driver.log" 2>&1; local r=$?
+    cat "$OUT/$s"/*/serial.log > "$OUT/$s/serial.log" 2>/dev/null
+    if [ $r != 0 ]; then result "$s" FAIL "$(grep -m1 '^FAIL' "$OUT/$s/checks.txt" 2>/dev/null | cut -c1-150)"; return; fi
+    check "$s" 0 want "$s" "test_srv: [0-9]* passed, 0 failed" checks.txt
+}
+suite_srvprog()   { suite_srvpart srvprog programs; }
+suite_srvmem8g()  { suite_srvpart srvmem8g mem8g; }
+suite_srvnet()    { suite_srvpart srvnet net; }
+suite_srvboot()   { suite_srvpart srvboot boot; }
+suite_srvsmp()    { suite_srvpart srvsmp smp; }
+suite_srvweb() {
+    # the web test site (tools/websuite) in C:\www of a server whose web
+    # servers are switched on in services.cfg; Chromium against both
+    if [ -z "$SIMG" ]; then result srvweb FAIL "build-server/*.img missing (make BUILD=build-server SERVER=1)"; return; fi
+    cp "$SIMG" "$OUT/srvweb.img"
+    local args=(www/) d f
+    while IFS= read -r d; do args+=("www/${d#./}/"); done < <(cd "$top/tools/websuite" && find . -mindepth 1 -type d | sort)
+    while IFS= read -r f; do args+=("www/${f#./}=$top/tools/websuite/${f#./}"); done < <(cd "$top/tools/websuite" && find . -type f | sort)
+    python3 "$top/tools/fatput.py" "$OUT/srvweb.img" "${args[@]}" 'system/services.cfg:"icmp=1\nwebadmin=1\nhttp=1\nhttps=1\n"' > /dev/null
+    run srvweb "$OUT/srvweb.img" "$top/tools/qemu_srv_webpages.txt" --nic "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:18080-:80,hostfwd=tcp:127.0.0.1:10443-:443"
+    check srvweb $? want srvweb "web_pages_check: [0-9]* passed, 0 failed" pages.txt
+}
+
 # port groups: suites in one group run one after another
-declare -A GROUP=( [net]=p80 [web]=p80 [https]=p80 [webpages]=p80 [ssh]=p22 [sftp]=p22 [share]=p22 [account]=p22 [browser]=ts [browser2]=ts )
+declare -A GROUP=( [net]=p80 [web]=p80 [https]=p80 [webpages]=p80 [srvweb]=p80 [ssh]=p22 [sftp]=p22 [share]=p22 [account]=p22 [browser]=ts [browser2]=ts )
 declare -A QUEUE
 for s in $SUITES; do
     g=${GROUP[$s]:-$s}
@@ -315,7 +357,7 @@ pids=()
 for g in "${!QUEUE[@]}"; do
     ( for s in ${QUEUE[$g]}; do "suite_$s"; done; [ -n "${TS_PID:-}" ] && kill "$TS_PID" 2>/dev/null ) &
     pids+=($!)
-    while [ "$(jobs -rp | wc -l)" -ge 4 ]; do sleep 2; done
+    while [ "$(jobs -rp | wc -l)" -ge "$MAXVMS" ]; do sleep 2; done
 done
 wait "${pids[@]}"
 echo "----"

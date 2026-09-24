@@ -313,6 +313,12 @@ static void uwin_free(proc_t *p, uwin_t *u) {
 
 // SYS_WIN_CREATE. Runs on the process task.
 int proc_win_create(proc_t *p, smol_win_desc_t *d) {
+#ifdef SERVER_BUILD
+    // v5.6: the screen shows the status page, not a desktop: no windows
+    // (the C library then writes a text program's output to the log)
+    extern int srv_desktop_running(void);
+    if (!srv_desktop_running()) return -1;
+#endif
     int slot = -1;
     for (int i = 0; i < PROC_WINS; i++) if (!p->win[i].used) { slot = i; break; }
     if (slot < 0) return -1;
@@ -425,6 +431,10 @@ static void prompt_done_cb(const char *text, void *user) {
 }
 
 int proc_prompt(proc_t *p, const char *title, const char *label, const char *initial, int token) {
+#ifdef SERVER_BUILD
+    extern int srv_desktop_running(void);
+    if (!srv_desktop_running()) return -1;             // v5.6: nobody could answer it
+#endif
     prompt_ctx_t *c = (prompt_ctx_t *)kmalloc(sizeof(*c));
     if (!c) return -1;
     c->pid = p->pid; c->token = token;
@@ -435,6 +445,15 @@ int proc_prompt(proc_t *p, const char *title, const char *label, const char *ini
 }
 
 int proc_msgbox(const char *title, const char *body) {
+#ifdef SERVER_BUILD
+    extern int srv_desktop_running(void);
+    if (!srv_desktop_running()) {
+        // v5.6: no desktop to show it on: the log gets it
+        proc_t *p = proc_current();
+        kprintf("[proc] '%s' shows a message: %s: %s\n", p ? p->name : "?", title, body);
+        return 0;
+    }
+#endif
     wm_lock();
     wm_msgbox(title, body);
     wm_unlock();
@@ -594,7 +613,11 @@ int proc_spawn_as(const char *exe, const char *arg, int ppid, uint32_t uid, cons
     // The argument string lives at the top of the stack; RDI points at it.
     uint64_t argva = SMOL_USER_STACK_TOP - 512;
     uint64_t argpa = vmm_lookup(p->pml4, argva);
-    char *argp = (char *)(uintptr_t)argpa;
+    // v5.6: through pmm_p2v: the stack frame may lie above 1 GiB (the
+    // high zone, on a machine with more RAM), and the caller may be a
+    // process (`run` over SSH or the web admin's Terminal), whose own
+    // memory is what its low addresses map to
+    char *argp = (char *)pmm_p2v(argpa);
     strncpy(argp, arg ? arg : "", 255);
     argp[255] = 0;
     strncpy(argp + 256, exe, 255);
@@ -603,14 +626,16 @@ int proc_spawn_as(const char *exe, const char *arg, int ppid, uint32_t uid, cons
 
     char tname[TASK_NAME_MAX];
     ksnprintf(tname, sizeof(tname), "p:%s", exe);
-    // v5.4: the task's user is set before it can run (task_spawn_user)
-    p->task = task_spawn_user(tname, entry, p->pml4, rsp, argva, argva + 256, uid);
+    // v5.4: the task's user is set before it can run (task_spawn_user);
+    // v5.6: so is its process, and it runs only once all of this is done
+    p->task = task_spawn_user(tname, entry, p->pml4, rsp, argva, argva + 256, uid, p);
     if (!p->task) { proc_free_slot(p); return -1; }
     p->task_tid = task_id(p->task);
-    task_set_proc(p->task, p);
     kprintf("[proc] spawned '%s' pid=%d ppid=%d uid=%u entry=%p brk=%p frames=%lu\n",
             p->name, p->pid, p->ppid, (unsigned)uid, (void *)entry, (void *)p->brk, (unsigned long)p->frames);
-    return p->pid;
+    int pid = p->pid;
+    task_wake(p->task);
+    return pid;
 }
 
 // ----------------------------------------------------------------------

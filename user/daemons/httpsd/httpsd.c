@@ -935,9 +935,14 @@ int main(void) {
     plat_identity_t id;
     plat_identity(&id);
     // a key made before the random pool is ready would be guessable, and
-    // a certificate before DHCP would miss the address: wait a little
-    for (int i = 0; i < 100 && (!id.entropy_ready || !id.ip); i++) {
-        plat_status("starting: waiting for the network and the random pool");
+    // a certificate before DHCP would miss the address: wait for the
+    // address a little, for the random pool as long as it takes (v5.6:
+    // it gave up after 30 s, and a server nobody talked to in its first
+    // half minute had no HTTPS until the service was switched on again;
+    // the web admin also waits). Network traffic fills the pool.
+    for (int i = 0; !id.entropy_ready || (!id.ip && i < 100); i++) {
+        plat_status(id.entropy_ready ? "starting: waiting for the network"
+                                     : "starting: waiting for the random pool (network traffic fills it)");
         plat_sleep_ms(300);
         plat_identity(&id);
     }

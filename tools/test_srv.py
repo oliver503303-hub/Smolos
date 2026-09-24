@@ -1,0 +1,675 @@
+#!/usr/bin/env python3
+"""The Server Edition's own test suites (tools/test_srv.py, v5.6).
+
+    python3 tools/test_srv.py SERVER-IMG OUTDIR PART
+
+The owner froze the Desktop Edition at v5.5, so the tests of programs,
+files and network services that ran on its desktop run here, on the
+Server image, without a desktop: through the serial console (as
+Proxmox's serial terminal) and over the network. Programs run without a
+window there; what they print goes to the log (the `log` command).
+
+PART is one of
+  programs  the C library self-test, arguments, a sieve, `cat`, every
+            kind of crash (crashme), a program that never ends and
+            `kill`, `kill` during file-system calls (diskstress), eight
+            programs at once, memory back after they end, who may `run`
+  mem8g     the same library test and a big sieve with 8 GiB of RAM
+  net       SSH (password, key, refused), SFTP and SCP (round trips,
+            refused paths), file sharing (SMB, with the fuzzer), the
+            web server (HTTP, HTTPS with its fuzzer), programs using the
+            network (tcpget, fetch), time sync against a time server
+            that answers falsely twice first
+  boot      the compressed kernel: a plain one still starts, damaged
+            ones are refused before they run
+  smp       the cores (v5.6): at 1, 2, 4, 8 and 12 cores, how many run
+            (at most 8), `cpu`, `cpu ping`, what the sleeping cores cost
+            the host, the 1-core switch (cpu.cfg) across a restart
+
+Every part boots its own VM. SMOLOS_SMP=N runs them with N cores (the
+smp part sets its own).
+Writes OUTDIR/checks.txt; the last line reads
+"test_srv: N passed, 0 failed" when everything worked.
+"""
+import hashlib, os, re, shutil, socket, subprocess, sys, tempfile, time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from qemu_drive import VM  # noqa: E402
+from test_vm import Tty, ssh  # noqa: E402
+
+passed = failed = 0
+lines = []
+READY = 'listening on port 5000'           # the web admin: the boot has finished
+
+
+def ok(cond, what, detail=''):
+    global passed, failed
+    if cond:
+        passed += 1
+        lines.append('PASS ' + what)
+    else:
+        failed += 1
+        lines.append('FAIL ' + what + (': ' + str(detail)[:400] if detail else ''))
+    print(lines[-1], flush=True)
+
+
+def fatput(img, *args):
+    subprocess.run([sys.executable, os.path.join(HERE, 'fatput.py'), img] + list(args), check=True, stdout=subprocess.DEVNULL)
+
+
+def host(cmd, cwd, timeout=600):
+    """a host command (bash); its output, also appended to cwd/host.log"""
+    r = subprocess.run(['bash', '-c', cmd], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
+    out = r.stdout.decode('utf-8', 'replace')
+    with open(os.path.join(cwd, 'host.log'), 'a') as f:
+        f.write('$ %s\n%s[rc=%d]\n' % (cmd, out, r.returncode))
+    return out
+
+
+PROMPT = re.compile(r'(?:^|\n)[^\r\n]*@[^\r\n]* C:[^\r\n]*> $')
+
+
+class Shell:
+    """an Administrator signed in on the serial console"""
+
+    def __init__(self, t, user, pw):
+        self.t = t
+        t.quiet_for(1)
+        t.send('\r')
+        t.expect('login: ', 30)
+        t.send(user + '\r')
+        t.expect('Password: ', 15)
+        t.send(pw + '\r')
+        got = t.expect('> ', 30)
+        if 'Type \'help\'' not in got:
+            raise RuntimeError('sign-in on the serial console failed: %r' % got[-300:])
+
+    def run(self, cmd, timeout=60):
+        """one command; its output (without the echoed command line)"""
+        with self.t.lock:
+            self.t.buf = ''
+        self.t.send(cmd + '\r')
+        end = time.time() + timeout
+        while True:
+            with self.t.lock:
+                b = self.t.buf.replace('\r', '')
+                m = PROMPT.search(b)
+                if m:
+                    self.t.buf = ''
+                    out = b[:m.start()]
+                    nl = out.find('\n')
+                    return out[nl + 1:] if nl >= 0 else ''
+            if time.time() > end:
+                raise TimeoutError('no prompt after %r; got %r' % (cmd, b[-400:]))
+            time.sleep(0.05)
+
+    def log(self, n=150):
+        return self.run('log %d' % n, 60)
+
+    def log_wait(self, needle, timeout=60, n=150):
+        """the log (its last n lines) once it shows needle (a string or a regex)"""
+        end = time.time() + timeout
+        while True:
+            got = self.log(n)
+            if (needle.search(got) if hasattr(needle, 'search') else needle in got):
+                return got
+            if time.time() > end:
+                return got
+            time.sleep(1)
+
+    def start(self, cmdline):
+        """`run` a program; its pid (0 if it did not start: the answer and
+        the log's end are noted)"""
+        got = self.run('run ' + cmdline)
+        m = re.search(r'started \S+ \(pid (\d+)\)', got)
+        if not m:
+            lines.append('INFO run %s: %r; log: %r' % (cmdline, got[-200:], self.log(30)[-1500:]))
+            print(lines[-1], flush=True)
+        return int(m.group(1)) if m else 0
+
+    def ended(self, name, pid, timeout=120):
+        """wait until the program ended; (how, the log)"""
+        pat = re.compile(r"'%s' pid=%d (exited \(-?\d+\)|terminated: [^\n]*|killed[^\n]*)" % (re.escape(name), pid))
+        got = self.log_wait(pat, timeout)
+        m = pat.search(got)
+        if not m:
+            lines.append('INFO %s pid %d did not end within %d s; log: %r' % (name, pid, timeout, got[-2000:]))
+            print(lines[-1], flush=True)
+        return (m.group(1) if m else ''), got
+
+    def free_frames(self):
+        m = re.search(r'free=(\d+)\s+total=(\d+)', self.run('free'))
+        return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+
+    def signout(self):
+        self.t.send('exit\r')
+        self.t.expect('Signed out.', 15)
+
+
+def ssh_banner(port, timeout):
+    """the SSH server on that forwarded port sends its banner"""
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            with socket.create_connection(('127.0.0.1', port), timeout=3) as c:
+                c.settimeout(3)
+                if c.recv(64).startswith(b'SSH-2.0-'):
+                    return True
+        except OSError:
+            pass
+        time.sleep(0.5)
+    return False
+
+
+def app_lines(logtext, name):
+    """what a program printed (its lines in the log, the tag removed)"""
+    tag = '[app %s] ' % name
+    return [l.split(tag, 1)[1] for l in logtext.splitlines() if tag in l]
+
+
+def boot(img, out, name, users, services, nic=None, mem=1024, smp=None, fresh=True):
+    """a copy of the image with accounts and services.cfg (fresh=False:
+    the copy made before, as it was left); the VM with COM1 on a socket;
+    (vm, tty, image) once the web admin listens"""
+    simg = os.path.join(out, name + '.img')
+    if fresh:
+        shutil.copy(img, simg)
+        fatput(simg, '--users', users, 'system/services.cfg:"%s"' % services)
+    d = tempfile.mkdtemp(prefix='st')
+    sock = os.path.join(d, 'ttyS0.sock')
+    vm = VM(simg, os.path.join(out, name + ('' if fresh else '-again')), serial_sock=sock, mem=mem,
+            nic_spec=nic or 'user,model=virtio-net-pci', smp=smp)
+    vm.start()
+    t = Tty(sock)
+    vm.wait_serial(READY, 180)
+    return vm, t, simg
+
+
+def no_kernel_trouble(sh, vm, what):
+    got = sh.log(200)
+    bad = [l for l in (got + vm.serial()).splitlines()
+           if 'KERNEL PANIC' in l or 'non-critical task' in l or 'fault inside a syscall' in l or 'double fault' in l
+           or ('[exception]' in l and 'CS=0x8' in l)]
+    ok(not bad, 'no kernel fault (%s)' % what, bad[:4])
+
+
+# ----------------------------------------------------------------------
+# programs
+# ----------------------------------------------------------------------
+def part_programs(img, out):
+    port = 16222
+    vm, t, simg = boot(img, out, 'programs', 'Oliver:secret:admin,Bob:bobpw:standard',
+                       'icmp=1\\nwebadmin=1\\nssh=1\\n',
+                       nic='user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:%d-:22' % port)
+    try:
+        sh = Shell(t, 'Oliver', 'secret')
+        ok(True, 'an Administrator signs in on the serial console')
+        got = sh.run('run list')
+        ok(all(p in got for p in ('libctest', 'hello_c', 'primes', 'crashme', 'diskstress', 'cat')),
+           'run list names the programs (crashme too)', got)
+        free0, total = sh.free_frames()
+        ok(free0 > 0, 'free: %d of %d frames free' % (free0, total))
+        sh.run('cd \\')
+
+        # the C library self-test (files in C:\, the working folder)
+        pid = sh.start('libctest')
+        ok(pid > 0, 'run libctest starts it (pid %d)' % pid)
+        how, got = sh.ended('libctest', pid)
+        out_l = app_lines(got, 'libctest')
+        ok(how == 'exited (0)', 'libctest ends with exit code 0', how or got[-500:])
+        ok(any(re.search(r'\d+ passed, 0 failed: ALL PASS', l) for l in out_l), 'libctest: every check passes',
+           [l for l in out_l if 'passed' in l or 'FAIL' in l])
+        ok(sum(1 for l in out_l if re.match(r'\S+/\S+\s+PASS$', l)) == 5, 'libctest prints its five groups as PASS', out_l[:10])
+        ok(not any(l.startswith('[libctest] [libctest]') for l in out_l),
+           'stderr goes to the log once (not twice)', [l for l in out_l if 'passed' in l])
+
+        # arguments, a quoted argument, no stdin (end of file at once)
+        pid = sh.start('hello_c one "two words" three')
+        how, got = sh.ended('hello_c', pid)
+        out_l = app_lines(got, 'hello_c')
+        ok('Hello from a C program on SmolOS!' in out_l, 'hello_c prints without a window', out_l)
+        ok('pid %d, 3 arguments' % pid in out_l and '  argv[2] = "two words" (9 chars)' in out_l,
+           'hello_c gets three arguments, the quoted one whole', out_l)
+        ok(how == 'exited (0)' and not any('Nice to meet you' in l for l in out_l),
+           'reading stdin without a console: end of file, the program goes on and ends', (how, out_l[-2:]))
+
+        # a long computation with the heap
+        pid = sh.start('primes 200000')
+        how, got = sh.ended('primes', pid)
+        ok(how == 'exited (0)' and any(l.startswith('17984 primes up to 200000, largest 199999') for l in app_lines(got, 'primes')),
+           'primes 200000: 17984 primes', app_lines(got, 'primes')[-3:])
+
+        # cat with a file the shell wrote
+        sh.run('write srvtest.txt hello from the serial console')
+        pid = sh.start('cat -n srvtest.txt')
+        how, got = sh.ended('cat', pid)
+        ok(how == 'exited (0)' and any(l.strip() == '1  hello from the serial console' for l in app_lines(got, 'cat')),
+           'cat -n prints the file', app_lines(got, 'cat'))
+
+        # every kind of crash: the program ends, the server does not
+        for mode, why in (('null', 'Page Fault'), ('div0', 'Divide'), ('stack', 'Page Fault'), ('kernel', 'Page Fault'),
+                          ('priv', 'General Protection'), ('ud', 'Invalid Opcode')):
+            pid = sh.start('crashme ' + mode)
+            how, got = sh.ended('crashme', pid, 60)
+            ok(how.startswith('terminated') and why.lower() in how.lower(), 'crashme %s: ended by the kernel (%s)' % (mode, how), got[-600:])
+        pid = sh.start('crashme badptr')
+        how, got = sh.ended('crashme', pid, 60)
+        ok(how == 'exited (0)' and any('the kernel refused the pointer' in l for l in app_lines(got, 'crashme')),
+           'crashme badptr: the system call refuses a kernel pointer, the program goes on', (how, app_lines(got, 'crashme')[-2:]))
+        pid = sh.start('crashme exit 7')
+        how, got = sh.ended('crashme', pid, 60)
+        ok(how == 'exited (7)', 'an exit code reaches the log (7)', how)
+        ok('SmolOS' in sh.run('ver'), 'the serial console still answers after the crashes')
+
+        # a program that never ends: ps shows it, kill ends it
+        pid = sh.start('crashme loop')
+        time.sleep(3)
+        got = sh.run('ps')
+        ok(re.search(r'^\s*%d\s+crashme\s+Oliver' % pid, got, re.M) is not None, 'ps shows the looping program as Oliver\'s', got)
+        got = sh.run('kill %d' % pid)
+        ok('ending it' in got, 'kill %d' % pid, got)
+        how, got = sh.ended('crashme', pid, 60)
+        ok(how.startswith('killed'), 'the looping program is ended (%s)' % how, got[-300:])
+        time.sleep(2)
+        ok(re.search(r'^\s*%d\s+crashme' % pid, sh.run('ps'), re.M) is None, 'ps no longer shows it')
+
+        # kill during file-system calls, at different moments
+        for delay in (0.5, 1.5, 3):
+            pid = sh.start('diskstress')
+            time.sleep(delay)
+            got = sh.run('kill %d' % pid)
+            how, lg = sh.ended('diskstress', pid, 60)
+            # killed at once, or (inside a file-system call) when the call returns: exit code -9
+            ok('ending it' in got and (how.startswith('killed') or how == 'exited (-9)'),
+               'diskstress killed after %.1f s (%s)' % (delay, how), lg[-300:])
+        sh.run('write after.txt the file system still works')
+        ok('the file system still works' in sh.run('cat after.txt'), 'the file system works after the kills')
+        pid = sh.start('diskstress 12')
+        how, got = sh.ended('diskstress', pid, 180)
+        ok(how == 'exited (0)' and 'done' in app_lines(got, 'diskstress'), 'diskstress 12 rounds: every byte read back', how)
+
+        # a program with a window (a game): refused a window, it ends
+        pid = sh.start('tetris')
+        how, got = sh.ended('tetris', pid, 60)
+        ok(pid > 0 and how == 'exited (0)', 'a program with a window starts and ends by itself (no desktop)', (pid, how))
+
+        # eight programs at once
+        pids = [sh.start('primes 300000') for _ in range(6)] + [sh.start('hello_c at-once'), sh.start('diskstress 3')]
+        ok(all(pids), 'eight programs started at once', pids)
+        t0 = time.time()
+        names = ['primes'] * 6 + ['hello_c', 'diskstress']
+        while True:
+            got = sh.log(200)
+            done = sum(1 for p, name in zip(pids, names) if re.search(r"'%s' pid=%d exited \(0\)" % (name, p), got))
+            if done == 8 or time.time() - t0 > 300:
+                break
+            time.sleep(2)
+        ok(done == 8, 'all eight end with exit code 0 (%.0f s)' % (time.time() - t0), got[-800:])
+        ok(sum(1 for l in app_lines(got, 'primes') if l.startswith('25997 primes up to 300000')) == 6,
+           'each of the six sieves finds 25997 primes', app_lines(got, 'primes')[-8:])
+        time.sleep(3)
+        free1, _ = sh.free_frames()
+        ok(free1 >= free0 - 256, 'the memory comes back after the programs ended (%d -> %d frames free)' % (free0, free1))
+
+        # who may run programs from where
+        ok('not available over the network' in sh.run('open srvtest.txt'), 'open (a desktop window) is refused on the serial console')
+        ok(ssh_banner(port, 120), 'SSH answers (switched on in services.cfg)')
+        got = ssh(port, 'Oliver', 'secret', 'run hello_c via-ssh')
+        ok('started hello_c' in got and 'output goes to the log' in got, 'an Administrator runs a program over SSH', got)
+        m = re.search(r'pid (\d+)', got)
+        how, lg = sh.ended('hello_c', int(m.group(1)) if m else -1, 60)
+        ok(any('argv[1] = "via-ssh"' in l for l in app_lines(lg, 'hello_c')), 'its output is in the log', app_lines(lg, 'hello_c')[-4:])
+        got = ssh(port, 'Bob', 'bobpw', 'run hello_c')
+        ok('Access is denied' in got and 'started' not in got, 'a Standard user may not run programs over SSH', got)
+        got = ssh(port, 'Oliver', 'secret', 'run Paint')
+        ok('not available' in got or 'unknown app' in got or 'started paint' in got.lower(), 'run Paint over SSH does not open a desktop window', got)
+        no_kernel_trouble(sh, vm, 'programs')
+        sh.signout()
+    finally:
+        vm.stop()
+
+
+# ----------------------------------------------------------------------
+# mem8g
+# ----------------------------------------------------------------------
+def part_mem8g(img, out):
+    port = 16522
+    vm, t, simg = boot(img, out, 'mem8g', 'Oliver:secret:admin', 'icmp=1\\nwebadmin=1\\nssh=1\\n', mem=8192,
+                       nic='user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:%d-:22' % port)
+    try:
+        sh = Shell(t, 'Oliver', 'secret')
+        free0, total = sh.free_frames()
+        ok(total > 1900000, '8 GiB of RAM seen (%d frames)' % total, sh.run('free'))
+        sh.run('cd \\')
+        pid = sh.start('libctest')
+        how, got = sh.ended('libctest', pid)
+        ok(how == 'exited (0)' and any(re.search(r'passed, 0 failed: ALL PASS', l) for l in app_lines(got, 'libctest')),
+           'libctest passes with 8 GiB', (how, app_lines(got, 'libctest')[-3:]))
+        pid = sh.start('primes 20000000')
+        how, got = sh.ended('primes', pid, 300)
+        ok(how == 'exited (0)' and any(l.startswith('1270607 primes up to 20000000') for l in app_lines(got, 'primes')),
+           'primes 20000000 (a 20 MB block): 1270607 primes', (how, app_lines(got, 'primes')[-2:]))
+        time.sleep(2)
+        free1, _ = sh.free_frames()
+        ok(free1 >= free0 - 256, 'the 20 MB come back (%d -> %d frames free)' % (free0, free1))
+        # v5.6: a program started from a process (sshd), its memory above
+        # 1 GiB: its arguments arrive, and sshd is left intact
+        ok(ssh_banner(port, 120), 'SSH answers')
+        for i in range(3):
+            got = ssh(port, 'Oliver', 'secret', 'run hello_c eight-gig-%d' % i)
+            m = re.search(r'pid (\d+)', got)
+            how, lg = sh.ended('hello_c', int(m.group(1)) if m else -1, 60)
+            ok(any('argv[1] = "eight-gig-%d"' % i in l for l in app_lines(lg, 'hello_c')),
+               'run over SSH with 8 GiB (%d): the program gets its argument' % i, (got, app_lines(lg, 'hello_c')[-3:]))
+        got = ssh(port, 'Oliver', 'secret', 'ver')
+        ok('SmolOS' in got, 'sshd still works after starting them', got)
+        no_kernel_trouble(sh, vm, 'mem8g')
+        sh.signout()
+    finally:
+        vm.stop()
+
+
+# ----------------------------------------------------------------------
+# net
+# ----------------------------------------------------------------------
+SSHO = '-o StrictHostKeyChecking=no -o UserKnownHostsFile=known -o LogLevel=ERROR'
+
+
+def part_net(img, out):
+    P_SSH, P_SMB, P_HTTP, P_HTTPS, P_HOST, P_NTP = 16322, 16345, 16380, 16343, 16390, 16123
+    d = os.path.join(out, 'net')
+    os.makedirs(d, exist_ok=True)
+    hd = os.path.join(d, 'host')
+    os.makedirs(hd, exist_ok=True)
+    with open(os.path.join(hd, 'big.bin'), 'wb') as f:
+        f.write(os.urandom(2000000))
+    with open(os.path.join(hd, 'hello.txt'), 'w') as f:
+        f.write('hello from the host\n')
+    hp = subprocess.Popen([sys.executable, '-m', 'http.server', str(P_HOST), '--bind', '127.0.0.1'], cwd=hd,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    np_ = subprocess.Popen([sys.executable, os.path.join(HERE, 'ntpserver.py'), str(P_NTP), '--forge'],
+                           stdout=open(os.path.join(d, 'ntp.log'), 'w'), stderr=subprocess.STDOUT)
+    nic = ('user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:%d-:22,hostfwd=tcp:127.0.0.1:%d-:445,'
+           'hostfwd=tcp:127.0.0.1:%d-:80,hostfwd=tcp:127.0.0.1:%d-:443' % (P_SSH, P_SMB, P_HTTP, P_HTTPS))
+    vm, t, simg = boot(img, out, 'net', 'Oliver:secret:admin:sharepass1,Bob:bobpw:standard:bobshare1',
+                       'icmp=1\\nwebadmin=1\\n', nic=nic)
+    try:
+        sh = Shell(t, 'Oliver', 'secret')
+        S = 'sshpass -p %s ssh ' + SSHO + ' -o PubkeyAuthentication=no -p %d %s@127.0.0.1 %s'
+
+        # --- SSH
+        got = host('timeout 20 ' + S % ('secret', P_SSH, 'Oliver', 'ver') + '; echo "rc=$?"', d)
+        ok('rc=0' not in got, 'SSH is off by default: no answer', got[-200:])
+        got = sh.run('services ssh on')
+        lg = sh.log_wait('listening on port 22', 120)
+        ok('listening on port 22' in lg, 'services ssh on: sshd listens', got)
+        got = host('timeout 60 ' + S % ('secret', P_SSH, 'Oliver', 'ver'), d)
+        ok('SmolOS' in got, 'SSH with a password runs a command', got[-300:])
+        got = host('timeout 60 ' + S % ('wrong', P_SSH, 'Oliver', 'ver') + '; echo "rc=$?"', d)
+        ok('SmolOS' not in got and 'rc=0' not in got, 'a wrong password is refused', got[-200:])
+        got = host('rm -f idkey idkey.pub; ssh-keygen -q -t ed25519 -N "" -C test@host -f idkey; '
+                   'timeout 60 ' + S % ('secret', P_SSH, 'Oliver', '"mkdir \\Users\\Oliver\\.ssh"') + '; '
+                   'timeout 60 ' + S % ('secret', P_SSH, 'Oliver', '"write \\Users\\Oliver\\.ssh\\authorized_keys $(cat idkey.pub)"') + '; '
+                   'timeout 60 ssh ' + SSHO + ' -o PasswordAuthentication=no -o IdentitiesOnly=yes -i idkey -p %d Oliver@127.0.0.1 "echo logged in with a key"' % P_SSH, d)
+        ok('logged in with a key' in got, 'SSH with a key (authorized_keys in the home folder)', got[-300:])
+        got = host('(sleep 3; printf "mkdir remote\\r"; sleep 2; printf "cd remote\\r"; sleep 2; printf "write hello.txt typed over ssh\\r"; '
+                   'sleep 2; printf "dir\\r"; sleep 2; printf "exit\\r"; sleep 2) | timeout 90 sshpass -p secret ssh -tt ' + SSHO +
+                   ' -o PubkeyAuthentication=no -p %d Oliver@127.0.0.1 2>&1 | tr -d "\\r" | tail -12' % P_SSH, d)
+        ok('hello.txt' in got, 'an interactive SSH session (mkdir, cd, write, dir)', got[-400:])
+
+        # --- SFTP and SCP
+        K = '-o PasswordAuthentication=no -o IdentitiesOnly=yes -i idkey'
+        host('head -c 3000000 /dev/urandom > big.bin; head -c 1 /dev/urandom > one.bin; : > empty.bin; mkdir -p tree/sub; '
+             'echo a > tree/a.txt; head -c 70000 /dev/urandom > tree/sub/b.bin', d)
+        got = host("printf 'mkdir /incoming\\nput big.bin /incoming/big.bin\\nput one.bin /incoming/one.bin\\nput empty.bin /incoming/empty.bin\\n"
+                   "put -r tree /incoming/tree\\nls -l /incoming\\nget /incoming/big.bin big.back\\nget -r /incoming/tree tree.back\\n"
+                   "rename /incoming/one.bin /incoming/renamed.bin\\n' > batch1; timeout 300 sftp " + SSHO + ' ' + K +
+                   ' -P %d -b batch1 Oliver@127.0.0.1 > sftp1.txt 2>&1; echo "sftp rc=$?"; '
+                   'cmp big.bin big.back && cmp tree/sub/b.bin tree.back/sub/b.bin && echo "sftp round trip OK"' % P_SSH, d, 400)
+        ok('sftp rc=0' in got and 'sftp round trip OK' in got, 'SFTP: 3 MB and a folder tree up and back', got[-300:])
+        got = host('for c in "get /system/users.cfg x1" "put one.bin /system/users.cfg" "get ../system/users.cfg x2" '
+                   '"get C:/system/users.cfg x3"; do echo "$c" | timeout 60 sftp ' + SSHO + ' ' + K +
+                   ' -P %d -b - Oliver@127.0.0.1 > r.txt 2>&1; echo "refused($c): rc=$?"; done; '
+                   'ls x1 x2 x3 2>/dev/null | wc -l | sed "s/^/leaked files: /"' % P_SSH, d)
+        ok('leaked files: 0' in got and got.count('rc=1') >= 4, 'SFTP refuses C:\\system (four ways)', got[-400:])
+        scp = 'timeout 300 scp %s %s -P %d' % (SSHO, K, P_SSH)
+        got = host(scp + ' big.bin Oliver@127.0.0.1:/incoming/scp.bin && ' +
+                   scp + ' Oliver@127.0.0.1:/incoming/scp.bin scp.back && '
+                   'cmp big.bin scp.back && echo "scp round trip OK"; ' +
+                   scp + ' -O -r tree Oliver@127.0.0.1:/incoming/otree && ' +
+                   scp + ' -O -r Oliver@127.0.0.1:/incoming/otree otree.back && '
+                   'cmp tree/sub/b.bin otree.back/sub/b.bin && echo "scp -O round trip OK"', d, 700)
+        ok('scp round trip OK' in got and 'scp -O round trip OK' in got, 'SCP (SFTP and the old protocol, -r)', got[-300:])
+
+        # --- file sharing
+        got = sh.run('services smb on')
+        lg = sh.log_wait('sharing \\\\', 120)
+        ok('sharing \\\\' in lg, 'services smb on: file sharing starts', got)
+        got = host('head -c 400000 /dev/urandom > up.bin; timeout 120 smbclient //127.0.0.1/C -p %d -U Oliver%%sharepass1 '
+                   '-c "put up.bin Users\\Oliver\\up.bin; get Users\\Oliver\\up.bin down.bin" 2>&1 | tail -2; '
+                   'cmp up.bin down.bin && echo "smb round trip OK"' % P_SMB, d)
+        ok('smb round trip OK' in got, 'SMB: 400 KB up and back', got[-300:])
+        got = host('timeout 60 smbclient //127.0.0.1/C -p %d -U Oliver%%wrongpass1 -c ls 2>&1 | tail -1' % P_SMB, d)
+        ok('LOGON_FAILURE' in got or 'failed' in got.lower(), 'SMB: a wrong sharing password is refused', got)
+        got = host('timeout 60 smbclient //127.0.0.1/C -p %d -U Bob%%bobshare1 -c "put up.bin Users\\Oliver\\bob.bin" 2>&1 | tail -1; '
+                   'timeout 60 smbclient //127.0.0.1/C -p %d -U Oliver%%sharepass1 -c "ls Users\\Oliver\\*" 2>&1 | grep -c bob.bin' % (P_SMB, P_SMB), d)
+        # refused either way: Bob cannot even see Oliver's folder (path not found)
+        ok(('ACCESS_DENIED' in got or 'NOT_FOUND' in got) and got.strip().endswith('0'), "SMB: Bob may not write into Oliver's folder", got)
+        cp = os.path.join(d, 'fuzz_smbd.py')
+        shutil.copy(os.path.join(HERE, 'fuzz_smbd.py'), cp)
+        got = host('timeout 600 python3 fuzz_smbd.py 127.0.0.1 %d Oliver sharepass1 100 2>&1 | tail -4' % P_SMB, d, 700)
+        ok('FAIL' not in got and 'Traceback' not in got, 'the SMB fuzzer (100 rounds) finds nothing', got[-300:])
+        got = host('timeout 60 smbclient //127.0.0.1/C -p %d -U Oliver%%sharepass1 -c ls 2>&1 | tail -1' % P_SMB, d)
+        ok('blocks' in got, 'file sharing still answers after the fuzzer', got)
+
+        # --- the web server
+        got = sh.run('services http on')
+        time.sleep(2)
+        got = host('curl -s -m 10 -o index.html -w "home %%{http_code}\\n" http://127.0.0.1:%d/; '
+                   'curl -s -m 10 -o /dev/null -w "missing %%{http_code}\\n" http://127.0.0.1:%d/missing.html; '
+                   'curl -s -m 10 -o /dev/null -w "escape %%{http_code}\\n" --path-as-is "http://127.0.0.1:%d/../system/users.cfg"'
+                   % (P_HTTP, P_HTTP, P_HTTP), d)
+        ok('home 200' in got and 'missing 404' in got and 'escape 200' not in got, 'HTTP: the home page, a 404, no way out of C:\\www', got)
+        sh.run('services https on')
+        lg = sh.log_wait('listening on port 443', 180)
+        ok('listening on port 443' in lg, 'services https on: HTTPS listens')
+        got = host('curl -sk -m 20 -o home.html -w "https home %%{http_code}\\n" https://127.0.0.1:%d/; '
+                   'echo | timeout 10 openssl s_client -connect 127.0.0.1:%d -tls1_2 2>/dev/null | grep -E "Protocol|Cipher is"; '
+                   'echo | timeout 10 openssl s_client -connect 127.0.0.1:%d -tls1_1 2>&1 | grep -cE "Cipher is \\(NONE\\)|no protocols"'
+                   % (P_HTTPS, P_HTTPS, P_HTTPS), d)
+        ok('https home 200' in got and 'TLSv1.2' in got, 'HTTPS: the home page over TLS 1.2', got)
+        got = host('timeout 900 python3 %s/fuzz_httpsd.py 127.0.0.1 %d 30 > fuzz.txt 2>&1; tail -3 fuzz.txt' % (HERE, P_HTTPS), d, 1000)
+        ok('all phases passed' in got, 'the HTTPS fuzzer finds nothing', got[-300:])
+        got = host('curl -sk -m 20 -o /dev/null -w "after fuzz %%{http_code}\\n" https://127.0.0.1:%d/' % P_HTTPS, d)
+        ok('after fuzz 200' in got, 'HTTPS still answers after the fuzzer', got)
+        sh.run('services http off')
+        sh.run('services https off')
+        time.sleep(3)
+        got = host('curl -s -m 5 -o /dev/null http://127.0.0.1:%d/; echo "http rc=$?"; '
+                   'curl -sk -m 5 -o /dev/null https://127.0.0.1:%d/; echo "https rc=$?"' % (P_HTTP, P_HTTPS), d)
+        ok('http rc=0' not in got and 'https rc=0' not in got, 'switched off: no answer on 80 and 443', got)
+
+        # --- programs using the network
+        pid = sh.start('tcpget 10.0.2.2 %d /hello.txt' % P_HOST)
+        how, lg = sh.ended('tcpget', pid, 60)
+        ok(any('hello from the host' in l for l in app_lines(lg, 'tcpget')), 'tcpget: a program reads a web page over TCP', app_lines(lg, 'tcpget')[-4:])
+        pid = sh.start('fetch http://10.0.2.2:%d/big.bin \\Users\\Oliver\\big.bin' % P_HOST)
+        how, lg = sh.ended('fetch', pid, 240)
+        ok(how == 'exited (0)', 'fetch: 2 MB downloaded by a program', (how, app_lines(lg, 'fetch')[-3:]))
+        got = host("echo 'get /Users/Oliver/big.bin fetched.bin' | timeout 120 sftp " + SSHO + ' ' + K +
+                   ' -P %d -b - Oliver@127.0.0.1 > /dev/null 2>&1; cmp host/big.bin fetched.bin && echo "fetched file OK"' % P_SSH, d, 200)
+        ok('fetched file OK' in got, 'the fetched file is whole (read back over SFTP)', got)
+
+        # --- time sync (the time server answers falsely twice first)
+        sh.run('services ntpserver 10.0.2.2:%d' % P_NTP)
+        sh.run('services ntp on')
+        lg = sh.log_wait('clock set from', 90, 200)
+        ok('clock set from' in lg and not re.search(r'-> 203[12]-', lg), 'NTP: the clock is set from the real answer only',
+           [l for l in lg.splitlines() if 'ntp' in l.lower() or 'clock' in l][-6:])
+
+        sh.run('services ssh off')
+        sh.run('services smb off')
+        sh.run('services ntp off')
+        got = sh.run('services')
+        ok('ssh' in got.lower(), 'services lists the switches', got[-400:])
+        no_kernel_trouble(sh, vm, 'net')
+        sh.signout()
+    finally:
+        vm.stop()
+        hp.kill()
+        np_.kill()
+
+
+# ----------------------------------------------------------------------
+# boot: the compressed kernel (v5.6, scripts/lz4k.py)
+# ----------------------------------------------------------------------
+KERNEL_BYTE = 34816                         # LBA 68: where stage2 finds the kernel
+
+
+def part_boot(img, out):
+    import struct, zlib
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'scripts'))
+    import lz4k
+    raw_path = os.path.join(os.path.dirname(img), 'kernel.raw')
+    with open(img, 'rb') as f:
+        f.seek(KERNEL_BYTE)
+        head = f.read(40)
+        size = struct.unpack_from('<I', head, 20)[0]
+        f.seek(KERNEL_BYTE)
+        packed = f.read(size)
+    ok(head[:8] == b'SMOLKERN' and struct.unpack_from('<I', head, 8)[0] == 2, 'the image carries a compressed kernel (version 2)')
+    raw = lz4k.unpack(packed)
+    ok(os.path.exists(raw_path) and open(raw_path, 'rb').read() == raw, 'it unpacks to kernel.raw of the build')
+
+    def fixcrc(k):
+        k = bytearray(k)
+        struct.pack_into('<I', k, 32, 0)
+        struct.pack_into('<I', k, 32, zlib.crc32(bytes(k)) & 0xFFFFFFFF)
+        return bytes(k)
+
+    def boot_with(name, kernel, want, timeout=120):
+        bimg = os.path.join(out, name + '.img')
+        shutil.copy(img, bimg)
+        with open(bimg, 'r+b') as f:
+            f.seek(KERNEL_BYTE)
+            f.write(kernel)
+        vm = VM(bimg, os.path.join(out, name), nic=False)
+        vm.start()
+        try:
+            end = time.time() + timeout
+            while time.time() < end and want not in vm.serial():
+                time.sleep(0.5)
+            time.sleep(1)
+            return vm.serial()
+        finally:
+            vm.stop()
+            if want == 'stage2 panic':
+                # a panic we asked for: kept apart from the logs the test
+                # runner checks for kernel faults
+                os.replace(vm.serial_path, os.path.join(out, name, 'expected-stage2-panic.log'))
+
+    sl = boot_with('plain', raw, 'SmolOS Server v', 180)
+    ok('booting (build' in sl, 'the new stage2 still starts a plain (version-1) kernel', sl[-300:])
+    bad = bytearray(packed)
+    bad[len(bad) // 2] ^= 0x5A                  # inside the LZ4 block, CRC made to match
+    sl = boot_with('badblock', fixcrc(bad), 'stage2 panic', 60)
+    ok('the compressed kernel does not unpack' in sl and 'booting' not in sl,
+       'a damaged compressed kernel (its CRC right) is refused before it runs', sl[-300:])
+    big = bytearray(packed)
+    struct.pack_into('<I', big, 36, 64 << 20)   # a plain size far past the start of BSS
+    sl = boot_with('toobig', fixcrc(big), 'stage2 panic', 60)
+    ok('the compressed kernel does not unpack' in sl and 'booting' not in sl,
+       'a compressed kernel claiming a 64 MiB image is refused', sl[-300:])
+    bad = bytearray(packed)
+    bad[len(bad) // 3] ^= 0x01                  # CRC left as it was
+    sl = boot_with('badcrc', bytes(bad), 'stage2 panic', 60)
+    ok('checksum mismatch' in sl and 'booting' not in sl, 'a damaged kernel file (CRC wrong) is refused', sl[-300:])
+
+
+# ----------------------------------------------------------------------
+# smp: the cores start (v5.6 Phase 1): 1, 2, 4, 8 and 12 of them
+# ----------------------------------------------------------------------
+def qemu_cpu_s(vm):
+    """CPU seconds the VM's QEMU process has used so far"""
+    f = open('/proc/%d/stat' % vm.proc.pid).read().rsplit(')', 1)[1].split()
+    return (int(f[11]) + int(f[12])) / os.sysconf('SC_CLK_TCK')
+
+
+def part_smp(img, out):
+    for n in (1, 2, 4, 8, 12):
+        run = min(n, 8)
+        vm, t, simg = boot(img, out, 'smp%d' % n, 'Oliver:secret:admin', 'icmp=1\\nwebadmin=1\\n', smp=n)
+        try:
+            sl = vm.serial()
+            if n == 1:
+                ok('[smp] one core' in sl and 'started (APIC' not in sl, '1 core: nothing else starts (as v5.5)',
+                   [l for l in sl.splitlines() if '[smp]' in l])
+            else:
+                ok('[smp] %d cores running' % run in sl and sl.count('started (APIC id') == run - 1,
+                   '%d cores: the other %d start' % (n, run - 1), [l for l in sl.splitlines() if '[smp]' in l])
+            if n > 8:
+                ok('(at most 8 are used)' in sl, '12 cores: only 8 are used, the log says so')
+            sh = Shell(t, 'Oliver', 'secret')
+            got = sh.run('cpu')
+            ok('%d core%s in this machine, %d running' % (n, '' if n == 1 else 's', run) in got, 'cpu: %d in the machine, %d running' % (n, run), got)
+            got = sh.run('cpu ping', 90)
+            ok(got.count('woke up and answered') == run - 1 and 'NO ANSWER' not in got,
+               'cpu ping: every other core answers (%d)' % (run - 1) if run > 1 else 'cpu ping with one core', got)
+            if run > 1:
+                got = sh.run('cpu ping', 90)
+                ok(got.count('woke up and answered') == run - 1, 'cpu ping again', got)
+            # the sleeping cores cost the host little: QEMU's CPU time while idle
+            time.sleep(5)
+            a = qemu_cpu_s(vm)
+            time.sleep(20)
+            used = (qemu_cpu_s(vm) - a) / 20 * 100
+            lines.append('INFO %d cores: the idle VM used %.0f%% of a host core' % (n, used))
+            print(lines[-1], flush=True)
+            ok(used < 60, '%d cores idle: the VM uses %.0f%% of a host core (sleeping cores cost little)' % (n, used))
+            no_kernel_trouble(sh, vm, '%d cores' % n)
+            if n == 4:
+                # the 1-core switch, and back
+                got = sh.run('cpu cores 1')
+                ok('saved' in got, 'cpu cores 1 (from the next start)', got)
+                sh.signout()
+                vm.stop()
+                vm, t, _ = boot(img, out, 'smp4', '', '', smp=4, fresh=False)
+                sl = vm.serial()
+                ok('cpu.cfg: cores=1' in sl and 'started (APIC' not in sl, 'after a restart with cores=1: one core runs', [l for l in sl.splitlines() if '[smp]' in l])
+                sh = Shell(t, 'Oliver', 'secret')
+                ok('4 cores in this machine, 1 running' in sh.run('cpu'), 'cpu shows 1 of 4 running')
+                ok('saved' in sh.run('cpu cores all'), 'cpu cores all')
+                sh.signout()
+                vm.stop()
+                vm, t, _ = boot(img, out, 'smp4', '', '', smp=4, fresh=False)
+                ok('[smp] 4 cores running' in vm.serial(), 'after a restart with cores=all: 4 cores again')
+                sh = Shell(t, 'Oliver', 'secret')
+                got = sh.run('cpu cores 9')
+                ok('usage' in got, 'cpu cores 9 is refused (1..8 or all)', got)
+            sh.signout()
+        finally:
+            vm.stop()
+
+
+PARTS = {'programs': part_programs, 'mem8g': part_mem8g, 'net': part_net, 'boot': part_boot, 'smp': part_smp}
+
+
+def main():
+    img, out, part = sys.argv[1], sys.argv[2], sys.argv[3]
+    os.makedirs(out, exist_ok=True)
+    try:
+        PARTS[part](img, out)
+    except Exception as e:  # a wait that never matched, a dead socket...
+        import traceback
+        traceback.print_exc()
+        ok(False, part, repr(e))
+    lines.append('test_srv: %d passed, %d failed' % (passed, failed))
+    print(lines[-1])
+    with open(os.path.join(out, 'checks.txt'), 'w') as f:
+        f.write('\n'.join(lines) + '\n')
+    return 0 if failed == 0 else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -559,5 +559,5 @@ answers, the plan, and a status table saying what differs from it).
   574 KiB (587 776 bytes, `LAY_KERNEL_MAX`), so about 29 KB are left
   for the Server Edition's kernel. Move code to ring 3 before it runs
   out.
-- **The owner decides the order of work.** **Never work on the Pi-hole edition** (the owner, 2026-09-24: "Never do the pihole, forget about it"); no
+- **The owner decides the order of work.** **Work only on the Server Edition**: never on the Pi-hole edition (the owner, 2026-09-24: "Never do the pihole, forget about it") nor on the Desktop Edition (frozen at v5.5 the same day); no
   item-5 drivers unless asked.

@@ -35,6 +35,11 @@ static int       g_exited, g_exit_code;
 void app_pump(int block);            // uwm.c
 
 // v5.1: daemon mode (smol_daemon): no window; output to the serial log.
+// v5.6: also a program that asked for its console window and got none
+// (the Server's screen shows its status page, not a desktop): it goes on
+// without one. Its lines go to the log as they are when an account
+// started it (the kernel puts "[app <name>]" in front of them), else
+// with the program's name in front.
 static int  g_daemon;
 static char g_dtag[16];
 static char g_dline[160];
@@ -44,9 +49,18 @@ void smol_daemon(const char *tag) {
     strncpy(g_dtag, tag ? tag : "daemon", sizeof(g_dtag) - 1);
 }
 int smol_is_daemon(void) { return g_daemon; }
+static void go_headless(void) {
+    smol_identity_t id;
+    memset(&id, 0, sizeof(id));
+    sys_identity(&id);
+    g_daemon = 2;
+    if (id.user[0]) g_dtag[0] = 0;                 // the kernel names it
+    else strncpy(g_dtag, g_title, sizeof(g_dtag) - 1);
+}
 static void daemon_flush(void) {
     char out[200];
-    int n = snprintf(out, sizeof(out), "[%s] %.*s\n", g_dtag, g_dlen, g_dline);
+    int n = g_dtag[0] ? snprintf(out, sizeof(out), "[%s] %.*s\n", g_dtag, g_dlen, g_dline)
+                      : snprintf(out, sizeof(out), "%.*s\n", g_dlen, g_dline);
     if (n > (int)sizeof(out) - 1) n = (int)sizeof(out) - 1;
     sys_write(1, out, (uint64_t)n);
     g_dlen = 0;
@@ -135,7 +149,7 @@ int console_open(void) {
     int W = (int)gfx_w(), H = (int)gfx_h();
     int w = CON_COLS * CH_W + 8 + 2 * WM_BORDER, h = CON_ROWS * CH_H + 4 + 2 * WM_BORDER + WM_TITLE_H;
     g_win = wm_create(g_title, (W - w) / 2, (H - h) / 2 - 20, w, h, COL_BLACK, con_event, (void *)&g_alive);
-    if (!g_win) return -1;
+    if (!g_win) { go_headless(); return -1; }
     g_alive = 1;
     if (g_rows == 0) newline();
     return 0;
@@ -154,7 +168,7 @@ int console_alive(void) { return g_win && g_alive; }
 void console_write(const char *s, size_t n) {
     static uint64_t last_pump;
     if (g_daemon) { daemon_write(s, n); return; }
-    if (!console_alive() && console_open() < 0) return;
+    if (!console_alive() && console_open() < 0) { if (g_daemon) daemon_write(s, n); return; }
     for (size_t i = 0; i < n; i++) put_char(s[i]);
     g_scroll = 0;
     wm_invalidate(g_win);

@@ -231,6 +231,20 @@ static void sync_siblings(handle_t *src) {
     }
 }
 
+// v5.6 (under vlock): the folder a new file of this path would go into
+// exists (else the create failed for that, not for want of space)
+static int parent_is_dir(const char *canon) {
+    char par[VFS_PATH_MAX];
+    strncpy(par, canon, sizeof(par) - 1);
+    par[sizeof(par) - 1] = 0;
+    int last = -1;
+    for (int i = 0; par[i]; i++) if (par[i] == '/') last = i;
+    if (last <= 0) return 1;                        // in the root
+    par[last] = 0;
+    fat_ent_t fe;
+    return fat_lookup(par, &fe) == 0 && (fe.attr & 0x10);
+}
+
 int vfs_open(const char *canon, int flags) {
     // v5.4: reading needs READ; any open at all needs to see the path
     // (checked before the lookup, so "no such file" never leaks from a
@@ -254,7 +268,8 @@ int vfs_open(const char *canon, int flags) {
             if (!(flags & VFS_O_CREAT)) rc = -VFS_ENOENT;
             else if ((rc = acc(canon, ACC_WRITE)) == 0) {
                 r = fat_create(canon, 0, &x->fe);
-                if (r < 0) rc = -VFS_ENOSPC;
+                // v5.6: a missing folder said "disk full" too
+                if (r < 0) rc = parent_is_dir(canon) ? -VFS_ENOSPC : -VFS_ENOENT;
             }
         } else if ((flags & VFS_O_CREAT) && (flags & VFS_O_EXCL)) rc = -VFS_EEXIST;
         else if (want_w) rc = acc(canon, ACC_WRITE);

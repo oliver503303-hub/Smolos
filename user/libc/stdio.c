@@ -44,6 +44,7 @@ FILE *stdin = &g_stdin, *stdout = &g_stdout, *stderr = &g_stderr;
 // console.c
 void console_write(const char *s, size_t n);
 int  console_getc(void);
+int  console_open(void);
 
 // ----------------------------------------------------------------------
 // formatting
@@ -234,9 +235,13 @@ size_t fwrite(const void *buf, size_t size, size_t n, FILE *f) {
         case F_CONSOLE_OUT: con_put((const char *)buf, bytes); return n;
         case F_SERIAL: {
             // stderr: the serial log always, and the console window too
-            // so the user sees error messages where the output is.
+            // so the user sees error messages where the output is. v5.6:
+            // without a window (a daemon, or a program on the Server's
+            // status screen) the console's text goes to the log already:
+            // there it is written once.
             const char *p = (const char *)buf;
-            while (bytes) { size_t c = bytes > 1024 ? 1024 : bytes; sys_write(1, p, c); p += c; bytes -= c; }
+            if (console_open() == 0)
+                while (bytes) { size_t c = bytes > 1024 ? 1024 : bytes; sys_write(1, p, c); p += c; bytes -= c; }
             con_put((const char *)buf, size * n);
             con_flush();
             return n;

@@ -1,9 +1,10 @@
 /* SmolOS kernel linker script.
  *
  * The kernel is linked at physical 0x100000 (1 MiB). Stage2 loads the
- * raw image into a low-memory buffer (still <1 MiB so BIOS INT 13h can
+ * kernel file into a low-memory buffer (still <1 MiB so BIOS INT 13h can
  * reach it), then in 32-bit protected mode copies the image up to
- * 0x100000 before turning on paging and entering long mode.
+ * 0x100000 (v5.6: unpacks it there, scripts/lz4k.py) before turning on
+ * paging and entering long mode.
  *
  * We stay physically mapped (no higher-half) because stage2 identity-maps
  * the first 4 GiB and the rest of the kernel was written assuming
@@ -36,3 +37,7 @@ SECTIONS
 
     /DISCARD/ : { *(.note*) *(.comment) *(.eh_frame*) }
 }
+
+/* v5.6: the page allocator hands out memory from 4 MiB up (mem.c,
+ * PMM_BASE): the kernel's image and BSS must end below it. */
+ASSERT(__bss_end <= 0x400000, "the kernel (image + BSS) reaches past 4 MiB, where the page allocator starts: raise PMM_BASE in mem.c and this limit")

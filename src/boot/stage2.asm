@@ -26,6 +26,13 @@
 ;   24   4     bss_start
 ;   28   4     bss_end
 ;   36   4     checksum    (CRC32 over image with this field = 0)
+;
+; v5.6: version 2 is a compressed kernel (scripts/lz4k.py): the same
+; header, then at +36 the size of the plain image and at +40 the plain
+; image (with its own version-1 header) as an LZ4 block. The CRC covers
+; the compressed file; the plain image is unpacked to load_addr and its
+; own CRC checked before it runs. The kernel may so outgrow the load
+; window below.
 
 [BITS 16]
 [ORG 0x8000]
@@ -93,7 +100,8 @@
 %define KH_BSS_END      28
 %define KH_CHECKSUM     32
 %define KH_SIZE         36
-%define KH_VERSION_EXPECTED 1
+%define KH_RAW_SIZE     36         ; v5.6, version 2: the plain image's size
+%define KH2_SIZE        40         ; version 2: the LZ4 block starts here
 
 stage2_start:
     cli
@@ -350,10 +358,13 @@ verify_header16:
     inc     di
     loop    .cmp_loop
 
-    ; Version sanity (must be KH_VERSION_EXPECTED, top 16 bits zero).
+    ; Version sanity: 1 (a plain image) or 2 (v5.6: compressed), top 16 bits zero.
     mov     ax, [es:KH_VERSION]
-    cmp     ax, KH_VERSION_EXPECTED
+    cmp     ax, 1
+    je      .ver_ok
+    cmp     ax, 2
     jne     .bad_version
+.ver_ok:
     cmp     word [es:KH_VERSION + 2], 0
     jne     .bad_version
 
@@ -884,23 +895,67 @@ pm32_verify_and_copy:
     cmp     eax, ebx
     jne     .crc_bad
 
+    cld
+    ; v5.6: a compressed kernel (version 2) is unpacked, a plain one copied
+    cmp     dword [KERNEL_BUFFER + KH_VERSION], 2
+    je      .unpack
+
     ; --- Copy from low buffer to real load address ---
     mov     esi, KERNEL_BUFFER
     mov     edi, [KERNEL_BUFFER + KH_LOAD_ADDR]
     mov     ecx, [KERNEL_BUFFER + KH_IMAGE_SIZE]
     ; rep movsb is byte-granular; rep movsd is faster but we'd need to
     ; tail-pad. Image is small (~150 KiB), simplicity wins.
-    cld
     rep     movsb
 
     popad
     ret
 
+.unpack:
+    ; the plain image goes to load_addr and must end where the header
+    ; says, no later than the start of BSS
+    mov     edi, [KERNEL_BUFFER + KH_LOAD_ADDR]
+    mov     [unpack_lo], edi
+    mov     eax, edi
+    add     eax, [KERNEL_BUFFER + KH_RAW_SIZE]
+    jc      .unpack_bad
+    cmp     eax, [KERNEL_BUFFER + KH_BSS_START]
+    ja      .unpack_bad
+    mov     [unpack_hi], eax
+    mov     esi, KERNEL_BUFFER + KH2_SIZE
+    mov     edx, KERNEL_BUFFER
+    add     edx, [KERNEL_BUFFER + KH_IMAGE_SIZE]
+    call    lz4_unpack
+    jc      .unpack_bad
+    cmp     edi, [unpack_hi]
+    jne     .unpack_bad
+    ; the plain image's own CRC32 (its checksum field zeroed meanwhile)
+    mov     esi, [unpack_lo]
+    mov     ebx, [esi + KH_CHECKSUM]
+    mov     dword [esi + KH_CHECKSUM], 0
+    mov     ecx, [KERNEL_BUFFER + KH_RAW_SIZE]
+    push    ebx
+    call    crc32_compute        ; eax = CRC (clobbers ebx)
+    pop     ebx
+    mov     esi, [unpack_lo]
+    mov     [esi + KH_CHECKSUM], ebx
+    cmp     eax, ebx
+    jne     .unpack_bad
+    popad
+    ret
+
+.unpack_bad:
+    mov     esi, msg_unpack_pm32
+    jmp     .panic_pm32
+
 .crc_bad:
+    mov     esi, msg_crc_pm32
+.panic_pm32:
     ; VGA text mode 80x25 lives at 0xB8000. Each cell is char + attribute
     ; byte (0x07 = light grey on black). We blast a fixed message and halt.
+    ; v5.6: the screen is in a graphics mode by now, so the message also
+    ; goes to COM1 (the serial log) and QEMU's debug port.
     mov     edi, 0xB8000
-    mov     esi, msg_crc_pm32
     mov     ah, 0x4F             ; white-on-red so it's hard to miss
 .copy_msg:
     lodsb
@@ -909,11 +964,105 @@ pm32_verify_and_copy:
     mov     [edi], al
     mov     [edi + 1], ah
     add     edi, 2
+    mov     dx, 0x3F8
+    out     dx, al
+    mov     dx, 0xE9
+    out     dx, al
     jmp     .copy_msg
 .crc_halt:
     cli
     hlt
     jmp     .crc_halt
+
+; ----------------------------------------------------------------------
+;   lz4_unpack (32-bit, v5.6)
+;
+; In:  esi = an LZ4 block (the format lz4 writes), edx = its end,
+;      edi = where the output goes, [unpack_lo] = the output's start,
+;      [unpack_hi] = the output's limit
+; Out: CF clear and edi = the end of the output, or CF set when the block
+;      is not valid (it would read past its end, write past the limit, or
+;      copy from before the output's start). Clobbers eax..esi, ebp.
+; Each sequence: a token (literal count : 4, match length - 4 : 4, 15 =
+; more length bytes follow, each 255 = one more), the literals, a 16-bit
+; offset back into the output and the match; the last has no match.
+; ----------------------------------------------------------------------
+lz4_unpack:
+.token:
+    cmp     esi, edx
+    jae     .ok
+    movzx   ebx, byte [esi]         ; the token
+    inc     esi
+    mov     ecx, ebx
+    shr     ecx, 4                  ; literal count
+    call    .len
+    jc      .bad
+    mov     eax, esi                ; the literals are inside the block
+    add     eax, ecx
+    jc      .bad
+    cmp     eax, edx
+    ja      .bad
+    mov     eax, edi                ; and fit the output
+    add     eax, ecx
+    jc      .bad
+    cmp     eax, [unpack_hi]
+    ja      .bad
+    rep     movsb
+    cmp     esi, edx
+    jae     .ok                     ; the last sequence has no match
+    lea     eax, [esi + 2]
+    cmp     eax, edx
+    ja      .bad
+    movzx   ebp, word [esi]         ; the match offset
+    add     esi, 2
+    test    ebp, ebp
+    jz      .bad
+    mov     ecx, ebx
+    and     ecx, 0x0F
+    call    .len
+    jc      .bad
+    add     ecx, 4                  ; the match length
+    mov     eax, edi                ; the match lies in what was written
+    sub     eax, [unpack_lo]
+    cmp     ebp, eax
+    ja      .bad
+    mov     eax, edi                ; and fits the output
+    add     eax, ecx
+    jc      .bad
+    cmp     eax, [unpack_hi]
+    ja      .bad
+    push    esi
+    mov     esi, edi
+    sub     esi, ebp
+    rep     movsb                   ; forwards byte by byte: an overlap repeats the pattern
+    pop     esi
+    jmp     .token
+.ok:
+    clc
+    ret
+.bad:
+    stc
+    ret
+; ecx = a 4-bit length; 15: add the bytes that follow (255 = another one)
+.len:
+    cmp     ecx, 15
+    jne     .len_ok
+.len_more:
+    cmp     esi, edx
+    jae     .len_bad
+    movzx   eax, byte [esi]
+    inc     esi
+    add     ecx, eax
+    cmp     ecx, 0x01000000         ; 16 MiB: longer is not a kernel
+    ja      .len_bad
+    cmp     eax, 255
+    je      .len_more
+.len_ok:
+    clc
+    ret
+.len_bad:
+    stc
+    ret
 
 ; ----------------------------------------------------------------------
 ;   crc32_compute (32-bit)
@@ -1015,6 +1164,7 @@ magic_str       db 'S','M','O','L','K','E','R','N'
 ; CRC-fail message rendered into VGA text memory in 32-bit pmode (after
 ; we've left INT 10h territory).
 msg_crc_pm32    db "stage2 panic: kernel image checksum mismatch -- corrupted disk?", 0
+msg_unpack_pm32 db "stage2 panic: the compressed kernel does not unpack -- corrupted disk?", 0
 
 ; Preferred VBE modes (zero-terminated)
 ;   0x118 = 1024x768x24
@@ -1081,6 +1231,8 @@ try_mode         resw 1
 mmap_count       resw 1
 base_lba         resd 1
 window_bytes     resd 1
+unpack_lo        resd 1                ; v5.6: lz4_unpack's output start
+unpack_hi        resd 1                ; and limit
 ; Disk Address Packet: +0 size(0x10) +1 reserved +2 sectors +4 offset
 ; +6 segment +8 LBA. Count/segment/LBA are set before every read.
 alignb 4
