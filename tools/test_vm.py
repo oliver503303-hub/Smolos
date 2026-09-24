@@ -702,6 +702,18 @@ def iso_install_boot(img, out):
         with open(os.path.join(out, 'install2-serial.log'), 'w') as f:
             f.write(vm.serial())
         vm.stop()
+    # the CD left in and first in the boot order: Setup sees the installed
+    # server and starts it after 10 s (before v5.5 it never saw it)
+    vm = VM(disk, os.path.join(out, 'install3'), extra=['-cdrom', iso, '-boot', 'd'])
+    vm.start()
+    try:
+        vm.wait_serial('listening on port 5000', 150)
+        ok('[setup] skipped (booting the installed system)' in vm.serial(),
+           'with the CD left in, the installed server starts after 10 s', vm.serial()[-600:])
+    finally:
+        with open(os.path.join(out, 'install3-serial.log'), 'w') as f:
+            f.write(vm.serial())
+        vm.stop()
 
 
 def ssh(port, user, pw, command, timeout=90):

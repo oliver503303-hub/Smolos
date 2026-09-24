@@ -200,6 +200,16 @@ typedef struct {
     int      has_boot;       // SMOLKERN header at the kernel LBA
 } disk_t;
 
+// v5.5: ata_read_sectors() returns the number of sectors read, and this
+// probe took only 0 for success: Setup never saw an installed system (no
+// start from the disk with the CD left in, no Repair, no warning before
+// formatting a disk with files). The Pi-hole edition keeps the old test
+// until its owner asks for changes to it.
+#ifdef PIHOLE_BUILD
+#define PROBE_READ_OK(r) ((r) == 0)
+#else
+#define PROBE_READ_OK(r) ((r) >= 0)
+#endif
 static void probe_disk(disk_t *d) {
     memset(d, 0, sizeof(*d));
     if (!ata_present()) return;
@@ -207,10 +217,10 @@ static void probe_disk(disk_t *d) {
     d->sectors = ata_total_sectors();
     strncpy(d->model, ata_model(), sizeof(d->model) - 1);
     uint8_t buf[512];
-    if (d->sectors > LAY_PART1_LBA && ata_read_sectors(LAY_PART1_LBA, 1, buf) == 0) {
+    if (d->sectors > LAY_PART1_LBA && PROBE_READ_OK(ata_read_sectors(LAY_PART1_LBA, 1, buf))) {
         d->has_smolfs = buf[510] == 0x55 && buf[511] == 0xAA && !memcmp(buf + 82, "FAT32   ", 8);
     }
-    if (d->sectors > LAY_KERNEL_LBA && ata_read_sectors(LAY_KERNEL_LBA, 1, buf) == 0)
+    if (d->sectors > LAY_KERNEL_LBA && PROBE_READ_OK(ata_read_sectors(LAY_KERNEL_LBA, 1, buf)))
         d->has_boot = memcmp(buf, KH_MAGIC, 8) == 0;
 }
 
