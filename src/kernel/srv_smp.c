@@ -632,13 +632,21 @@ static void st_run(cmd_ctx_t *c) {
     int spun_on = g_st_spin_core;
 
     // a TLB shootdown (Phase 3): every other core on the kernel's address
-    // space, the spinning one too, drops its cached translations and answers
-    uint64_t a0 = spun_on > 0 ? g_tlb_flushes[spun_on] : 0;
-    int sd = smp_tlb_shootdown(vmm_kernel_pml4());
-    ok = sd == 0 && (g_ncores == 1 || (spun_on > 0 && g_tlb_flushes[spun_on] > a0));
+    // space drops its cached translations and answers. The spinner's core
+    // is asked only while the spinner runs there (a program there has its
+    // own address space): up to 50 tries, each must be answered by every
+    // core it asked, and one must have reached the spinner's core.
+    int sd = 0, reached = g_ncores == 1;
+    for (int r = 0; r < 50 && !reached && sd == 0; r++) {
+        uint64_t a0 = spun_on > 0 ? g_tlb_flushes[spun_on] : 0;
+        sd = smp_tlb_shootdown(vmm_kernel_pml4());
+        reached = spun_on > 0 && g_tlb_flushes[spun_on] > a0;
+        if (!reached) task_sleep_ms(10);
+    }
+    ok = sd == 0 && reached;
     fails += !ok;
     ksnprintf(b, sizeof(b), "a TLB shootdown: every core on the address space answered, core %d too: %s",
-              spun_on, ok ? "ok" : "WRONG");
+              spun_on, ok ? "ok" : sd ? "WRONG (a core did not answer)" : "WRONG (never reached it)");
     cmd_out(c, b);
 
     task_kill_other(sp);

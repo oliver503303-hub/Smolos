@@ -583,8 +583,20 @@ def part_boot(img, out):
                 # runner checks for kernel faults
                 os.replace(vm.serial_path, os.path.join(out, name, 'expected-stage2-panic.log'))
 
-    sl = boot_with('plain', raw, 'SmolOS Server v', 180)
-    ok('booting (build' in sl, 'the new stage2 still starts a plain (version-1) kernel', sl[-300:])
+    # a plain (version-1) kernel: v5.5's, the one a disk updated from v5.5
+    # may hold next to the new stage2 (the build's own kernel has outgrown
+    # the plain load window, 575 KiB: that is why v5.6 packs it)
+    lines.append('INFO the build\'s plain kernel: %d KiB (a plain kernel may have at most 575 KiB)' % (len(raw) // 1024))
+    print(lines[-1], flush=True)
+    old = os.path.join(os.path.dirname(HERE), 'versions', 'server-v5.5', 'smolos-server-v5.5.img')
+    with open(old, 'rb') as f:
+        f.seek(KERNEL_BYTE)
+        oh = f.read(40)
+        f.seek(KERNEL_BYTE)
+        plain = f.read(struct.unpack_from('<I', oh, 20)[0])
+    ok(oh[:8] == b'SMOLKERN' and struct.unpack_from('<I', oh, 8)[0] == 1, "v5.5's kernel is a plain one (version 1)")
+    sl = boot_with('plain', plain, 'SmolOS Server v', 180)
+    ok('booting (build' in sl, "the new stage2 still starts a plain (version-1) kernel (v5.5's)", sl[-300:])
     bad = bytearray(packed)
     bad[len(bad) // 2] ^= 0x5A                  # inside the LZ4 block, CRC made to match
     sl = boot_with('badblock', fixcrc(bad), 'stage2 panic', 60)
@@ -668,10 +680,17 @@ def part_smp(img, out):
             # calls and faults are dealt with on core 0
             sh.run('cd \\')
             pid = sh.start('primes 20000000')
-            time.sleep(0.5)
-            got = sh.run('cpu')
-            on = re.findall(r'core (\d+)\s+APIC id \d+.*now: p:primes', got)
-            if run > 1:     # (with one core, that core runs the shell while `cpu` answers)
+            on, got = [], ''
+            # (its first moments are system calls on core 0, clearing its
+            # memory: look a few times; with one core, that core runs the
+            # shell while `cpu` answers)
+            for _ in range(8 if run > 1 else 1):
+                time.sleep(0.4)
+                got = sh.run('cpu')
+                on = re.findall(r'core (\d+)\s+APIC id \d+.*now: p:primes', got)
+                if on:
+                    break
+            if run > 1:
                 ok(pid and on and int(on[0]) >= 1, '%d cores: a program runs on a core other than 0 (core %s)' % (run, on[0] if on else '?'), got)
             how, log = sh.ended('primes', pid, 300)
             solo = [int(x) for x in re.findall(r'primes up to 20000000 in (\d+) ms', log)]
