@@ -1,4 +1,4 @@
-# SmolOS — Desktop Edition v5.4 (classic-XP-style)
+# SmolOS v5.5 — Desktop Edition (classic-XP-style) and Server Edition
 
 A small but real custom 64-bit x86 operating system that boots from
 BIOS into a graphical desktop with a working window manager, mouse,
@@ -67,8 +67,18 @@ access, for the desktop, the Terminal, programs, SSH/SFTP/scp and file
 sharing alike. The same release makes hosted web pages work in today's
 browsers (module scripts, fonts, many visitors at once) and fixes what a
 security check of the whole system found (see
-`versions/v5.4/changes.md`).
-**Proxmox/QEMU-only** — see `versions/v5.4/proxmox.md`.
+`versions/v5.4/changes.md`). v5.5 adds the **Server Edition**: a VM you
+set up from a web browser, the way a new Synology is set up with DSM —
+start it, open the address its screen shows (or `http://smolos.local:5000`),
+create the first Administrator, and a DSM-like desktop in the browser
+controls the whole machine (accounts, network, services, files, logs,
+a terminal, updates, power, storage). It also answers Proxmox as a VM
+should: the ACPI power button, the QEMU guest agent, a serial console,
+a fallback address without DHCP, and C: growing into a disk that was
+made bigger (see "Server Edition" below and `versions/server-v5.5/`;
+the desktop's side of v5.5 is in `versions/v5.5/changes.md`).
+**Proxmox/QEMU-only** — see `versions/v5.5/proxmox.md` (desktop) and
+`versions/server-v5.5/proxmox.md` (server).
 
 This started as a teal splash screen and a fake Win98 desktop. It is
 now a full(ish) toy OS:
@@ -520,11 +530,68 @@ reachable at runtime).
 | Win98 desktop    | `versions/v0.MINOR/`   | Win98-flavoured WM, ~30 apps   | (legacy, see v0.x snapshots) |
 | Ubuntu desktop   | `versions/v1.MINOR/`, `v2.MINOR/` | Ubuntu-flavoured WM, ~30 apps | (legacy, see v1.x/v2.x snapshots) |
 | XP-style desktop | `versions/v3.MINOR/`   | Luna-inspired WM, ~30 apps     | `make` / `make desktop` |
+| Server (v5.5 on) | `versions/server-vX.Y/`| Status page; set up and run from a web browser | `make BUILD=build-server SERVER=1` |
 | Pi-hole headless | `versions/pihole-vX.Y/`| DNS sinkhole status panel      | `make PIHOLE=1`|
 
 Each version folder contains exactly one flavour — never a mix.
 `versions/AGENTS.md` and `versions/VERSIONS.md` cover the rules and
 the release workflow.
+
+## Server Edition (v5.5)
+
+The same kernel and programs as the desktop, built as a server that is
+set up and run from a web browser (`make BUILD=build-server SERVER=1`
+makes `build-server/smolos-5.5-server.img` and the update file
+`smolos-5.5-server.sup`).
+
+**In Proxmox:** create a VM with SeaBIOS, 1 GiB RAM, the image as an
+**IDE** disk (import it, then resize the disk to what you want: C:
+grows to fill it at the first start), a **VirtIO** network card, and
+optionally a serial port and Options > QEMU Guest Agent. Start it. The
+VM screen shows where to go:
+
+    Set up this server in a web browser:
+    http://192.168.1.57:5000
+    http://smolos.local:5000
+
+No DHCP server on the network? After a minute the server takes
+`192.168.1.250/24` and says so on the screen. The first visitor sets it
+up (a DSM-like wizard: welcome, the Administrator account, updates,
+recommended packages); afterwards the web admin is HTTPS only on port
+5001, for Administrators, with a certificate the server makes for
+itself (compare the fingerprint in Control Panel > Security).
+
+**In the browser:** a desktop with a top bar, a main menu, windows and
+widgets, and the apps
+
+- **Control Panel** — User & Group, File Services (SMB), Terminal & SSH
+  (and the serial console), Network (DHCP / fixed address, fallback,
+  mDNS), Security (certificate, ping), Login Portal (ports, redirect,
+  session time, sign-in attempts), Regional Options (time zone, NTP,
+  the clock), Hardware & Power (the desktop on the VM screen, the guest
+  agent, restart, shut down), Update & Restore (upload an update file;
+  export / import the settings), Web Station, Info Center;
+- **File Station** (upload with progress, download, copy, move, rename,
+  delete, as the signed-in account), **Terminal** (the SmolOS
+  Terminal's commands), **Resource Monitor** (live CPU, memory,
+  network and disk), **Log Center**, **Package Center** (the built-in
+  services, all off until you run them), **Storage Manager** (the disk,
+  C:, and Expand C: after the disk was made bigger), **Help**.
+
+**As a VM:** Proxmox's Shutdown presses the ACPI power button (a clean
+shutdown); with the guest agent on, Proxmox shows the server's address,
+shuts it down through the agent and freezes the disk around backups;
+the serial console (Proxmox: add a serial port, then Console >
+xterm.js) signs Administrators in to the Terminal's commands.
+
+**Updates** come as a file you upload in Update & Restore: the server
+checks it (SHA-256 of every part, the edition, the kernel's and the
+programs' own checksums), asks, writes it with read-back, and restarts.
+Update files are not signed; take a VM snapshot first.
+
+What is not there yet: extra virtual disks as volumes, SATA/SCSI/VirtIO
+disks (use IDE), scheduled backups, your own packages. Tested in
+Chromium.
 
 ## Pi-hole Edition
 

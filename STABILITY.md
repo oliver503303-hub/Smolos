@@ -1173,3 +1173,180 @@ and a slow client, 12 parallel downloads).
 path); an Administrator can do anything a program can except read the
 password and key files; the TCP window is 8 KiB, so one connection moves
 about 1 MB/s under QEMU's user network.
+
+## v5.5 — the Server Edition
+
+**One code base, started two ways.** `SERVER=1` builds the desktop
+edition's kernel and programs with `-DSERVER_BUILD`: the same programs,
+services, permission rules and file system. What differs is the start:
+the VM screen shows a status page (`srv_console.c`) instead of the
+desktop, the web admin is on by default, and the serial console, the
+guest agent and the grow of C: are compiled in. The Pi-hole edition is
+built from the same shared files; every change to them is guarded so
+that its kernel stays byte-identical (572,713 bytes before and after).
+
+**The web admin follows the v5.1 rules for services that accept
+logins.** It runs as SYSTEM and does everything for a signed-in person
+as their account (`plat_become`), so File Station, the Terminal and
+every setting obey the kernel's rules exactly as a local program does;
+passwords are checked by the kernel (`SYS_AUTH`). The first visitor
+sets the server up: the wizard creates the first Administrator through
+the kernel (`SMOL_ACCT_SETUP`, SYSTEM only), which does that only while
+no account exists, not when the account list is damaged; so the wizard
+can never run again. After that HTTP only redirects to HTTPS, and only
+Administrators can sign in. A session is a random token in an
+`HttpOnly; Secure; SameSite=Strict` cookie tied to the visitor's
+address (a cookie sent from another address is refused, not honoured and
+not destroyed); every change carries a CSRF token; Origin and Host are
+checked (DNS rebinding); failed sign-ins cost a pause per address.
+`tools/test_webadmin.sh` builds the real daemon for the host under
+ASan/UBSan (the platform layer is `tools/daemon_host.c`) and
+`tools/test_webadmin.py` drives it over HTTP and HTTPS: setup, sign-in,
+sessions, CSRF, host names, every API, File Station, the update upload,
+and a fuzzer of the HTTP parser and the API (136 checks, 3000 fuzz
+requests, no sanitizer report). `tools/server_ui_check.js` runs the
+whole journey in headless Chromium against the real server in QEMU.
+
+**Nothing may sleep before the scheduler runs, and a shared interrupt
+line must be acknowledged by every device on it.** The guest agent's
+virtio-serial card first told the device it was ready from
+`qga_init()`, which waits between steps: before `sched_start()` that
+wait never ended. It is done by the agent's task now. The card also
+shares IRQ 11 with the network card; its interrupt was never cleared,
+so the line stayed raised and the boot stopped in an interrupt storm.
+`irq.c` reads the card's ISR register (which clears it) on that line,
+and the agent asks for no interrupts (it polls).
+
+**The guest agent does less than QEMU's.** It answers a fixed list of
+commands (sync, ping, info, OS, host name, interfaces, time, time zone,
+file systems, vCPUs, users, fsfreeze, fstrim, shutdown); `guest-exec`,
+the `guest-file-*` family and `guest-set-user-password` answer
+`CommandNotFound`, so the hypervisor's agent channel cannot run
+programs, read or write files or change passwords in the running
+system. A freeze takes the file system's lock (the operation in
+progress finishes, no other starts), so the snapshot sees C: between
+two operations; the sector cache writes through, so nothing waits in
+memory. A freeze without a thaw ends after 60 s, and the shutdown path
+thaws first. Broken JSON, overlong lines and bursts are tested
+(`tools/test_vm.py`, 32 checks with the agent and 1 with it switched off, on
+both editions).
+
+**The serial console is a login on the machine's first port.** Only
+Administrators with a password get in (as over the network). A wrong
+password costs 2 s, five in a row 30 s; 15 idle minutes, `exit` or
+Ctrl-D sign out; a half-typed sign-in is dropped after a minute. The
+kernel log stays off the port from the prompt on, so it cannot mix with
+a password being typed (it is still in memory: `log`, Log Center). The
+line history is wiped at sign-out: it used to survive, and the next
+Administrator could press Up and read the previous one's commands.
+Switching the console off in the web admin ends a session within a
+second.
+
+**An update is checked completely before anything is written.**
+`update_fmt.c` is pure code, built both into the kernel and on the host:
+the header's own SHA-256, the payload's SHA-256, every size against the
+disk layout (stage2 32 KiB, kernel 574 KiB, app pack 2 MiB), the
+edition, the boot signature, the kernel header and CRC-32 that stage2
+checks, and the app pack's header, bounds and CRC-32s that the boot
+checks. `tools/test_update.c` takes the real update file of each
+edition: it must pass for its own edition and be refused for the other;
+every truncation, one byte more, and a flipped byte (every header byte,
+samples across the payload) are refused; then header fields and payload
+bytes are changed with both SHA-256s recomputed, as someone making a
+file by hand could, so the checks behind the hashes are reached (8,388
+and 5,940 checks, ASan/UBSan, each file in a malloc of its exact size).
+Writing goes
+stage2, kernel, pack (each read back), and the MBR's boot code last;
+the partition table and C: are never touched. The boot area is still
+written in place, so a power cut during those seconds can leave a disk
+that does not start: the web admin says to take a snapshot first.
+Update files are not signed.
+
+**Growing C: must survive a power cut at any moment.** FAT32 cannot be
+stretched, so `vfs_grow.c` copies every folder and file into an archive
+beyond the current C:, checks it (SHA-256, read back), formats C: over
+the whole disk, updates the partition table and copies everything back,
+comparing it. A header in the disk's last sector says where the
+archive is and how far the grow got; it is read before the file system
+is mounted, so a start after a cut finishes the job (test case `cut`
+kills QEMU in the middle). The header is trusted only when C: ends
+before that sector: on a disk made by Setup, C: reaches the last
+sector, and a user able to fill the disk could otherwise have planted
+a header and an archive of their own and had the next start replace C:
+with it (test case `forged`). A set-up server grows only when an
+Administrator asks (Storage Manager or `disk grow`), at the next start,
+before any service runs. `tools/test_grow.py` checks a new server, a
+second start, a set-up server not asked and asked, the free count (see
+below), the forged header, the web page and the cut (38 checks: every
+folder and file comes back with its size, contents and time).
+
+**Free space is remembered only when it can be trusted.** Counting free
+clusters reads the whole FAT with the file system locked: about a
+minute at every start on a 128 GiB C: without KVM. The FSInfo sector's
+count is now used, but only when FAT[1]'s clean bit is set and a
+SmolOS mark (`SMOLFREE`) is present. The mark is cleared at every mount
+and written back only by a v5.5 clean shutdown, so a crash, an older
+kernel or `tools/fat32.py` (which sets the count to "unknown" when it
+writes) all lead to a count as before, never to a stale number
+(`tools/test_grow.py`, case `count`: unknown after the image tools,
+unmarked while running, right after a clean shutdown, not trusted after
+a power cut, right again after the next clean one).
+
+**Fixes to code that shipped before (both editions).**
+
+- `ksnprintf` (since v1.2): once the buffer was full, `EMIT(*fmt++)`
+  no longer evaluated its argument, so the format pointer stopped and
+  the loop spun for billions of rounds. A long unknown command froze
+  that shell and, through the shell lock, every other one.
+  `tools/test_printf.c` runs the real function at every buffer size
+  and shows the old one hanging.
+- A dead task's slot goes back to the scheduler at its next pass and
+  the next spawn may take it. A service restart (kill, then spawn)
+  could hand the new program the old one's slot; the old process then
+  looked alive for ever (never reaped, its listening socket never
+  closed) and the new program retried `listen()` endlessly. Processes
+  now remember their task's id. On the Server edition nothing reaped
+  ended programs at all (the desktop's window manager did it); the
+  status screen's task reaps now, and a restart reaps the old program
+  before starting the new one. Found as a hang of the `https` suite in
+  one full regression run under load.
+- Setup's disk probe took only 0 from `ata_read_sectors()` as success,
+  which returns the number of sectors read: Setup never saw an
+  installed system (v5.4's CD neither). With the CD left in, the
+  installed system did not start after the 10 s countdown, Repair was
+  refused, and a new installation over a C: with files did not ask
+  for F before formatting it. `tools/test_upgrade.py` repairs a v5.4
+  disk with the new CD and checks the guard; `tools/test_vm.py` starts
+  an installed server with its CD left in. (Every other caller tests
+  `< 0`.) The Pi-hole edition is frozen (the owner's decision) and keeps
+  the old test.
+
+**The owner's security check (v5.5).** The new network-facing code was
+read again for security problems: the web admin (request parsing,
+sessions, CSRF and Origin checks, sign-in pauses, File Station and
+uploads, settings import, the web terminal, updates), its pages (text
+only ever reaches the page as text; the Content-Security-Policy allows
+only the page's own scripts) and the kernel's additions. The HTTP fuzzer
+ran 30 000 requests (ASan/UBSan, no report). Found and fixed:
+
+- `mdns.c` answered questions from any address, took answers from any
+  address (a host on another network could force a rename), and sent
+  unicast answers without a rate limit (spoofed questions made it send
+  packets at someone else). RFC 6762 §11 says to ignore what is not
+  from this link: only our subnet and 169.254/16 count now, and unicast
+  answers are limited to 5 a second. `tools/fuzz_mdns.c` compiles the
+  real responder on the host and sends it 2 000 000 random and mutated
+  packets (every one in a malloc of its exact size) and 67 checks of
+  what it answers; 3 of them fail without the fix.
+- A server without an IDE disk (SCSI, VirtIO or SATA disks, a q35
+  machine) looked healthy while C: was in memory. The VM screen and the
+  web admin say so now (`tools/test_vm.py`, `nodisk_boot`).
+
+**Known limits.** Update files are not signed (the SHA-256 finds damage,
+not the author). One disk and one volume: extra virtual disks are not
+used. IDE only, 28-bit addresses: C: up to 128 GiB. A grow carries up to
+256 MiB of files and does not keep the hidden and read-only attributes.
+Tested under QEMU with the devices `versions/server-v5.5/proxmox.md` sets up
+(i440fx, an IDE disk, a VirtIO network card, the guest agent's
+virtio-serial), not on a Proxmox host; the web admin is tested in
+Chromium only.
