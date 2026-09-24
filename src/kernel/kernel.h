@@ -234,9 +234,21 @@ void kbd_irq_install(void);
 void kbd_push(char c);
 
 // ----- gdt.c / idt.c / pic.c / pit.c -----
+// v5.6: at most this many cores are used (srv_smp.c; a machine with more
+// starts only the first 8). A core's number (0 = the one that booted)
+// comes from its task register: core n loads the TSS at 0x28 + 16 * n.
+#define SMP_MAX 8
+static inline int cpu_id(void) {
+    uint16_t tr;
+    __asm__ __volatile__("str %0" : "=r"(tr));
+    return tr >= 0x28 ? (tr - 0x28) >> 4 : 0;
+}
 void gdt_init(void);
+void gdt_add_cpu(int n, uint64_t stack_top, uint64_t df_top);
+void gdt_load_cpu(int n);
 void tss_set_kernel_stack(uint64_t rsp0);
 void idt_init(void);
+void idt_load_cpu(void);
 void pic_remap(void);
 void pic_send_eoi(uint8_t irq);
 void pic_mask(uint8_t irq);

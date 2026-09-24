@@ -99,13 +99,28 @@ static void acpi_task(void *arg) {
     }
 }
 
-void acpi_init(void) {
+// the firmware's RSDP (the EBDA's first KiB, then the BIOS area), or 0
+static const rsdp_t *rsdp(void) {
     uint64_t bda = 0x40E;                              // the EBDA segment, in the BIOS data area
     __asm__ __volatile__("" : "+r"(bda));              // (a computed address, not a constant array)
     uint16_t ebda_seg = *(volatile uint16_t *)pmm_p2v(bda);
     const rsdp_t *r = 0;
     if (ebda_seg) r = scan((uint64_t)ebda_seg << 4, 1024);
     if (!r) r = scan(0xE0000, 0x20000);
+    return r;
+}
+
+// v5.6: an ACPI table by its signature ("APIC" = the MADT, srv_smp.c),
+// checked (inside the map, length, checksum); 0 if there is none
+const void *acpi_table(const char *sig, uint32_t *len) {
+    const rsdp_t *r = rsdp();
+    const sdt_t *t = r ? find(r, sig) : 0;
+    if (t && len) *len = t->len;
+    return t;
+}
+
+void acpi_init(void) {
+    const rsdp_t *r = rsdp();
     if (!r) { kprintf("[acpi] no RSDP: the power button is not available\n"); return; }
     const sdt_t *f = find(r, "FACP");
     if (!f || f->len < 89) { kprintf("[acpi] no FADT: the power button is not available\n"); return; }

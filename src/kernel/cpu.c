@@ -140,6 +140,21 @@ void cpu_init(void) {
             g_have_smap ? "detected,off" : "n/a");
 }
 
+// v5.6: on another core (srv_smp.c): the protections core 0 turned on
+// (CR0.WP, SMEP); EFER.NXE came with its startup page
+void cpu_init_ap(void) {
+    uint64_t cr0;
+    __asm__ __volatile__("mov %%cr0, %0" : "=r"(cr0));
+    cr0 |= (1ULL << 16);                // WP
+    __asm__ __volatile__("mov %0, %%cr0" :: "r"(cr0));
+    if (g_have_smep) {
+        uint64_t cr4;
+        __asm__ __volatile__("mov %%cr4, %0" : "=r"(cr4));
+        cr4 |= (1ULL << 20);            // SMEP
+        __asm__ __volatile__("mov %0, %%cr4" :: "r"(cr4));
+    }
+}
+
 const char *cpu_vendor(void) { return g_vendor; }
 const char *cpu_brand(void)  { return g_brand;  }
 

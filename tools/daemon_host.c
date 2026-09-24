@@ -300,6 +300,7 @@ void plat_stats(plat_stats_t *s) {
     s->mem_total = 1024ull << 20; s->mem_free = 900ull << 20; s->heap_used = 3u << 20; s->heap_total = 16u << 20;
     s->vol_total = plat_disk_total(); s->vol_free = plat_disk_free();
     s->procs = 4; s->tasks = 9; s->tcp_conns = 2; s->tcp_listen = 2;
+    s->cores = 2;
     s->ip = 0x7F000001; s->mask = 0xFF000000; s->addr_source = 1; s->link_up = 1; s->edition = 1;
     s->vol_on_disk = getenv("SMOL_RAMDISK") ? 0 : 1;     // v5.5: SMOL_RAMDISK=1 stands for a VM without an IDE disk
     s->boot_unix = (uint64_t)time(0) - t / 100;

@@ -248,7 +248,7 @@ static void run_locked(cmd_ctx_t *c, char *line) {
                 "          users netstat services ntp ntpserver web [restart]\n"
                 "          net timezone log shutdown restart update disk"
 #ifdef SERVER_BUILD
-                " desktop"
+                " desktop cpu"
 #endif
                 );
         if (c->remote && SERVER_RUN_REMOTE) cmd_out(c, "          run <program> [arguments], run list, exit (ends this session)");
@@ -290,6 +290,12 @@ static void run_locked(cmd_ctx_t *c, char *line) {
         // v5.5: stops the services and programs, then turns off / restarts
         int r = system_shutdown(argv[0][0] == 'r');
         cmd_out(c, r < 0 ? DENIED : argv[0][0] == 'r' ? "restarting..." : "shutting down...");
+#ifdef SERVER_BUILD
+    } else if (!strcmp(argv[0], "cpu")) {
+        // v5.6: the cores (srv_smp.c)
+        extern void smp_cmd(cmd_ctx_t *c, int argc, char **argv);
+        smp_cmd(c, argc, argv);
+#endif
     } else if (!strcmp(argv[0], "desktop")) {
 #ifdef SERVER_BUILD
         // v5.5: the desktop on this computer's own screen (off by default)

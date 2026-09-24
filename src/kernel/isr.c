@@ -51,6 +51,14 @@ void isr_dispatch(isr_frame_t *f) {
         syscall_dispatch(f);
         return;
     }
+#ifdef SERVER_BUILD
+    // v5.6: an inter-core interrupt (srv_smp.c)
+    if (f->vector >= 0xF0) {
+        extern void smp_ipi(uint64_t vector);
+        smp_ipi(f->vector);
+        return;
+    }
+#endif
 
     const char *name = (f->vector < sizeof(exc_name)/sizeof(exc_name[0]))
                        ? exc_name[f->vector] : "Unknown";
@@ -71,6 +79,12 @@ void isr_dispatch(isr_frame_t *f) {
     }
 
     int from_user = ((f->cs & 3) == 3);
+
+#ifdef SERVER_BUILD
+    // v5.6: the other cores only sleep in this phase: a fault there is a
+    // kernel bug with no task to blame
+    if (cpu_id() != 0) panic_from_exception(f, __FILE__, __LINE__, name);
+#endif
 
     // From user mode: the process dies, the system does not. Always
     // recoverable (v4.0: proc_fault_current tears the process down).

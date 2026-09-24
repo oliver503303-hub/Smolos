@@ -509,6 +509,7 @@ static void api_info(conn_t *c, session_t *s) {
     bb_json_kv(&b, "version", SMOLOS_VERSION_STR);
     bb_json_kv(&b, "edition", st.edition ? "Server" : "Desktop Edition");
     bb_json_kv(&b, "cpu", st.cpu);
+    bb_json_ki(&b, "cores", st.cores);                  // v5.6
     bb_json_kv(&b, "time", tbuf);
     bb_json_ki(&b, "uptime", (long long)(st.ticks / 100));
     bb_json_ki(&b, "cpu_use", g_cpu_now);

@@ -201,6 +201,7 @@ void plat_stats(plat_stats_t *s) {
     s->ip = k.ip; s->mask = k.mask; s->gateway = k.gateway; s->dns = k.dns;
     s->addr_source = k.addr_source; s->link_up = k.link_up; s->desktop = k.desktop; s->edition = k.edition;
     s->vol_on_disk = k.vol_on_disk;
+    s->cores = k.cores ? k.cores : 1;
     s->boot_unix = k.boot_unix;
     memcpy(s->cpu, k.cpu, sizeof(s->cpu)); s->cpu[sizeof(s->cpu) - 1] = 0;
 }
