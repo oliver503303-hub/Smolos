@@ -48,6 +48,11 @@ typedef struct __attribute__((packed)) {
     uint16_t win, check, urg;
 } tcp_hdr_t;
 
+// v5.6: a task waiting for news of a connection or listener, with its
+// number: the task may be ended while it waits and its slot given to a
+// new task, which must not be woken by mistake (task_wake_id)
+typedef struct { task_t *t; int id; } waiter_t;
+
 typedef struct {
     int      used, state;
     uint32_t rip;  uint16_t rport, lport;
@@ -63,7 +68,7 @@ typedef struct {
     uint64_t expire;         // TIME_WAIT / SYN_RCVD deadline
     int      listener;       // -1 or the listener that spawned us (until accepted)
     int      accepted;
-    task_t  *waiter;
+    waiter_t waiter;
     uint32_t peer_mss;
     uint64_t last_challenge; // v5.4: tick of the last challenge ACK (RFC 5961), at most 10 a second
 } conn_t;
@@ -73,7 +78,7 @@ typedef struct {
     uint16_t port;
     int      backlog;
     int      queue[16]; int qh, qn;
-    task_t  *waiter;
+    waiter_t waiter;
     uint32_t gen;            // v5.1: part of the listener id handed out
 } listener_t;
 
@@ -98,7 +103,8 @@ static uint32_t tcp_pseudo(uint32_t src, uint32_t dst, uint32_t len) {
 }
 
 // ---------------------------------------------------------------- send
-static void wake(conn_t *c) { if (c->waiter) { task_wake(c->waiter); } }
+static void wake_w(const waiter_t *w) { if (w->t) task_wake_id(w->t, w->id); }
+static void wake(conn_t *c) { wake_w(&c->waiter); }
 
 // Build and send one segment. data may be NULL.
 static int emit(uint32_t rip, uint16_t rport, uint16_t lport, uint32_t seq, uint32_t ack,
@@ -195,7 +201,7 @@ static void finish(conn_t *c, int err) {
     c->rtx_deadline = 0;
     wake(c);
     // wake the listener too (a SYN_RCVD that died)
-    if (c->listener >= 0 && g_l[c->listener].used) task_wake(g_l[c->listener].waiter);
+    if (c->listener >= 0 && g_l[c->listener].used) wake_w(&g_l[c->listener].waiter);
     if (c->app_closed || (c->listener >= 0 && !c->accepted)) release(c);
 }
 
@@ -354,7 +360,7 @@ int tcp_rx(uint32_t src_ip, const uint8_t *seg, uint32_t len) {
         c->snd_una = ack; c->snd_wnd = tbs16(h->win);
         c->state = TCPS_ESTABLISHED; c->rtx_deadline = 0; c->rtx_count = 0; c->expire = 0;
         listener_t *l = c->listener >= 0 ? &g_l[c->listener] : 0;
-        if (l && l->used && l->qn < 16) { l->queue[(l->qh + l->qn) % 16] = (int)(c - g_c); l->qn++; task_wake(l->waiter); }
+        if (l && l->used && l->qn < 16) { l->queue[(l->qh + l->qn) % 16] = (int)(c - g_c); l->qn++; wake_w(&l->waiter); }
         else { finish(c, 0); irq_restore(irq); return 1; }
         // fall through: the ACK may carry data
     }
@@ -440,14 +446,15 @@ void tcp_tick(void) {
 }
 
 // ---------------------------------------------------------------- API
-static void park(task_t **slot) {
+static void park(waiter_t *slot) {
     // Called with IRQs off: register, block, yield with IRQs on, return with IRQs off again.
-    *slot = task_current();
+    slot->t = task_current();
+    slot->id = task_id(slot->t);
     task_block_current();
     __asm__ __volatile__("sti");
     sched_yield();
     __asm__ __volatile__("cli");
-    *slot = 0;
+    slot->t = 0; slot->id = 0;
 }
 
 // Listener ids carry a generation (id = gen * TCP_MAX_LISTEN + slot), so
@@ -496,9 +503,9 @@ void tcp_listen_close(int lid) {
                 release(c);
             }
         }
-        task_t *w = l->waiter;
-        memset(l, 0, sizeof(*l));
-        if (w) task_wake(w);
+        waiter_t w = l->waiter;             // woken: its accept() fails now
+        memset(l, 0, sizeof(*l));           // (the waiter is cleared with it)
+        wake_w(&w);
     }
     irq_restore(irq);
 }
@@ -533,15 +540,28 @@ int tcp_connect(uint32_t ip, uint16_t port, int block) {
     emit(c->rip, c->rport, c->lport, c->snd_una, 0, F_SYN, rwin(c), 0, 0, 1);
     c->rtx_deadline = pit_ticks() + c->rto;
     int cid = (int)(c - g_c);
-    if (!block) { irq_restore(irq); return cid; }
+    int r = block ? tcp_wait_connected(cid) : 0;
+    irq_restore(irq);
+    return r < 0 ? r : cid;
+}
+
+static conn_t *get(int cid) { return (cid >= 0 && cid < TCP_MAX_CONNS && g_c[cid].used) ? &g_c[cid] : 0; }
+
+// v5.6: wait while connection `cid` (tcp_connect with block = 0) is
+// being set up: 0 once it is established; if it failed, the connection is
+// released and the error returned. The caller keeps the id where a kill
+// finds it before it waits (sock_connect): a program ended while it waited
+// here used to leave the connection behind for good.
+int tcp_wait_connected(int cid) {
+    uint64_t irq = irq_save_cli();
+    conn_t *c = get(cid);
+    if (!c) { irq_restore(irq); return -TCP_EINVAL; }
     while (c->used && c->state == TCPS_SYN_SENT) park(&c->waiter);
-    int r = cid;
+    int r = 0;
     if (!c->used || c->state == TCPS_CLOSED) { r = -(c->err ? c->err : TCP_ECONNREFUSED); if (c->used) release(c); }
     irq_restore(irq);
     return r;
 }
-
-static conn_t *get(int cid) { return (cid >= 0 && cid < TCP_MAX_CONNS && g_c[cid].used) ? &g_c[cid] : 0; }
 
 int tcp_send(int cid, const void *buf, uint32_t n, int block) {
     uint64_t irq = irq_save_cli();
@@ -598,6 +618,9 @@ void tcp_close(int cid) {
     conn_t *c = get(cid);
     if (!c) { irq_restore(irq); return; }
     c->app_closed = 1;
+    // v5.6: nobody waits on it any more (the closer owned it; a program
+    // ended while it waited left itself here)
+    c->waiter.t = 0; c->waiter.id = 0;
     if (c->state == TCPS_CLOSED || c->state == TCPS_SYN_SENT || c->state == TCPS_SYN_RCVD) {
         if (c->state != TCPS_CLOSED) emit(c->rip, c->rport, c->lport, c->snd_nxt, c->rcv_nxt, F_RST | F_ACK, 0, 0, 0, 0);
         release(c);
@@ -614,7 +637,7 @@ void tcp_abort(int cid) {
     conn_t *c = get(cid);
     if (c) {
         if (c->state != TCPS_CLOSED) emit(c->rip, c->rport, c->lport, c->snd_nxt, c->rcv_nxt, F_RST | F_ACK, 0, 0, 0, 0);
-        release(c);
+        release(c);                         // (clears the waiter too)
     }
     irq_restore(irq);
 }
@@ -630,13 +653,13 @@ int tcp_readable(int cid) { conn_t *c = get(cid); if (!c) return -1; return c->r
 void tcp_watch(int cid, int on) {
     uint64_t irq = irq_save_cli();
     conn_t *c = get(cid);
-    if (c) c->waiter = on ? task_current() : 0;
+    if (c) { c->waiter.t = on ? task_current() : 0; c->waiter.id = task_id(c->waiter.t); }
     irq_restore(irq);
 }
 void tcp_listen_watch(int lid, int on) {
     uint64_t irq = irq_save_cli();
     listener_t *l = listener_of(lid, 0);
-    if (l) l->waiter = on ? task_current() : 0;
+    if (l) { l->waiter.t = on ? task_current() : 0; l->waiter.id = task_id(l->waiter.t); }
     irq_restore(irq);
 }
 int tcp_writable(int cid) { conn_t *c = get(cid); if (!c) return -1; return (c->state == TCPS_ESTABLISHED || c->state == TCPS_CLOSE_WAIT) ? (int)(TCP_BUF - c->tx_len) : 0; }

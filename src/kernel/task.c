@@ -395,13 +395,29 @@ void task_block_current(void) {
     spin_unlock_irqrestore(&g_sched, fl);
 }
 
-void task_wake(task_t *t) {
-    if (!t) return;
-    uint64_t fl = spin_lock_irqsave(&g_sched);
+// (under g_sched)
+static void wake_locked(task_t *t) {
     if (t->state == TASK_BLOCKED || (t->state == TASK_SLEEPING && t->nap)) {
         t->state = TASK_READY;
         if (t->cpu < 0) ready_kick(t);
     }
+}
+
+void task_wake(task_t *t) {
+    if (!t) return;
+    uint64_t fl = spin_lock_irqsave(&g_sched);
+    wake_locked(t);
+    spin_unlock_irqrestore(&g_sched, fl);
+}
+
+// v5.6: wake `t` only if its slot still holds the task numbered `id`. A
+// waiter kept in a table (a connection's, a socket's) may have been ended
+// while it waited, and its slot given to a new task since: that one must
+// not be woken by someone else's news.
+void task_wake_id(task_t *t, int id) {
+    if (!t || !id) return;
+    uint64_t fl = spin_lock_irqsave(&g_sched);
+    if (t->id == id) wake_locked(t);
     spin_unlock_irqrestore(&g_sched, fl);
 }
 

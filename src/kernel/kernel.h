@@ -279,6 +279,7 @@ int    task_is_dead(task_t *t);
 int    task_is_blocked(task_t *t);    // v5.1: parked in task_block_current() (holds no lock)
 void   task_block_current(void);
 void   task_wake(task_t *t);
+void   task_wake_id(task_t *t, int id);   // v5.6: only if that slot still holds task `id` (see task.c)
 void   task_kill_other(task_t *t);
 void   sched_yield(void);
 void   sched_tick(void);

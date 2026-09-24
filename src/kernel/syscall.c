@@ -17,6 +17,7 @@
 // the process's CR3 is loaded (which it is: we are on its task).
 
 #include "kernel.h"
+#include "io.h"
 #include "smolos/abi.h"
 #include "vfs.h"
 #include "socket.h"
@@ -264,8 +265,16 @@ static int64_t sys_open2(const char *path, int flags) {
 static int64_t sys_close(int fd) {
     int h = proc_fd_handle(g_p, fd);
     if (h < 0) return -VFS_EBADF;
+    if (h >= SOCK_FD_BASE) {
+        // v5.6: the fd and its socket go together (interrupts off: a kill
+        // lands only at an interrupt or a switch, so none falls between)
+        uint64_t fl = irq_save_cli();
+        proc_fd_free(g_p, fd);
+        int r = sock_close(h - SOCK_FD_BASE);
+        irq_restore(fl);
+        return r;
+    }
     proc_fd_free(g_p, fd);
-    if (h >= SOCK_FD_BASE) return sock_close(h - SOCK_FD_BASE);
     return vfs_close(h);
 }
 static int64_t sys_pread(int fd, void *buf, uint64_t n) {
@@ -289,11 +298,17 @@ static int sockfd(int fd) {
     int h = proc_fd_handle(g_p, fd);
     return h >= SOCK_FD_BASE ? h - SOCK_FD_BASE : -1;
 }
+// v5.6: socket() and accept() give the new socket its fd in the same
+// interrupts-off section that made it (a kill lands only at an interrupt
+// or a switch): a program ended in between left a socket nobody could
+// close (accept: with its connection). accept's wait turns interrupts on,
+// before it takes a connection.
 static int64_t sys_socket(int type) {
+    uint64_t fl = irq_save_cli();
     int s = sock_create(type);
-    if (s < 0) return s;
-    int fd = proc_fd_alloc(g_p, SOCK_FD_BASE + s);
-    if (fd < 0) { sock_close(s); return -VFS_EMFILE; }
+    int fd = s < 0 ? s : proc_fd_alloc(g_p, SOCK_FD_BASE + s);
+    if (s >= 0 && fd < 0) { sock_close(s); fd = -VFS_EMFILE; }
+    irq_restore(fl);
     return fd;
 }
 static int64_t sys_accept(int fd, smol_sockaddr_t *peer, int flags) {
@@ -301,11 +316,12 @@ static int64_t sys_accept(int fd, smol_sockaddr_t *peer, int flags) {
     if (s < 0) return -VFS_EBADF;
     if (peer && !uok(peer, sizeof(*peer))) return -VFS_EINVAL;
     sock_addr_t a;
+    uint64_t fl = irq_save_cli();
     int ns = sock_accept(s, &a, !(flags & SMOL_MSG_DONTWAIT));
-    if (ns < 0) return ns;
-    int nfd = proc_fd_alloc(g_p, SOCK_FD_BASE + ns);
-    if (nfd < 0) { sock_close(ns); return -VFS_EMFILE; }
-    if (peer) { peer->ip = a.ip; peer->port = a.port; peer->pad = 0; }
+    int nfd = ns < 0 ? ns : proc_fd_alloc(g_p, SOCK_FD_BASE + ns);
+    if (ns >= 0 && nfd < 0) { sock_close(ns); nfd = -VFS_EMFILE; }
+    irq_restore(fl);
+    if (nfd >= 0 && peer) { peer->ip = a.ip; peer->port = a.port; peer->pad = 0; }
     return nfd;
 }
 static int64_t sys_sendto(int fd, const void *buf, uint64_t n, const smol_sockaddr_t *to) {

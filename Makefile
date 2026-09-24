@@ -166,7 +166,7 @@ KERNEL_OBJS := $(BUILD)/entry.o $(filter-out $(BUILD)/entry.o,$(ASM_OBJS) $(C_OB
 USER_DIR   := user
 USER_BUILD := $(BUILD)/user
 USER_APPS  := hello crashtest breakout calculator charmap clock hexview imageviewer life maze memorymatch minesweeper notepad paint pong reversi snake solitaire tetris tictactoe wordpad dosprompt
-USER_PROGS := hello_c cat guess primes wc libctest tcpget fetch diskstress crashme
+USER_PROGS := hello_c cat guess primes wc libctest tcpget fetch diskstress crashme netbench
 USER_CFLAGS := -ffreestanding -fno-stack-protector -fno-pic -fno-pie -mno-red-zone \
                -fno-omit-frame-pointer -Wall -Wextra -Wshadow -O2 -nostdlib -fno-builtin \
                -ffunction-sections -fdata-sections \

@@ -32,6 +32,7 @@ int  tcp_listen(uint16_t port, int backlog);             // listener id or -errn
 void tcp_listen_close(int lid);
 int  tcp_accept(int lid, int block);                     // conn id, -EAGAIN, or -errno
 int  tcp_connect(uint32_t ip, uint16_t port, int block); // conn id (established) or -errno
+int  tcp_wait_connected(int cid);                        // v5.6: 0 once established; if it failed, released and -errno
 int  tcp_send(int cid, const void *buf, uint32_t n, int block);   // bytes queued, -EAGAIN, -errno
 int  tcp_recv(int cid, void *buf, uint32_t n, int block);         // bytes, 0 = peer closed, -EAGAIN, -errno
 void tcp_close(int cid);                                 // graceful; the id is released when done

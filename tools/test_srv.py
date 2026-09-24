@@ -18,8 +18,11 @@ PART is one of
   net       SSH (password, key, refused), SFTP and SCP (round trips,
             refused paths), file sharing (SMB, with the fuzzer), the
             web server (HTTP, HTTPS with its fuzzer), programs using the
-            network (tcpget, fetch), time sync against a time server
-            that answers falsely twice first
+            network (tcpget, fetch), programs killed in the middle of
+            network calls 20 times (sending, in recv, in connect to a
+            port that never answers: no connection is left behind),
+            time sync against a time server that answers falsely twice
+            first
   boot      the compressed kernel: a plain one still starts, damaged
             ones are refused before they run
   smp       the cores (v5.6): at 1, 2, 4, 8 and 12 cores, how many run
@@ -31,7 +34,7 @@ smp part sets its own).
 Writes OUTDIR/checks.txt; the last line reads
 "test_srv: N passed, 0 failed" when everything worked.
 """
-import hashlib, os, re, shutil, socket, subprocess, sys, tempfile, time
+import hashlib, os, re, shutil, socket, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -374,10 +377,167 @@ def part_mem8g(img, out):
 # net
 # ----------------------------------------------------------------------
 SSHO = '-o StrictHostKeyChecking=no -o UserKnownHostsFile=known -o LogLevel=ERROR'
+NB_PAT = bytes(range(251)) * 263           # netbench's bytes: byte i of a stream is i % 251
+
+
+def netstat_rows(sh):
+    """netstat's rows (listeners and connections), sorted"""
+    return sorted(l.strip() for l in sh.run('netstat').splitlines() if l.strip().startswith('tcp'))
+
+
+def netstat_settled(sh, timeout=60):
+    """netstat once no connection is opening or closing any more"""
+    busy = ('SYN_', 'FIN_WAIT', 'CLOSING', 'LAST_ACK', 'TIME_WAIT', 'CLOSE_WAIT')
+    end = time.time() + timeout
+    while True:
+        rows = netstat_rows(sh)
+        if not any(b in r for r in rows for b in busy) or time.time() > end:
+            return rows
+        time.sleep(1)
+
+
+def kill_loop(sh, rounds, p_nb, p_hold, p_black):
+    """v5.6: programs killed in the middle of their network calls, `rounds`
+    times each: netbench sending (source), tcpget waiting in recv() for a
+    server that keeps quiet, tcpget waiting in connect() for a port that
+    never answers (SYN_SENT). Every connection must go away: netstat is
+    back to what it was before. The netbench streams are checked byte by
+    byte up to where they were cut."""
+    stop = threading.Event()
+    held = []                                   # the quiet server's connections that sent a request
+    socks = []
+
+    def hold_srv(ls):                           # reads until the other side closes, answers nothing
+        while not stop.is_set():
+            try:
+                c, _ = ls.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+
+            def drain(c=c):
+                c.settimeout(120)
+                seen = False
+                try:
+                    while True:
+                        b = c.recv(4096)
+                        if not b:
+                            break
+                        if not seen:
+                            held.append(1)
+                            seen = True
+                except OSError:
+                    pass
+                c.close()
+            threading.Thread(target=drain, daemon=True).start()
+    ls = socket.socket()
+    ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    ls.bind(('127.0.0.1', p_hold))
+    ls.listen(8)
+    ls.settimeout(1)
+    socks.append(ls)
+    threading.Thread(target=hold_srv, args=(ls,), daemon=True).start()
+    # a port that never answers: a listener whose queue is full (one
+    # connection nobody takes); the host drops every further SYN, so
+    # QEMU never completes the VM's connection
+    bh = socket.socket()
+    bh.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    bh.bind(('127.0.0.1', p_black))
+    bh.listen(0)
+    socks.append(bh)
+    for _ in range(2):
+        f = socket.socket()
+        f.setblocking(False)
+        f.connect_ex(('127.0.0.1', p_black))
+        socks.append(f)
+    time.sleep(0.5)
+
+    base = netstat_settled(sh)
+    streams = []                                # netbench source: (bytes received, all as sent)
+    nb_ok = hold_ok = syn_ok = killed = 0
+    t0 = time.time()
+    for i in range(rounds):
+        # netbench source, killed after 256 KiB
+        pid = sh.start('netbench source 7000 64')
+        mid = threading.Event()
+        res = [0, True]
+
+        def reader(res=res, mid=mid):
+            end = time.time() + 60
+            while time.time() < end:
+                try:
+                    s = socket.create_connection(('127.0.0.1', p_nb), timeout=10)
+                except OSError:
+                    time.sleep(0.3)
+                    continue
+                s.settimeout(60)
+                try:
+                    while True:
+                        b = s.recv(65536)
+                        if not b:
+                            break
+                        o = res[0] % 251
+                        res[1] = res[1] and b == NB_PAT[o:o + len(b)]
+                        res[0] += len(b)
+                        if res[0] >= 256 << 10:
+                            mid.set()
+                except OSError:
+                    pass
+                s.close()
+                if res[0]:
+                    break
+                time.sleep(0.3)                 # nothing listened yet: again
+            mid.set()
+        rt = threading.Thread(target=reader, daemon=True)
+        rt.start()
+        mid.wait(90)
+        nb_ok += res[0] >= 256 << 10
+        sh.run('kill %d' % pid)
+        how, _ = sh.ended('netbench', pid, 60)
+        killed += how.startswith(('killed', 'exited (-9)'))
+        # tcpget in recv(): its request arrived, no answer comes
+        n = len(held)
+        pid = sh.start('tcpget 10.0.2.2 %d /' % p_hold)
+        end = time.time() + 60
+        while len(held) == n and time.time() < end:
+            time.sleep(0.2)
+        hold_ok += len(held) > n
+        time.sleep(0.3)
+        sh.run('kill %d' % pid)
+        how, _ = sh.ended('tcpget', pid, 60)
+        killed += how.startswith(('killed', 'exited (-9)'))
+        # tcpget in connect(): SYN_SENT to the port that never answers
+        pid = sh.start('tcpget 10.0.2.2 %d /' % p_black)
+        end = time.time() + 30
+        seen = False
+        while not seen and time.time() < end:
+            seen = any('10.0.2.2:%d  SYN_SENT' % p_black in r for r in netstat_rows(sh))
+        syn_ok += seen
+        sh.run('kill %d' % pid)
+        how, _ = sh.ended('tcpget', pid, 60)
+        killed += how.startswith(('killed', 'exited (-9)'))
+        rt.join(120)
+        streams.append(tuple(res))
+    lines.append('INFO kill loop: %d rounds in %.0f s; netbench streams cut at %s KiB' %
+                 (rounds, time.time() - t0, [s[0] >> 10 for s in streams]))
+    print(lines[-1], flush=True)
+    ok(nb_ok == rounds and hold_ok == rounds and syn_ok == rounds,
+       'kill loop: each program was in the middle of its call (sending %d, in recv %d, in SYN_SENT %d of %d)'
+       % (nb_ok, hold_ok, syn_ok, rounds))
+    ok(killed == 3 * rounds, 'kill loop: all %d programs ended by the kill (%d)' % (3 * rounds, killed))
+    ok(all(s[1] for s in streams), 'kill loop: every netbench stream arrived as sent, up to where it was cut',
+       [s for s in streams if not s[1]])
+    after = netstat_settled(sh)
+    ok(after == base, 'kill loop: netstat is back to what it was (%d rows)' % len(base), (base, after))
+    stop.set()
+    for s in socks:
+        s.close()
 
 
 def part_net(img, out):
     P_SSH, P_SMB, P_HTTP, P_HTTPS, P_HOST, P_NTP = 16322, 16345, 16380, 16343, 16390, 16123
+    P_NB, P_HOLD, P_BLACK = 16370, 16391, 16392    # netbench in the VM (port 7000); a quiet server; a port that never answers
     d = os.path.join(out, 'net')
     os.makedirs(d, exist_ok=True)
     hd = os.path.join(d, 'host')
@@ -391,7 +551,8 @@ def part_net(img, out):
     np_ = subprocess.Popen([sys.executable, os.path.join(HERE, 'ntpserver.py'), str(P_NTP), '--forge'],
                            stdout=open(os.path.join(d, 'ntp.log'), 'w'), stderr=subprocess.STDOUT)
     nic = ('user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:%d-:22,hostfwd=tcp:127.0.0.1:%d-:445,'
-           'hostfwd=tcp:127.0.0.1:%d-:80,hostfwd=tcp:127.0.0.1:%d-:443' % (P_SSH, P_SMB, P_HTTP, P_HTTPS))
+           'hostfwd=tcp:127.0.0.1:%d-:80,hostfwd=tcp:127.0.0.1:%d-:443,hostfwd=tcp:127.0.0.1:%d-:7000'
+           % (P_SSH, P_SMB, P_HTTP, P_HTTPS, P_NB))
     vm, t, simg = boot(img, out, 'net', 'Oliver:secret:admin:sharepass1,Bob:bobpw:standard:bobshare1',
                        'icmp=1\\nwebadmin=1\\n', nic=nic)
     try:
@@ -500,6 +661,9 @@ def part_net(img, out):
         got = host("echo 'get /Users/Oliver/big.bin fetched.bin' | timeout 120 sftp " + SSHO + ' ' + K +
                    ' -P %d -b - Oliver@127.0.0.1 > /dev/null 2>&1; cmp host/big.bin fetched.bin && echo "fetched file OK"' % P_SSH, d, 200)
         ok('fetched file OK' in got, 'the fetched file is whole (read back over SFTP)', got)
+
+        # --- v5.6: kills in the middle of network calls leave no connection behind
+        kill_loop(sh, 20, P_NB, P_HOLD, P_BLACK)
 
         # --- time sync (the time server answers falsely twice first)
         sh.run('services ntpserver 10.0.2.2:%d' % P_NTP)

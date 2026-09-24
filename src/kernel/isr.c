@@ -56,6 +56,10 @@ void isr_dispatch(isr_frame_t *f) {
         // which moves with it.
         int away = cpu_id() != 0;
         if (away) task_hop(0);
+        // v5.6 Phase 4: the call must run on the core chosen for it (so
+        // far always core 0). A hop that left it elsewhere is a bug, and
+        // the call would run kernel code where it may not.
+        if (cpu_id() != 0) panic("system call on the wrong core");
 #endif
         syscall_dispatch(f);
 #ifdef SERVER_BUILD
