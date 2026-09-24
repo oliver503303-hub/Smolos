@@ -317,8 +317,9 @@ function showWizard() {
       h('div.wz-hero', h('div.done-mark', svg(line('check'))), h('h1', 'Your server is ready'),
         h('p.sub', 'From now on it is managed securely over HTTPS. Your browser warns once about the server\'s own certificate: its fingerprint is shown on the next page after you sign in (Control Panel > Security).'),
         h('p', h('a', { href: url }, url), h('br'), h('span.hint', 'or ' + local)))));
-    const go = h('a.btn.primary', { href: url }, 'Go');
-    const wait = h('span.hint', '');
+    // disabled until the server says HTTPS answers (below)
+    const go = h('a.btn.primary.disabled', { href: url }, 'Go');
+    const wait = h('span.hint', h('span.spin'), ' Preparing the secure connection...');
     card.appendChild(h('div.wz-foot', wait, go));
     // HTTPS needs the server's new certificate: wait for it
     const check = async () => {

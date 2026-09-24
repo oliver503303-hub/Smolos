@@ -131,7 +131,11 @@ void update_cmd(cmd_ctx_t *c, int argc, char **argv) {
     if (!f) { fail(c, why); return; }
     upd_info_t u;
     char err[160];
-    if (upd_verify(f, len, UPD_EDITION, &u, err, sizeof(err)) != 0) {
+    // v5.6 Phase 3: the checksums of the whole file run on another core
+    int back = task_offload_begin();
+    int bad_file = upd_verify(f, len, UPD_EDITION, &u, err, sizeof(err)) != 0;
+    task_offload_end(back);
+    if (bad_file) {
         kprintf("[update] %s refused: %s\n", canon, err);
         kfree(f); fail(c, err); return;
     }

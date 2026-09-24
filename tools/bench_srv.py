@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Performance numbers for the Server Edition (tools/bench_srv.py, v5.6).
 
-    python3 tools/bench_srv.py SERVER-IMG OUTDIR [--smp N]
+    python3 tools/bench_srv.py SERVER-IMG OUTDIR [--smp N] [--quick]
 
 Boots a copy of the image (an Administrator, SSH and file sharing
 switched on) under QEMU without KVM and measures from the host:
@@ -19,20 +19,34 @@ switched on) under QEMU without KVM and measures from the host:
   primes_ms           `run primes 20000000` (a CPU-bound program), its own timing
   primes4_ms          four of them started one after another over SSH: the
                       slowest one's own timing (primes4_wall_s: until the last ends)
+  disk_rounds_s       `run diskstress` (write a 64 KiB file, read it back,
+                      compare) alone: rounds per second, its own timing
+  net_rx_MBps         4 MiB from the host into a program (`run netbench sink`)
+  net_tx_MBps         4 MiB from a program to the host (`netbench source`)
+  echo_p50_ms, echo_p99_ms   300 round trips of 64 bytes through
+                      `netbench echo`: the median and the 99th percentile
+  *_with_disk         the same while diskstress runs (disk and network at
+                      once; disk_rounds_s_with_disk: diskstress's own rate
+                      meanwhile), and sftp_up_MBps_with_disk
   idle_cpu_pct        host CPU the idle VM uses (percent of one host core), 30 s
 
-Writes OUTDIR/bench.json and OUTDIR/bench.txt. The numbers are for
-comparing builds on the same host (QEMU's TCG emulation is far slower
-than a real CPU or KVM), not absolute speeds.
+--quick measures only boot_s, the SFTP numbers and the disk and network
+ones above. Writes OUTDIR/bench.json and OUTDIR/bench.txt. The numbers
+are for comparing builds on the same host (QEMU's TCG emulation is far
+slower than a real CPU or KVM), not absolute speeds.
 """
-import http.client, json, os, re, shutil, ssl, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
+import http.client, json, os, re, shutil, socket, ssl, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from qemu_drive import VM  # noqa: E402
 
 P_SSH, P_SMB, P_HTTP, P_HTTPS = 16422, 16445, 16400, 16401
+P_NB = 16470                # netbench listens on port 7000 in the VM
 MB = 4                      # C: of the 16 MiB test image has about 12 MiB free
+NB_MB = 4                   # net_rx / net_tx
+ECHO_N = 300                # echo round trips
+PAT = bytes(range(251)) * 263   # netbench's bytes: byte i of a stream is i % 251 (slices up to 64 KiB)
 
 
 def https_conn():
@@ -94,9 +108,151 @@ def remote(cmd, cwd):
               '-o PubkeyAuthentication=no -p %d Oliver@127.0.0.1 "%s"' % (P_SSH, cmd), cwd)[2].replace('\r', '')
 
 
+def start(cmdline, cwd):
+    """`run` a program over SSH: its pid (0 if it did not start)"""
+    m = re.search(r'started \S+ \(pid (\d+)\)', remote('run ' + cmdline, cwd))
+    return int(m.group(1)) if m else 0
+
+
+def disk_result(pid, cwd):
+    """diskstress pid's own (rounds, ms) once it has ended, None while it
+    runs, (0, 0) if it failed"""
+    got = remote('log 200', cwd)
+    m = re.search(r"'diskstress' pid=%d (exited \(-?\d+\)|terminated|killed)" % pid, got)
+    if not m:
+        return None
+    rm = re.findall(r'\[app diskstress\] (\d+) rounds in (\d+) ms', got[:m.start()])
+    return (int(rm[-1][0]), int(rm[-1][1])) if m.group(1) == 'exited (0)' and rm else (0, 0)
+
+
+def disk_now(pid, cwd):
+    """diskstress pid's latest (rounds, ms) so far (it prints them every 5
+    rounds), None if there is none yet"""
+    got = remote('log 200', cwd)
+    at = got.find("spawned 'diskstress' pid=%d " % pid)      # (older lines are another run's)
+    rm = re.findall(r'\[app diskstress\] (\d+) rounds in (\d+) ms', got[max(at, 0):])
+    return (int(rm[-1][0]), int(rm[-1][1])) if rm else None
+
+
+def disk_wait(pid, cwd, timeout=1800):
+    end = time.time() + timeout
+    while pid and time.time() < end:
+        r = disk_result(pid, cwd)
+        if r is not None:
+            return r
+        time.sleep(2)
+    return 0, 0
+
+
+def nb_open(mode, arg, cwd):
+    """start `netbench mode 7000 arg` in the VM and connect to it: (socket,
+    the first bytes it sent, when the connection was made); (None, b'', 0)
+    if it never listened"""
+    if not start('netbench %s 7000 %s' % (mode, arg), cwd):
+        return None, b'', 0
+    end = time.time() + 60
+    while time.time() < end:
+        t0 = time.time()
+        try:
+            s = socket.create_connection(('127.0.0.1', P_NB), timeout=10)
+        except OSError:
+            time.sleep(0.3)
+            continue
+        # QEMU takes the connection at once and passes it on; while
+        # nothing listens in the VM yet it closes it again right away
+        s.settimeout(1.5)
+        try:
+            first = s.recv(65536)
+        except socket.timeout:
+            first = None                    # open and quiet: netbench has it (sink, echo)
+        except OSError:
+            first = b''
+        if first == b'':
+            s.close()
+            time.sleep(0.3)
+            continue
+        s.settimeout(120)
+        return s, first or b'', t0
+    return None, b'', 0
+
+
+def nb_rx(cwd):
+    """MiB/s from the host into `netbench sink` (0 if it failed or a byte came wrong)"""
+    s, _, _ = nb_open('sink', NB_MB, cwd)
+    if not s:
+        return 0
+    n, off, reply = NB_MB << 20, 0, b''
+    t0 = time.time()
+    try:
+        while off < n:
+            k = min(65536, n - off)
+            s.sendall(PAT[off % 251:off % 251 + k])
+            off += k
+        while not reply.endswith(b'\n'):     # its answer once it has them all
+            d = s.recv(256)
+            if not d:
+                break
+            reply += d
+    except OSError:
+        pass
+    dt = time.time() - t0
+    s.close()
+    m = re.match(rb'sink (\d+) bytes in \d+ ms, 0 bad', reply)
+    return round(NB_MB / dt, 2) if m and int(m.group(1)) == n else 0
+
+
+def nb_tx(cwd):
+    """MiB/s from `netbench source` to the host (0 if it failed or a byte came wrong)"""
+    s, got, t0 = nb_open('source', NB_MB, cwd)
+    if not s:
+        return 0
+    total, right = 0, True
+    try:
+        while got:
+            o = total % 251
+            right = right and got == PAT[o:o + len(got)]
+            total += len(got)
+            got = s.recv(65536)
+    except OSError:
+        pass
+    dt = time.time() - t0
+    s.close()
+    return round(NB_MB / dt, 2) if right and total == NB_MB << 20 else 0
+
+
+def nb_echo(cwd):
+    """(median, 99th percentile) in ms of ECHO_N round trips of 64 bytes
+    through `netbench echo`; (0, 0) if it failed"""
+    s, _, _ = nb_open('echo', '', cwd)
+    if not s:
+        return 0, 0
+    msg, rtts = bytes(range(64)), []
+    try:
+        for _ in range(ECHO_N):
+            t1 = time.time()
+            s.sendall(msg)
+            back = b''
+            while len(back) < len(msg):
+                d = s.recv(len(msg) - len(back))
+                if not d:
+                    raise OSError('closed')
+                back += d
+            if back != msg:
+                raise OSError('echoed wrong')
+            rtts.append((time.time() - t1) * 1000)
+    except OSError:
+        rtts = []
+    s.close()
+    if len(rtts) < ECHO_N:
+        return 0, 0
+    rtts.sort()
+    return round(rtts[ECHO_N // 2], 2), round(rtts[ECHO_N * 99 // 100], 2)
+
+
 def main():
     img, out = sys.argv[1], sys.argv[2]
     smp = int(sys.argv[sys.argv.index('--smp') + 1]) if '--smp' in sys.argv else None
+    quick = '--quick' in sys.argv
     os.makedirs(out, exist_ok=True)
     bimg = os.path.join(out, 'bench.img')
     shutil.copy(img, bimg)
@@ -110,7 +266,8 @@ def main():
                     'Users/', 'Users/Oliver/', 'Users/Oliver/.ssh/',
                     'Users/Oliver/.ssh/authorized_keys=' + os.path.join(d, 'idkey.pub')], check=True, stdout=subprocess.DEVNULL)
     nic = ('user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:%d-:22,hostfwd=tcp:127.0.0.1:%d-:445,'
-           'hostfwd=tcp:127.0.0.1:%d-:5000,hostfwd=tcp:127.0.0.1:%d-:5001' % (P_SSH, P_SMB, P_HTTP, P_HTTPS))
+           'hostfwd=tcp:127.0.0.1:%d-:5000,hostfwd=tcp:127.0.0.1:%d-:5001,hostfwd=tcp:127.0.0.1:%d-:7000'
+           % (P_SSH, P_SMB, P_HTTP, P_HTTPS, P_NB))
     vm = VM(bimg, os.path.join(out, 'vm'), nic_spec=nic, smp=smp)
     res = {'smp': vm.smp}
     t0 = time.time()
@@ -126,80 +283,113 @@ def main():
                 pass
             time.sleep(0.3)
         vm.wait_serial('listening on port 22', 120)
-        times = []
-        for _ in range(5):
-            t1 = time.time()
-            st, cookie, csrf = login()
-            times.append(time.time() - t1)
-            if st != 200:
-                raise SystemExit('sign-in failed: %d' % st)
-        res['signin_s'] = round(sorted(times)[2], 2)
-        for k, conns in (('webadmin_rps_1', 1), ('webadmin_rps_4', 4)):
-            got = [0] * conns
-            th = [threading.Thread(target=rps, args=(cookie, 15, got, i)) for i in range(conns)]
-            [t.start() for t in th]
-            [t.join() for t in th]
-            res[k] = round(sum(got) / 15, 1)
+        if not quick:
+            times = []
+            for _ in range(5):
+                t1 = time.time()
+                st, cookie, csrf = login()
+                times.append(time.time() - t1)
+                if st != 200:
+                    raise SystemExit('sign-in failed: %d' % st)
+            res['signin_s'] = round(sorted(times)[2], 2)
+            for k, conns in (('webadmin_rps_1', 1), ('webadmin_rps_4', 4)):
+                got = [0] * conns
+                th = [threading.Thread(target=rps, args=(cookie, 15, got, i)) for i in range(conns)]
+                [t.start() for t in th]
+                [t.join() for t in th]
+                res[k] = round(sum(got) / 15, 1)
 
         sh('head -c %d /dev/urandom > big.bin' % (MB << 20), d)
         S = ('sftp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o PasswordAuthentication=no '
              '-o IdentitiesOnly=yes -i idkey -P %d -b - Oliver@127.0.0.1' % P_SSH)
-        rc, dt, o = sh("echo 'put big.bin /Users/Oliver/bench.bin' | timeout 900 " + S, d)
-        res['sftp_up_MBps'] = round(MB / dt, 2) if rc == 0 else 0
+
+        def sftp_up():
+            rc, dt, o = sh("echo 'put big.bin /Users/Oliver/bench.bin' | timeout 900 " + S, d)
+            return round(MB / dt, 2) if rc == 0 else 0
+        res['sftp_up_MBps'] = sftp_up()
         rc, dt, o = sh("echo 'get /Users/Oliver/bench.bin back.bin' | timeout 900 " + S + ' && cmp big.bin back.bin', d)
         res['sftp_down_MBps'] = round(MB / dt, 2) if rc == 0 else 0
-        vm.wait_serial('sharing \\\\', 120)
-        B = 'timeout 900 smbclient -t 300 //127.0.0.1/C -p %d -U Oliver%%sharepass1' % P_SMB   # (slow writes: no 20 s request timeout)
-        rc, dt, o = sh(B + ' -c "put big.bin Users\\Oliver\\smb.bin"', d)
-        res['smb_up_MBps'] = round(MB / dt, 2) if rc == 0 and 'NT_STATUS' not in o else 0
-        rc, dt, o = sh(B + ' -c "get Users\\Oliver\\smb.bin smb.back" && cmp big.bin smb.back', d)
-        res['smb_down_MBps'] = round(MB / dt, 2) if rc == 0 else 0
-        c = https_conn()
-        t1 = time.time()
-        c.request('GET', '/webapi/download?path=%2FUsers%2FOliver%2Fbench.bin', headers=dict(HDR, Cookie=cookie))
-        r = c.getresponse()
-        data = r.read()
-        dt = time.time() - t1
-        c.close()
-        res['filestation_MBps'] = round(MB / dt, 2) if r.status == 200 and len(data) == MB << 20 else 0
-
-        # a CPU-bound program alone, then four at once (their own ms timings)
-        def primes_run(n):
-            before = remote('log 200', d)
-            seen = len(re.findall(r'primes up to 20000000 in (\d+) ms', before))
+        if not quick:
+            vm.wait_serial('sharing \\\\', 120)
+            B = 'timeout 900 smbclient -t 300 //127.0.0.1/C -p %d -U Oliver%%sharepass1' % P_SMB   # (slow writes: no 20 s request timeout)
+            rc, dt, o = sh(B + ' -c "put big.bin Users\\Oliver\\smb.bin"', d)
+            res['smb_up_MBps'] = round(MB / dt, 2) if rc == 0 and 'NT_STATUS' not in o else 0
+            rc, dt, o = sh(B + ' -c "get Users\\Oliver\\smb.bin smb.back" && cmp big.bin smb.back', d)
+            res['smb_down_MBps'] = round(MB / dt, 2) if rc == 0 else 0
+            c = https_conn()
             t1 = time.time()
-            for _ in range(n):
-                remote('run primes 20000000', d)
-            while time.time() - t1 < 900:
-                got = remote('log 200', d)
-                ms = re.findall(r'primes up to 20000000 in (\d+) ms', got)
-                if len(ms) >= seen + n:
-                    return max(int(x) for x in ms[-n:]), time.time() - t1
-                time.sleep(2)
-            return 0, 0
-        res['primes_ms'], _ = primes_run(1)
-        res['primes4_ms'], wall = primes_run(4)
-        res['primes4_wall_s'] = round(wall, 1)
+            c.request('GET', '/webapi/download?path=%2FUsers%2FOliver%2Fbench.bin', headers=dict(HDR, Cookie=cookie))
+            r = c.getresponse()
+            data = r.read()
+            dt = time.time() - t1
+            c.close()
+            res['filestation_MBps'] = round(MB / dt, 2) if r.status == 200 and len(data) == MB << 20 else 0
 
-        # the idle VM: host CPU its QEMU process uses
-        c = https_conn()
-        c.request('POST', '/webapi/logout', '', dict(HDR, Cookie=cookie, **{'X-CSRF-Token': csrf}))
-        c.getresponse().read()
-        c.close()
-        time.sleep(10)
-        tck = os.sysconf('SC_CLK_TCK')
+            # a CPU-bound program alone, then four at once (their own ms timings)
+            def primes_run(n):
+                before = remote('log 200', d)
+                seen = len(re.findall(r'primes up to 20000000 in (\d+) ms', before))
+                t1 = time.time()
+                for _ in range(n):
+                    remote('run primes 20000000', d)
+                while time.time() - t1 < 900:
+                    got = remote('log 200', d)
+                    ms = re.findall(r'primes up to 20000000 in (\d+) ms', got)
+                    if len(ms) >= seen + n:
+                        return max(int(x) for x in ms[-n:]), time.time() - t1
+                    time.sleep(2)
+                return 0, 0
+            res['primes_ms'], _ = primes_run(1)
+            res['primes4_ms'], wall = primes_run(4)
+            res['primes4_wall_s'] = round(wall, 1)
 
-        def cpu():
-            f = open('/proc/%d/stat' % vm.proc.pid).read().rsplit(')', 1)[1].split()
-            return int(f[11]) + int(f[12])
-        a = cpu()
-        time.sleep(30)
-        res['idle_cpu_pct'] = round((cpu() - a) / tck / 30 * 100, 1)
+        # v5.6 Phase 4: the disk and the network, each alone, then both at
+        # once (all through programs started over SSH)
+        rounds, ms = disk_wait(start('diskstress 50', d), d)
+        res['disk_rounds_s'] = round(rounds * 1000 / ms, 2) if ms else 0
+        res['net_rx_MBps'] = nb_rx(d)
+        res['net_tx_MBps'] = nb_tx(d)
+        res['echo_p50_ms'], res['echo_p99_ms'] = nb_echo(d)
+        # at once: diskstress runs (until it is ended) while each network
+        # test runs once; its rate over that time from its own lines
+        pid = start('diskstress 1000000', d)
+        first = None
+        end = time.time() + 120
+        while pid and not first and time.time() < end:
+            time.sleep(2)
+            first = disk_now(pid, d)
+        if first:
+            res['net_rx_MBps_with_disk'] = nb_rx(d)
+            res['net_tx_MBps_with_disk'] = nb_tx(d)
+            res['echo_p50_ms_with_disk'], res['echo_p99_ms_with_disk'] = nb_echo(d)
+            res['sftp_up_MBps_with_disk'] = sftp_up()
+            last = disk_now(pid, d)
+            res['disk_rounds_s_with_disk'] = (round((last[0] - first[0]) * 1000 / (last[1] - first[1]), 2)
+                                              if last and last[1] > first[1] else 0)
+        if pid:
+            remote('kill %d' % pid, d)
+            disk_wait(pid, d, 300)
+
+        if not quick:
+            # the idle VM: host CPU its QEMU process uses
+            c = https_conn()
+            c.request('POST', '/webapi/logout', '', dict(HDR, Cookie=cookie, **{'X-CSRF-Token': csrf}))
+            c.getresponse().read()
+            c.close()
+            time.sleep(10)
+            tck = os.sysconf('SC_CLK_TCK')
+
+            def cpu():
+                f = open('/proc/%d/stat' % vm.proc.pid).read().rsplit(')', 1)[1].split()
+                return int(f[11]) + int(f[12])
+            a = cpu()
+            time.sleep(30)
+            res['idle_cpu_pct'] = round((cpu() - a) / tck / 30 * 100, 1)
     finally:
         vm.stop()
     with open(os.path.join(out, 'bench.json'), 'w') as f:
         json.dump(res, f, indent=1)
-    txt = '\n'.join('%-18s %s' % (k, v) for k, v in res.items())
+    txt = '\n'.join('%-24s %s' % (k, v) for k, v in res.items())
     with open(os.path.join(out, 'bench.txt'), 'w') as f:
         f.write(txt + '\n')
     print(txt)

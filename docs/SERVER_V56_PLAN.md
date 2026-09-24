@@ -137,6 +137,44 @@ counters; the rules written down (which code may run on which core, the
 lock order) in STABILITY.md; host tests with real threads under
 ThreadSanitizer.
 
+Phase 2 is done. `src/kernel/spinlock.h`: ticket locks, taken with
+interrupts off on the core that holds them; taking one twice on a core
+or releasing one a core does not hold panics, and one held more than 5 s
+is reported on the serial port. The scheduler (`task.c`) runs on every
+core: one lock (`g_sched`) guards the task table and each core's state
+(its task, its idle task, the address space it has loaded, its counters:
+task switches, time busy and idle), and it is held across a switch (the
+task switched to lets go of it). Each core has its own idle task; a core
+with nothing to run sleeps in HLT until another core wakes it with an
+inter-core interrupt (`smp_kick`). A task can move to another core
+(`task_hop`, which Phase 3's system calls use). A task running on
+another core is ended there, at that core's next interrupt or when it
+switches away. Each core other than core 0 runs its local APIC timer
+(100 Hz) only while it has a task to run (moved here from Phase 3:
+without it a task that computes kept its core), so an idle core costs
+its host nothing: the whole idle VM uses 4-5 % of a host core, at 1 core
+as at 8. The kernel log takes a lock and `kprintf` writes whole pieces,
+so lines from two cores do not mix. A panic stops the other cores (an
+NMI). A core that answers the start-up late is settled with one
+compare-and-swap. The rules (what may run on which core, the lock order)
+are in `STABILITY.md`, "v5.6". A review of the new code found a kill
+that could be lost (a task ended while it ran, which then blocked before
+its core took the interrupt) and a sleep on another core that came back
+on the wrong core; both are fixed and tested.
+
+Tests: `cpu selftest` (Administrators): kernel tasks move between the
+cores 18 000 times in random order and check where they land, sleep on
+the way, block on one core and are woken from core 0; one is ended from
+core 0 while it spins on another core; 20 are ended while they run with
+interrupts off and then block; every core writes to the log. The
+`srvsmp` suite runs it at 1, 2, 4, 8 and 12 cores, and a soak ran it 40
+times at 4 cores and 40 at 2 (about 1.4 million moves) without a
+failure. On the host, under ThreadSanitizer: `tools/test_spinlock.c` (8
+threads, 1.6 million lock rounds, exact totals, misuse caught; with the
+lock taken out, the race is reported) and `tools/test_klog_mt.c` (8
+threads write to the log while one reads it: no line mixed or torn);
+`tools/test_printf.c` also checks kprintf's pieces.
+
 ## Phase 3 — programs on the other cores, offloading
 
 Kernel tasks on core 0; programs on cores 1..7 (home core from the
@@ -147,6 +185,30 @@ flushes (TLB shootdown) before core 0 reuses memory another core may
 still map. Killing a program that runs on another core. The offload
 queue: password checks (PBKDF2), SHA-256 of update files and of the
 grow copy, clearing memory for new programs. A stress suite.
+
+Phase 3 is done. A new program gets a home core other than 0, the one
+with the fewest programs (`sched_place_program`). Its system calls and
+its faults move it to core 0 and back (`isr.c`); a crash on another core
+is reported with that core's number and ends only the program. A core
+with nothing to run takes over a program waiting for a busy core, and
+such a core is woken when that happens (work stealing). Password hashes
+(PBKDF2, about a second each) and the check of an update file's
+signature and checksums (`upd_verify`) run on another core
+(`task_offload_begin`/`_end`: the task moves there for the computation
+and back), so core 0 goes on with the rest meanwhile. The grow copy's
+checksum stays on core 0: it runs once, at start-up, before the other
+cores have work. Clearing a new program's memory stays on core 0 too (a
+few hundred KB per start, done as the pages are taken). Killing a
+program that runs on another core uses Phase 2's kill. TLB shootdown: a
+program's page tables change in its own system calls (on core 0, while
+its core runs another task: every switch between two address spaces
+writes CR3), and in one other place, the window manager growing or
+dropping a program's window buffer, which it maps into the program
+while the program may be running on another core. There the old pages
+are given back only after every core running that address space has
+flushed its TLB and answered (`smp_tlb_shootdown`, vector 0xF2, about a
+second at most; if a core does not answer, the old pages are kept, not
+reused). Swap (Phase 6) uses the same shootdown. `cpu` shows what each core runs.
 
 ## Phase 4 — split core 0's work
 

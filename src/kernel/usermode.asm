@@ -17,8 +17,12 @@
 
 global user_iretq_trampoline
 global usermode_jump
+extern sched_new_task
 
 user_iretq_trampoline:
+    ; v5.6: the switch that started it still holds the scheduler's lock
+    ; (interrupts off; iretq turns them on). r13/r14 survive the call.
+    call    sched_new_task
     ; clear data segs to user data so user code starts clean
     mov     ax, 0x23                ; USER_DS | 3
     mov     ds, ax

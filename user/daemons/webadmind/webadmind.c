@@ -35,6 +35,8 @@ enum { S_HEAD, S_BODY, S_RESP };
 wa_cfg_t g_cfg;
 static conn_t *g_c[MAX_CONN];
 static int g_lfd_http = -1, g_lfd_https = -1;
+// HTTPS really answers (the setup wizard's last page waits for it)
+int wa_https_listening(void) { return g_lfd_https >= 0; }
 static int g_port_http, g_port_https;
 int g_https_ok;
 br_ssl_engine_context *tls_engine(conn_t *c);

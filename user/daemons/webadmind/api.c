@@ -27,6 +27,7 @@ char g_my_name[32];
 static session_t g_sess[MAX_SESS];
 int cert_init(void);
 void wa_close_tls_all(void);
+int wa_https_listening(void);
 extern int g_https_ok;
 void api_files(conn_t *c, session_t *s, const char *what);
 int  api_files_plan(conn_t *c, session_t *s);
@@ -359,7 +360,7 @@ static void api_state(conn_t *c) {
     bb_json_ki(&b, "secure", c->tls);
     bb_json_ki(&b, "http_port", g_cfg.http_port);
     bb_json_ki(&b, "https_port", g_cfg.https_port);
-    bb_json_ki(&b, "https_ready", g_https_ok);
+    bb_json_ki(&b, "https_ready", g_https_ok && wa_https_listening());
     json_ip(&b, "ip", id.ip);
     if (s) { bb_json_kv(&b, "user", s->user); bb_json_kv(&b, "csrf", s->csrf); bb_json_ki(&b, "timeout", g_cfg.timeout_min); }
     bb_json_end(&b, '}');

@@ -1,4 +1,5 @@
-// Host-side test for ksnprintf (src/kernel/printf.c), v5.5.
+// Host-side test for ksnprintf (src/kernel/printf.c), v5.5; and v5.6's
+// kprintf pieces (at the end).
 //
 // Before v5.5 a ksnprintf whose output did not fit its buffer never
 // advanced its format pointer once the buffer was full and spun for
@@ -25,8 +26,18 @@
 #include <signal.h>
 #include <unistd.h>
 
-void serial_putc(char c) { (void)c; }
-void serial_puts(const char *s) { (void)s; }
+// v5.6: kprintf builds its text in a buffer and writes whole pieces
+// (serial_write): caught here to check them
+static char g_kout[8192];
+static int g_koutn, g_kpieces, g_kmax;
+void serial_write(const char *s, int n) {
+    if (g_koutn + n <= (int)sizeof(g_kout)) { memcpy(g_kout + g_koutn, s, (size_t)n); g_koutn += n; }
+    g_kpieces++;
+    if (n > g_kmax) g_kmax = n;
+}
+void serial_putc(char c) { serial_write(&c, 1); }
+void serial_puts(const char *s) { while (*s) serial_putc(*s++); }
+static void kout_reset(void) { g_koutn = g_kpieces = g_kmax = 0; memset(g_kout, 0, sizeof(g_kout)); }
 
 #include "../src/kernel/printf.c"
 
@@ -143,6 +154,24 @@ int main(int argc, char **argv) {
         }
         free(full);
     }
+    // v5.6: kprintf writes a line in one piece (so what two cores print at
+    // once does not mix in it), a long one in 256-byte pieces, the text
+    // exactly as before
+    kout_reset();
+    kprintf("[smp] core %d started (APIC id %u) %s %lx %p\n", 3, 6u, "ok", 0xbeefUL, (void *)0x1000);
+    expect(g_kpieces == 1 && !strcmp(g_kout, "[smp] core 3 started (APIC id 6) ok beef 0x0000000000001000\n"),
+           "kprintf: a line is one piece, its text exact", g_kout);
+    kout_reset();
+    char big[601]; for (int i = 0; i < 600; i++) big[i] = (char)('a' + i % 26); big[600] = 0;
+    kprintf("<%s>\n", big);
+    int ok = g_koutn == 603 && g_kout[0] == '<' && !memcmp(g_kout + 1, big, 600) && !strcmp(g_kout + 601, ">\n");
+    expect(ok && g_kpieces == 3 && g_kmax == 256, "kprintf: a 603-byte line in 256-byte pieces, text exact", g_kout);
+    kout_reset();
+    kprintf("name %s\n", "a\nb\x1b[2Jc");
+    expect(!strcmp(g_kout, "name a?b?[2Jc\n"), "kprintf: a line break or escape in an argument shows as '?'", g_kout);
+    kout_reset();
+    kprintf("");
+    expect(g_kpieces == 0, "kprintf: nothing to print writes nothing", "");
     printf("test_printf: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }
