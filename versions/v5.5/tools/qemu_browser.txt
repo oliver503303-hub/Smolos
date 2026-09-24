@@ -1,0 +1,251 @@
+# v5.2: the Web Browser against tools/browser_testsite.py on the host
+# (10.0.2.2 from inside QEMU's user network). Prepare with
+#   python3 tools/browser_testsite.py TS &          (certificates in TS)
+#   cp build/smolos.img /tmp/br.img
+#   python3 tools/fatput.py /tmp/br.img system/certs/ system/certs/testca.pem=TS/ca.pem
+#   python3 tools/qemu_drive.py /tmp/br.img OUT tools/qemu_browser.txt
+# then compare TS/requests.log with the expectations in the release notes.
+sleep 9
+key ret
+wait login ok 60
+sleep 4
+home
+move 714 533
+click
+sleep 1
+move 50 753
+click
+sleep 1
+move 100 422
+click
+sleep 2
+type run browser http://10.0.2.2:18090/
+key ret
+sleep 12
+shot b10_index
+# a link, then Back
+move 165 295
+click
+sleep 4
+shot b11_page2
+move 111 96
+click
+sleep 4
+shot b12_back
+# redirect to page2.html#sec2
+move 260 307
+click
+sleep 5
+shot b13_redirect_fragment
+move 111 96
+click
+sleep 4
+# in-page jump, then Home key
+move 245 331
+click
+sleep 2
+shot b14_jump_bottom
+key home
+sleep 1
+# cookies
+move 170 343
+click
+sleep 4
+shot b15_cookie_set
+move 500 96
+click
+type 10.0.2.2:18090/cookie/show
+key ret
+sleep 4
+shot b16_cookie_show
+move 500 96
+click
+type 10.0.2.2:18090/chunked
+key ret
+sleep 4
+shot b17_chunked
+move 500 96
+click
+type 10.0.2.2:18090/gzip
+key ret
+sleep 4
+shot b18_gzip
+move 500 96
+click
+type 10.0.2.2:18090/latin1
+key ret
+sleep 4
+shot b19_latin1
+move 500 96
+click
+type 10.0.2.2:18090/plain.txt
+key ret
+sleep 4
+shot b20_text
+move 500 96
+click
+type 10.0.2.2:18090/img/blue.jpg
+key ret
+sleep 4
+shot b21_picture
+move 500 96
+click
+type 10.0.2.2:18090/download.bin
+key ret
+sleep 8
+shot b22_download
+key ret
+sleep 1
+# ---- forms (GET, then POST) ----
+move 500 96
+click
+type 10.0.2.2:18090/
+key ret
+sleep 5
+key end
+sleep 1
+shot b30_forms
+move 300 429
+click
+type  test
+move 405 429
+click
+sleep 1
+shot b31_select_open
+move 372 447
+click
+move 431 433
+click
+move 544 433
+click
+sleep 1
+shot b32_form_filled
+move 622 429
+click
+sleep 4
+shot b33_get_result
+move 111 96
+click
+sleep 5
+key end
+sleep 1
+move 193 465
+click
+type oliver
+move 385 465
+click
+type s3cret
+move 300 501
+click
+key ret
+type third line
+sleep 1
+shot b34_post_filled
+move 130 543
+click
+sleep 4
+shot b35_post_result
+# ---- https ----
+move 500 96
+click
+type https://10.0.2.2:18443/
+key ret
+sleep 8
+shot b40_https_ok
+move 292 96
+click
+sleep 2
+shot b41_page_info
+key ret
+sleep 1
+move 500 96
+click
+type https://10.0.2.2:18444/
+key ret
+sleep 6
+shot b42_self_signed_warning
+key tab
+key tab
+sleep 1
+shot b42b_tab_focus
+key ret
+sleep 8
+shot b43_continued_red
+move 500 96
+click
+type https://10.0.2.2:18445/
+key ret
+sleep 6
+shot b44_wrong_name
+move 500 96
+click
+type https://10.0.2.2:18446/
+key ret
+sleep 6
+shot b45_tls13_only
+# ---- Stop, a big page, a refresh ----
+move 500 96
+click
+type 10.0.2.2:18090/slow
+key ret
+sleep 5
+shot b50_slow_loading
+key esc
+sleep 2
+shot b51_stopped
+move 500 96
+click
+type 10.0.2.2:18090/big
+key ret
+sleep 20
+shot b52_big
+key end
+sleep 2
+shot b53_big_end
+move 500 96
+click
+type 10.0.2.2:18090/refresh
+key ret
+sleep 6
+shot b54_refreshed
+# ---- this computer, built-in pages ----
+move 500 96
+click
+type C:\www\
+key ret
+sleep 3
+shot b55_file_listing
+move 500 96
+click
+type C:\www\index.html
+key ret
+sleep 3
+shot b56_file_page
+move 500 96
+click
+type about:version
+key ret
+sleep 2
+shot b57_about
+move 500 96
+click
+type about:certificates
+key ret
+sleep 2
+shot b58_certs
+# ---- right-click "save link", then close ----
+move 500 96
+click
+type 10.0.2.2:18090/
+key ret
+sleep 5
+move 305 379
+click right
+sleep 5
+shot b59_saved_link
+key ret
+sleep 1
+move 925 65
+click
+sleep 3
+shot b60_closed

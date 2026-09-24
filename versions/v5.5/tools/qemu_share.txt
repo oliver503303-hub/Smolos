@@ -1,0 +1,85 @@
+# v5.1: file sharing (SMB) and the Remote Shell / File Sharing pages.
+#   cp build/smolos.img /tmp/share.img
+#   python3 tools/fatput.py /tmp/share.img --account Oliver secret
+#   python3 tools/qemu_drive.py /tmp/share.img OUT tools/qemu_share.txt \
+#       --nic "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:10445-:445,hostfwd=tcp:127.0.0.1:10022-:22"
+# Host tools: smbclient, ssh, sshpass; tools/fuzz_smbd.py is copied next to the log.
+sleep 9
+type secret
+key ret
+wait login ok 60
+sleep 4
+home
+move 714 533
+click
+sleep 1
+move 50 753
+click
+sleep 1
+move 100 422
+click
+sleep 2
+type run FileSharing
+key ret
+sleep 2
+shot 130_filesharing_off
+move 346 454
+click
+sleep 1
+type sharepass1
+sleep 1
+shot 131_masked_password
+key ret
+sleep 1
+type sharepass1
+key ret
+sleep 2
+shot 132_password_saved
+key ret
+sleep 1
+move 266 187
+click
+wait sharing \\ 60
+sleep 3
+shot 133_filesharing_on
+host timeout 60 smbclient -L //127.0.0.1 -p 10445 -U Oliver%sharepass1 2>&1 | head -8
+host timeout 60 smbclient //127.0.0.1/C -p 10445 -U Oliver%sharepass1 -c 'ls' 2>&1 | head -20
+host head -c 400000 /dev/urandom > up.bin; timeout 120 smbclient //127.0.0.1/C -p 10445 -U Oliver%sharepass1 -c 'put up.bin Documents\up.bin; get Documents\up.bin down.bin' 2>&1 | tail -2; cmp up.bin down.bin && echo "400 KB round trip: identical"
+host timeout 120 smbclient //127.0.0.1/C -p 10445 -U Oliver%sharepass1 -c 'mkdir Shared; put up.bin Shared\a.bin; rename Shared\a.bin Shared\b.bin; ls Shared\*; del Shared\b.bin; rmdir Shared; ls' 2>&1 | grep -v "blocks of size"
+host timeout 60 smbclient //127.0.0.1/C -p 10445 -U Oliver%sharepass1 -c 'ls system\*; get system\setup.cfg x.cfg' 2>&1 | head -4; ls x.cfg 2>&1
+host timeout 60 smbclient //127.0.0.1/C -p 10445 -U Oliver%wrongpass1 -c ls 2>&1 | tail -1
+host timeout 600 python3 fuzz_smbd.py 127.0.0.1 10445 Oliver sharepass1 300 2>&1 | tail -12
+sleep 2
+# close File Sharing (Close button), which leaves the Terminal in front
+move 730 578
+click
+sleep 1
+move 400 320
+click
+sleep 1
+type dir Documents
+key ret
+type services
+key ret
+sleep 2
+shot 134_terminal_after_smb
+type run RemoteShell
+key ret
+sleep 2
+shot 135_remoteshell_off
+move 266 187
+click
+wait listening on port 22 90
+sleep 3
+shot 136_remoteshell_on
+host timeout 60 sshpass -p secret ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o PubkeyAuthentication=no -p 10022 Oliver@127.0.0.1 "dir Documents" 2>&1 | head -8
+move 730 578
+click
+sleep 1
+move 400 320
+click
+sleep 1
+type run ControlPanel
+key ret
+sleep 2
+shot 137_control_panel

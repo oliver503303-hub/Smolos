@@ -1,0 +1,89 @@
+# v4.1: C programs with the libc. Boot the pre-installed image, open the
+# Terminal and run the libc self-test, hello_c with arguments, guess
+# (typing answers into its console) and primes (heap + long loop).
+sleep 9
+key ret
+wait login ok 60
+sleep 4
+home
+move 714 533
+click
+sleep 1
+move 50 753
+click
+sleep 1
+move 100 422
+click
+sleep 2
+# v5.4: the Terminal starts in the user's home; these checks work from C:\
+type cd \
+key ret
+type run libctest
+key ret
+wait libctest] 30
+sleep 2
+shot 60_libctest
+move 645 255
+click
+sleep 1
+move 300 560
+click
+sleep 1
+type run hello_c one two
+key ret
+sleep 3
+type Oliver
+key ret
+sleep 2
+shot 61_hello_c_args
+move 645 255
+click
+sleep 1
+move 300 560
+click
+sleep 1
+type run guess
+key ret
+sleep 3
+type 50
+key ret
+sleep 1
+type abc
+key ret
+sleep 1
+shot 62_guess
+move 645 255
+click
+sleep 1
+move 300 560
+click
+sleep 1
+type run primes 200000
+key ret
+sleep 5
+shot 63_primes
+move 645 255
+click
+sleep 1
+move 300 560
+click
+sleep 1
+type run cat -n welcome.txt VERSION.TXT
+key ret
+sleep 3
+shot 64_cat
+move 645 255
+click
+sleep 1
+move 300 560
+click
+sleep 1
+type run nosuch
+key ret
+sleep 1
+type run list
+key ret
+sleep 2
+shot 65_run_list
+sleep 5
+shot 66_end

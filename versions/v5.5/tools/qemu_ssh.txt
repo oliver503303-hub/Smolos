@@ -1,0 +1,50 @@
+# v5.1: remote shell (SSH). Needs an image with an account that has a
+# password; this uses the pre-v5.1 password format to test the upgrade:
+#   cp build/smolos.img /tmp/ssh.img
+#   python3 tools/fatput.py /tmp/ssh.img --legacy-account Oliver secret
+#   python3 tools/qemu_drive.py /tmp/ssh.img OUT tools/qemu_ssh.txt \
+#       --nic "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:10022-:22"
+# Host tools: ssh (OpenSSH), sshpass, ssh-keygen.
+sleep 9
+type secret
+key ret
+wait login ok 60
+wait password record upgraded 30
+sleep 4
+home
+move 714 533
+click
+sleep 1
+move 50 753
+click
+sleep 1
+move 100 422
+click
+sleep 2
+host timeout 15 sshpass -p secret ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=known -o ConnectTimeout=5 -p 10022 Oliver@127.0.0.1 ver; echo "ssh while off: rc=$?"
+type services ssh on
+key ret
+wait listening on port 22 90
+sleep 2
+shot 120_ssh_switched_on
+host timeout 60 sshpass -p secret ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=known -o PubkeyAuthentication=no -p 10022 Oliver@127.0.0.1 ver; echo "rc=$?"
+host timeout 60 sshpass -p secret ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=known -o PubkeyAuthentication=no -p 10022 oliver@127.0.0.1 "dir \system\ssh"; echo "rc=$?"
+host timeout 60 sshpass -p secret ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=known -o PubkeyAuthentication=no -p 10022 Oliver@127.0.0.1 "cat \system\ssh\fingerprint.txt"; ssh-keygen -lf known -F "[127.0.0.1]:10022" | tail -1
+host (sleep 3; printf 'mkdir remote\r'; sleep 2; printf 'cd remote\r'; sleep 2; printf 'write hello.txt typed over ssh\r'; sleep 2; printf 'dir\r'; sleep 2; printf 'services\r'; sleep 3; printf 'run Paint\r'; sleep 2; printf 'exit\r'; sleep 2) | timeout 90 sshpass -p secret ssh -tt -o StrictHostKeyChecking=yes -o UserKnownHostsFile=known -o PubkeyAuthentication=no -p 10022 Oliver@127.0.0.1 > shell.txt 2>&1; echo "rc=$?"; tr -d '\r' < shell.txt | tail -32
+host rm -f idkey idkey.pub; ssh-keygen -q -t ed25519 -N "" -C test@host -f idkey; timeout 60 sshpass -p secret ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=known -o PubkeyAuthentication=no -p 10022 Oliver@127.0.0.1 "write \system\ssh\authorized_keys $(cat idkey.pub)"; echo "rc=$?"
+host timeout 60 ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=known -o PasswordAuthentication=no -o IdentitiesOnly=yes -i idkey -p 10022 Oliver@127.0.0.1 "echo logged in with a key"; echo "rc=$?"
+host timeout 60 sshpass -p wrong ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=known -o PubkeyAuthentication=no -p 10022 Oliver@127.0.0.1 ver; echo "wrong password: rc=$?"
+sleep 1
+shot 121_terminal_after_ssh
+type services
+key ret
+sleep 2
+shot 122_services_status
+type services ssh off
+key ret
+sleep 3
+host timeout 15 sshpass -p secret ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=known -o ConnectTimeout=5 -p 10022 Oliver@127.0.0.1 ver; echo "ssh after off: rc=$?"
+type cat \system\ssh\sshd.log
+key ret
+sleep 2
+shot 123_sshd_log
