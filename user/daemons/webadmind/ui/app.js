@@ -21,7 +21,6 @@ function h(spec, attrs, ...kids) {
     const v = attrs[k];
     if (v == null || v === false) continue;
     if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
-    else if (k === 'html') el.innerHTML = v;
     else if (k === 'value') el.value = v;
     else if (k === 'checked') el.checked = !!v;
     else el.setAttribute(k, v === true ? '' : v);
@@ -32,6 +31,7 @@ function h(spec, attrs, ...kids) {
   }
   return el;
 }
+// the built-in icons only (icons.js): never text from the server
 function svg(html) { const t = document.createElement('template'); t.innerHTML = html.trim(); return t.content.firstChild; }
 function fmtBytes(n) {
   n = Number(n) || 0;

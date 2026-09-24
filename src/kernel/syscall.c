@@ -61,11 +61,35 @@ static int ustr_ok(const char *s, uint64_t max) {
     return 0;
 }
 
+#ifndef PIHOLE_BUILD
+void klog_prog(int pid, const char *tag, const char *s, uint64_t n);   // klog.c
+void serial_port_putc(char c);                                       // serial.c
+#endif
+
 static int64_t sys_write(int fd, const char *buf, uint64_t n) {
     (void)fd;
     if (n > 4096) n = 4096;
     if (!uok(buf, n)) return -1;
+#ifdef PIHOLE_BUILD
     for (uint64_t i = 0; i < n; i++) serial_putc(buf[i]);
+#else
+    // v5.5: control characters but tab and newline show as '?' (in the log
+    // and on the port), and a program an account started is named in front
+    // of its lines in the log (klog_prog): it cannot write lines that look
+    // like the kernel's or a service's, such as "[auth] ... accepted"
+    const char *tag = proc_uid(g_p) == ACC_UID_SYSTEM ? 0 : proc_name(g_p);
+    char k[256];
+    for (uint64_t off = 0; off < n; ) {
+        uint64_t m = n - off > sizeof(k) ? sizeof(k) : n - off;
+        for (uint64_t i = 0; i < m; i++) {
+            char c = buf[off + i];
+            k[i] = ((unsigned char)c < 0x20 && c != '\n' && c != '\t' && c != '\r') || c == 0x7F ? '?' : c;
+        }
+        klog_prog(proc_pid(g_p), tag, k, m);
+        for (uint64_t i = 0; i < m; i++) if (k[i] != '\r') serial_port_putc(k[i]);
+        off += m;
+    }
+#endif
     return (int64_t)n;
 }
 
@@ -452,9 +476,15 @@ static int64_t sys_auth(const char *user, const char *pw) {
     strncpy(p, pw, sizeof(p) - 1); p[sizeof(p) - 1] = 0;
     int r = users_login_network(u, p);
     explicit_bzero(p, sizeof(p));
-    if (r > 0) { kprintf("[auth] %s: network login for '%s' accepted\n", proc_name(g_p), u); return r; }
-    if (r == USERS_ENOPASS) { kprintf("[auth] %s: network login refused: the account '%s' has no password\n", proc_name(g_p), u); return -2; }
-    kprintf("[auth] %s: wrong user name or password ('%s')\n", proc_name(g_p), u);
+    // v5.5: the name as it came from the network, for the log: a line break
+    // in it must not start a log line of its own (a forged event)
+    char shown[64];
+    int k = 0;
+    for (const char *q = u; *q && k < (int)sizeof(shown) - 1; q++) shown[k++] = ((unsigned char)*q < 0x20 || *q == 0x7F) ? '?' : *q;
+    shown[k] = 0;
+    if (r > 0) { kprintf("[auth] %s: network login for '%s' accepted\n", proc_name(g_p), shown); return r; }
+    if (r == USERS_ENOPASS) { kprintf("[auth] %s: network login refused: the account '%s' has no password\n", proc_name(g_p), shown); return -2; }
+    kprintf("[auth] %s: wrong user name or password ('%s')\n", proc_name(g_p), shown);
     return -1;
 }
 
@@ -516,6 +546,9 @@ static int64_t sys_bind(int fd, uint32_t port) {
     if (s < 0) return -VFS_EBADF;
     if (port > 65535) return -VFS_EINVAL;             // checked before the cast: 65616 must not become 80
     if (port < 1024 && !users_caller_is_admin()) return -VFS_EACCES;
+    // v5.5: the kernel's mDNS responder (mdns.c): a program holding it
+    // while .local answers are off would keep them off and get the questions
+    if (port == 5353) return -VFS_EACCES;
     return sock_bind(s, (uint16_t)port);
 }
 

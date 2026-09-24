@@ -100,7 +100,15 @@ int vfs_uses_disk(void) { return g_uses_disk; }
 // owner, so the shutdown path may thaw too.
 static volatile int g_frozen;
 int  vfs_freeze(void) { if (g_frozen) return 0; vlock(); g_frozen = 1; return 1; }
-int  vfs_thaw(void)   { if (!g_frozen) return 0; g_frozen = 0; vunlock(); return 1; }
+// test and clear at once: the agent's thaw and the shutdown's must not both unlock
+int  vfs_thaw(void) {
+    uint64_t fl = irq_save_cli();
+    int was = g_frozen;
+    g_frozen = 0;
+    irq_restore(fl);
+    if (was) vunlock();
+    return was;
+}
 int  vfs_frozen(void) { return g_frozen; }
 // v5.5: where C: is on the disk (vfs_grow.c)
 void vfs_partition(uint32_t *lba, uint32_t *len) { *lba = g_uses_disk ? g_part_lba : 0; *len = g_uses_disk ? g_part_len : 0; }

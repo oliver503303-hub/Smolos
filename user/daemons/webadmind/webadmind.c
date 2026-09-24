@@ -224,6 +224,27 @@ static int hname(const char *line, const char *name) {
     }
     return line[l] == ':';
 }
+// Cookie: a=1; smolos_sid_<tag>=<64 hex>; ... Every value of our cookie
+// is kept (session_find tries each): a page on another port of this host
+// can set one with a longer Path, which the browser sends first. The line
+// is read where it is (a long Cookie line is not cut to a buffer).
+static void take_sids(req_t *r, const char *v) {
+    size_t nl = strlen(g_sid_name);
+    if (!nl) return;
+    while (*v && *v != '\r' && *v != '\n') {
+        while (*v == ' ' || *v == '\t' || *v == ';') v++;
+        const char *e = v;
+        while (*e && *e != ';' && *e != '\r' && *e != '\n') e++;
+        if ((size_t)(e - v) > nl && !strncmp(v, g_sid_name, nl) && v[nl] == '=' && r->nsid < (int)(sizeof(r->sid) / sizeof(r->sid[0]))) {
+            const char *s = v + nl + 1;
+            size_t n = (size_t)(e - s);
+            while (n && (s[n - 1] == ' ' || s[n - 1] == '\t')) n--;
+            if (n && n < sizeof(r->sid[0])) { memcpy(r->sid[r->nsid], s, n); r->sid[r->nsid][n] = 0; r->nsid++; }
+        }
+        v = e;
+    }
+}
+
 // 0 = parsed; else the HTTP status to answer with
 static int parse_head(conn_t *c) {
     req_t *r = &c->rq;
@@ -273,17 +294,7 @@ static int parse_head(conn_t *c) {
             if (strlen(v) >= sizeof(r->host)) return 400;
             snprintf(r->host, sizeof(r->host), "%s", v);
         } else if (hname(l, "cookie")) {
-            header_value(l + 7, v, sizeof(v));
-            // smolos_sid=<64 hex>
-            for (char *s = v; (s = strstr(s, "smolos_sid=")) != 0; s++) {
-                if (s != v && s[-1] != ' ' && s[-1] != ';') continue;
-                s += 11;
-                size_t n = 0;
-                while (s[n] && s[n] != ';' && n + 1 < sizeof(r->sid)) n++;
-                memcpy(r->sid, s, n);
-                r->sid[n] = 0;
-                break;
-            }
+            take_sids(r, l + 7);
         } else if (hname(l, "x-csrf-token")) header_value(l + 13, r->csrf, sizeof(r->csrf));
         else if (hname(l, "origin")) header_value(l + 7, r->origin, sizeof(r->origin));
         else if (hname(l, "content-type")) header_value(l + 13, r->ctype, sizeof(r->ctype));
@@ -717,6 +728,12 @@ int main(void) {
         plat_sleep_ms(200);
         plat_identity(&id);
     }
+    // the sign-in cookie's name is new at each start (sign-ins end at a
+    // restart anyway): two servers reached through one address (port
+    // forwards on 127.0.0.1) then keep their own, as cookies do not keep
+    // ports apart
+    snprintf(g_sid_name, sizeof(g_sid_name), "smolos_sid_");
+    rand_hex(g_sid_name + 11, 4);
     g_https_ok = cert_init() == 0;
     if (g_https_ok) wa_log("HTTPS certificate SHA-256 %s", g_cert_fp);
     uint64_t next_tick = 0, next_cert = plat_ms() + (g_https_ok ? 30000 : 3000);

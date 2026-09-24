@@ -45,8 +45,9 @@ typedef struct {
     char path[512];            // decoded, without the query
     char query[1024];          // raw
     char host[128];            // Host: without the port
-    int  host_port;
-    char sid[80];              // cookie smolos_sid
+    int  host_port;            // 0 = none given (the scheme's own)
+    char sid[8][80];           // every value of our cookie (g_sid_name)
+    int  nsid;
     char csrf[80];             // X-CSRF-Token
     char origin[160];
     char ctype[96];
@@ -116,6 +117,7 @@ struct session {
     uint64_t created, last;    // ms
 };
 session_t *session_find(conn_t *c);                       // the signed-in Administrator, or 0
+extern char g_sid_name[24];                               // the cookie: smolos_sid_<8 hex, new at each start>
 
 // ---------------------------------------------------------------- the API (api.c)
 int  api_setup_done(void);                 // 1 accounts exist

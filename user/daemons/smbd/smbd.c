@@ -178,6 +178,8 @@ static void logf_(uint32_t ip, const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(msg, sizeof(msg), fmt, ap);
     va_end(ap);
+    // v5.5: names from the network may hold line breaks: one message, one line
+    for (char *q = msg; *q; q++) if ((unsigned char)*q < 0x20 || *q == 0x7F) *q = '?';
     ip_str(ip, ips, sizeof(ips));
     plat_log("%s %s", ip ? ips : "-", msg);
     plat_time_str(ts, sizeof(ts));

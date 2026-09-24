@@ -13,12 +13,13 @@ kernel's rules through the host's access checks), protocol edge cases
 (pipelining, keep-alive, bad heads, lengths, sizes), and a fuzzer. Fails
 on any failed check or any AddressSanitizer / UBSan report.
 """
-import gzip, hashlib, http.client, json, os, random, shutil, signal, socket, ssl, subprocess, sys, tempfile, time, urllib.parse
+import gzip, hashlib, http.client, json, os, random, re, shutil, signal, socket, ssl, subprocess, sys, tempfile, time, urllib.parse
 
 EXE = os.path.abspath(sys.argv[1])
 ROUNDS = int(sys.argv[2]) if len(sys.argv) > 2 else 3000
 HTTP, HTTPS = 15000, 15001
 passed = failed = 0
+SID_NAME = 'smolos_sid'                 # the sign-in cookie's name (run() reads it; new at each start)
 
 
 def ok(what, cond, extra=''):
@@ -176,7 +177,7 @@ def run(root):
     ok('setup: passwords differ', req('POST', '/webapi/setup', {'name': 'srv', 'user': 'admin', 'password': 'correcthorse', 'confirm': 'other'}, tls=False).status == 400)
     ok('setup: bad user name', req('POST', '/webapi/setup', {'name': 'srv', 'user': 'bad/name', 'password': 'correcthorse'}, tls=False).status == 400)
     r = req('POST', '/webapi/setup', {'name': 'MyServer', 'user': 'admin', 'password': 'correcthorse', 'confirm': 'correcthorse', 'ssh': '1'},
-            tls=False, headers={'Origin': 'http://127.0.0.1:15000'})
+            tls=False, host='127.0.0.1:15000', headers={'Origin': 'http://127.0.0.1:15000'})
     ok('setup works', r.status == 200 and r.json and r.json.get('ok') and r.json.get('name') == 'MyServer', (r.status, r.body))
     ok('setup cannot run twice', req('POST', '/webapi/setup', {'name': 'x', 'user': 'evil', 'password': 'correcthorse'}, tls=True).status == 409)
     ok('state: set up', req('GET', '/webapi/state').json['setup'] == 1)
@@ -195,19 +196,45 @@ def run(root):
     ok('3 failures pause that address (429, even with the right password)', r.status == 429 and 'minute' in (r.json or {}).get('error', ''), (r.status, r.body))
     r = req('POST', '/webapi/login', {'user': 'admin', 'password': 'correcthorse'}, headers={'Origin': 'https://evil.example'})
     ok('sign-in from another site is refused', r.status == 403)
-    r = req('POST', '/webapi/login', {'user': 'admin', 'password': 'correcthorse'}, headers={'Origin': 'https://127.0.0.1:15001'})
+    r = req('POST', '/webapi/login', {'user': 'admin', 'password': 'correcthorse'}, host='127.0.0.1:15001', headers={'Origin': 'https://127.0.0.1:15001'})
     ok('sign-in works', r.status == 200 and r.json and r.json.get('csrf'), (r.status, r.body))
     cookie = r.headers.get('set-cookie', '')
     ok('cookie is HttpOnly, Secure, SameSite=Strict', 'HttpOnly' in cookie and 'Secure' in cookie and 'SameSite=Strict' in cookie, cookie)
     sid = cookie.split(';')[0]
+    global SID_NAME
+    SID_NAME, _, token = sid.partition('=')
+    ok('the cookie has a name of its own (smolos_sid_ + 8 hex, new at each start)',
+       re.fullmatch(r'smolos_sid_[0-9a-f]{8}', SID_NAME) is not None and re.fullmatch(r'[0-9a-f]{64}', token) is not None, sid)
     csrf = r.json['csrf']
     A = {'Cookie': sid, 'X-CSRF-Token': csrf}
     G = {'Cookie': sid}
 
-    def api(path, fields=None, headers=None, tls=True):
+    def api(path, fields=None, headers=None, tls=True, host='127.0.0.1'):
         hd = dict(A)
         hd.update(headers or {})
-        return req('POST' if fields is not None else 'GET', '/webapi/' + path, fields, headers=hd, tls=tls)
+        return req('POST' if fields is not None else 'GET', '/webapi/' + path, fields, headers=hd, tls=tls, host=host)
+
+    print('== cookies and Origin (v5.5 security check)')
+    ok('a cookie planted ahead of ours (same name, a longer Path) does not hide ours',
+       req('GET', '/webapi/info', headers={'Cookie': '%s=%s; %s' % (SID_NAME, 'b' * 64, sid)}).status == 200)
+    ok('a long Cookie line (other sites\' cookies first) still finds ours',
+       req('GET', '/webapi/info', headers={'Cookie': '; '.join('c%d=%s' % (i, 'x' * 40) for i in range(40)) + '; ' + sid}).status == 200)
+    ok('the old fixed name (smolos_sid) is not a sign-in', req('GET', '/webapi/info', headers={'Cookie': 'smolos_sid=' + token}).status == 401)
+    ok('Origin on this host but another port is refused',
+       api('shell', {'line': 'whoami'}, host='127.0.0.1:15001', headers={'Origin': 'https://127.0.0.1:8443'}).status == 403)
+    ok('Origin with the port the browser asked for works',
+       api('shell', {'line': 'whoami'}, host='127.0.0.1:15001', headers={'Origin': 'https://127.0.0.1:15001'}).status == 200)
+    ok('Origin and Host without ports (both 443) work', api('shell', {'line': 'whoami'}, headers={'Origin': 'https://127.0.0.1'}).status == 200)
+    ok('Origin :443 and Host without a port work', api('shell', {'line': 'whoami'}, headers={'Origin': 'https://127.0.0.1:443'}).status == 200)
+    ok('a bad Origin port is refused', api('shell', {'line': 'whoami'}, host='127.0.0.1:15001', headers={'Origin': 'https://127.0.0.1:99999'}).status == 403)
+    ok('Origin with rubbish after the port is refused', api('shell', {'line': 'whoami'}, host='127.0.0.1:15001', headers={'Origin': 'https://127.0.0.1:15001x'}).status == 403)
+    r = req('POST', '/webapi/login', {'user': 'zz\n[auth] FORGED-7731 accepted', 'password': 'wrong'}, host='127.0.0.1:15001', source='127.0.0.6')
+    ok('a sign-in name with a line break is refused', r.status == 401, r.status)
+    time.sleep(1.5)
+    r = api('log?limit=400&q=FORGED')
+    ents = (r.json or {}).get('entries', [])
+    ok('it stays on one line of the log (no forged entry)', r.status == 200 and ents and all('FORGED' not in e[3] or e[2] == 'webadmind' for e in ents)
+       and not any(e[3].startswith('FORGED') or e[3].startswith('[auth]') for e in ents), ents[:4])
 
     st = req('GET', '/webapi/state', headers=G).json
     ok('state knows the user', st.get('user') == 'admin' and st.get('csrf') == csrf, st)
@@ -471,12 +498,12 @@ def fuzz(root):
         b'GET /webapi/state HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept-Encoding: gzip\r\n\r\n',
         b'POST /webapi/login HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 27\r\n\r\nuser=admin&password=nopenop',
         b'POST /webapi/setup HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 40\r\nOrigin: http://127.0.0.1\r\n\r\nname=a&user=b&password=cccccccc&confirm=',
-        b'GET /webapi/files?path=%2FUsers HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: smolos_sid=' + b'a' * 64 + b'\r\n\r\n',
+        b'GET /webapi/files?path=%2FUsers HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: ' + SID_NAME.encode() + b'=' + b'a' * 64 + b'\r\n\r\n',
         b'POST /webapi/upload?dir=%2F&name=x HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 10\r\n\r\n0123456789',
         b'GET /webapi/log?since=0&src=kernel&q=a%20b HTTP/1.1\r\nHost: hosttest.local:5000\r\n\r\n',
     ]
     tokens = [b'\r\n', b'\n', b' ', b'%', b'%0', b'%zz', b'?', b'&', b'=', b':', b'Content-Length: ', b'999999999999', b'-1',
-              b'Host: ', b'Cookie: smolos_sid=', b';', b'\x00', b'\xff', b'/../', b'//', b'HTTP/1.1', b'Transfer-Encoding: chunked\r\n']
+              b'Host: ', b'Cookie: ' + SID_NAME.encode() + b'=', b';', b'\x00', b'\xff', b'/../', b'//', b'HTTP/1.1', b'Transfer-Encoding: chunked\r\n']
     alive = 0
     for i in range(ROUNDS):
         d = bytearray(rnd.choice(seeds))

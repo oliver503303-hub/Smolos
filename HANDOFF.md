@@ -23,6 +23,15 @@ Small things noticed and left for later:
   the right edge ("...from the hard disk otherw"), all editions.
 - Update files are not signed; a signing key and a check would be the
   next step if updates are ever downloaded instead of uploaded.
+- sshd serves every connection from one process: a long command in one
+  SSH session (a big `copy`) delays the other sessions until it ends.
+
+The owner asked for a security check of the new code (2026-09-24). What
+it found and fixed is in `STABILITY.md` ("The owner's security check"):
+mDNS (link-only, rate limits, RFC conflict handling), forged kernel log
+lines, a guest-agent freeze deadlock, the time client taking any packet,
+the shell lock held by long copies, and the web admin's cookie, Origin
+and Terminal handling.
 
 ## Where things stood (2026-09-23, v5.4)
 
@@ -102,7 +111,7 @@ Releases are in `versions/v5.2/` … `versions/v5.5/` (Desktop) and
   is TLS 1.2 only, there is no TLS 1.3).
 - **Never work on the Pi-hole edition** (the owner, 2026-09-24: "Never do the pihole, forget about it"). Every
   kernel must stay **≤ 587 776 bytes** (stage2 loads at most 574 KiB):
-  the Server Edition's kernel is 550 KiB in v5.5, the desktop's 539 KiB.
+  the Server Edition's kernel is 553 KiB in v5.5, the desktop's 542 KiB.
 
 ## How to build and test (everything is in the repo)
 
@@ -113,15 +122,16 @@ make CC=gcc LD=ld OBJCOPY=objcopy NM=nm -j8
 make CC=gcc LD=ld OBJCOPY=objcopy NM=nm BUILD=build-server SERVER=1 -j8
 # after changing a header: make clean (and make BUILD=build-server clean): the Makefile has no header dependencies
 
-bash tools/run_regression.sh OUTDIR        # all 26 QEMU suites (server, vm, lan, grow need the Server build), writes OUTDIR/summary.txt
+bash tools/run_regression.sh OUTDIR        # all 25 QEMU suites (server, vm, lan, grow need the Server build), writes OUTDIR/summary.txt
 bash tools/run_regression.sh OUTDIR ssh sftp   # just some suites
 sh tools/test_browser.sh                   # browser code on Linux, ASan: 88 checks
 bash tools/test_sftp.sh                    # sftp/scp against real OpenSSH clients, ASan: 107 checks
 bash tools/test_smb.sh                     # file sharing against real smbclient, ASan: 50 checks
-bash tools/test_webadmin.sh                # v5.5: the web admin on Linux, ASan: 136 checks + HTTP fuzzer (needs the Server build's .sup)
+bash tools/test_webadmin.sh                # v5.5: the web admin on Linux, ASan: 149 checks + HTTP fuzzer (needs the Server build's .sup)
 # rules, parsers and fuzzers (build lines at the top of each file):
 #   tools/test_access.c tools/test_users.c tools/fuzz_xfer.c tools/fuzz_fat32.c tools/fuzz_netproto.c
 #   v5.5: tools/test_printf.c (ksnprintf) tools/test_update.c (update files; argument: build-server/*.sup server)
+#         tools/fuzz_mdns.c (the mDNS responder) tools/test_klog.c (the kernel log ring)
 ```
 
 - QEMU scripts are `tools/qemu_*.txt`, run by `tools/qemu_drive.py`

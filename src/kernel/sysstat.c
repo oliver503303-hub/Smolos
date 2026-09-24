@@ -1,70 +1,15 @@
-// SmolOS — the system log ring and the resource counters (v5.5).
-//
-// Everything the kernel and the programs print to the serial log
-// (kprintf, and a program's stdout through SYS_WRITE) is also kept in a
-// 64 KiB ring in memory, one line per message, each line starting with
-// the PIT tick count when it began and a tab. SYS_KLOG reads whole lines
-// from it (Administrators only: the log names accounts and files); the
-// web admin's Log Center shows them and keeps a copy on the disk.
+// SmolOS — the resource counters (v5.5).
 //
 // SYS_STATS returns counters for the web admin's Resource Monitor: CPU
 // (ticks the idle task had the CPU), network and disk traffic, memory,
-// the address, what the network settings chose, and so on.
+// the address, what the network settings chose, and so on. (The system
+// log ring that used to live here is klog.c.)
 #include "kernel.h"
 #include "io.h"
 #include "net.h"
 #include "tcp.h"
 #include "vfs.h"
 #include "smolos/abi.h"
-
-#define KLOG_SIZE (64 * 1024)
-static char     g_klog[KLOG_SIZE];
-static uint64_t g_klog_head;                 // bytes ever written; the next byte goes to head % size
-static int      g_klog_bol = 1;              // the next byte starts a line
-
-static void klog_put(char c) { g_klog[g_klog_head % KLOG_SIZE] = c; g_klog_head++; }
-
-void klog_putc(char c) {
-    if (c == '\r') return;
-    uint64_t fl = irq_save_cli();
-    if (g_klog_bol) {
-        char d[24]; int n = 0;
-        uint64_t t = pit_ticks();
-        do { d[n++] = (char)('0' + t % 10); t /= 10; } while (t && n < 20);
-        while (n) klog_put(d[--n]);
-        klog_put('\t');
-        g_klog_bol = 0;
-    }
-    klog_put(c);
-    if (c == '\n') g_klog_bol = 1;
-    irq_restore(fl);
-}
-
-// Whole lines from *pos on (at most cap bytes); *pos moves past them.
-// A position older than the ring starts at the oldest whole line.
-int64_t klog_read(uint64_t *pos, char *out, uint64_t cap) {
-    if (!cap) return 0;
-    uint64_t fl = irq_save_cli();
-    uint64_t head = g_klog_head, p = *pos;
-    uint64_t oldest = head > KLOG_SIZE ? head - KLOG_SIZE : 0;
-    if (p > head) p = head;                               // a position from before a restart
-    if (p < oldest) {
-        p = oldest;
-        while (p < head && g_klog[p % KLOG_SIZE] != '\n') p++;   // skip the cut line
-        if (p < head) p++;
-    }
-    uint64_t n = head - p;
-    if (n > cap) n = cap;
-    uint64_t whole = 0;
-    for (uint64_t i = 0; i < n; i++) {
-        char c = g_klog[(p + i) % KLOG_SIZE];
-        out[i] = c;
-        if (c == '\n') whole = i + 1;
-    }
-    *pos = p + whole;
-    irq_restore(fl);
-    return (int64_t)whole;
-}
 
 // ---- counters ----
 static uint64_t g_idle_ticks;

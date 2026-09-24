@@ -43,7 +43,8 @@ static uint64_t now_ms(void) { return plat_ms(); }
 int api_setup_done(void) { return plat_account(8 /* SMOL_ACCT_STATE */, 0, 0, 0, 0) == 0; }
 static int accounts_damaged(void) { return plat_account(8, 0, 0, 0, 0) == 2; }
 
-// "https://host:port" of a browser must be the host it asked for
+// "https://host:port" of a browser must be the host and port it asked for
+// (a page on another port of this host is another site)
 static int origin_ok(conn_t *c) {
     const char *o = c->rq.origin;
     if (!o[0]) return 1;                             // not a browser, or a same-origin GET
@@ -55,15 +56,26 @@ static int origin_ok(conn_t *c) {
     const char *p = o + wl;
     while (*p && *p != ':' && *p != '/' && k + 1 < sizeof(host)) host[k++] = *p++;
     host[k] = 0;
-    return ieq(host, c->rq.host);
+    int dflt = c->tls ? 443 : 80, port = dflt;
+    if (*p == ':') {
+        uint64_t v;
+        char digits[8];
+        size_t n = 0;
+        for (p++; *p && *p != '/' && n + 1 < sizeof(digits); ) digits[n++] = *p++;
+        digits[n] = 0;
+        if (*p && *p != '/') return 0;
+        if (n) { if (parse_u64(digits, &v) < 0 || v > 65535) return 0; port = (int)v; }
+    }
+    return ieq(host, c->rq.host) && port == (c->rq.host_port ? c->rq.host_port : dflt);
 }
 
-session_t *session_find(conn_t *c) {
-    if (!c->rq.sid[0]) return 0;
-    uint64_t now = now_ms();
+char g_sid_name[24];
+
+// one of the cookie's values
+static session_t *session_of(conn_t *c, const char *tok, uint64_t now) {
     for (int i = 0; i < MAX_SESS; i++) {
         session_t *s = &g_sess[i];
-        if (!s->used || !ct_eq(s->token, c->rq.sid)) continue;
+        if (!s->used || !ct_eq(s->token, tok)) continue;
         // the cookie from another address: refused, and the real session goes on
         if (s->ip != c->ip) return 0;
         plat_user_t u;
@@ -76,6 +88,14 @@ session_t *session_find(conn_t *c) {
         }
         s->last = now;
         return s;
+    }
+    return 0;
+}
+session_t *session_find(conn_t *c) {
+    uint64_t now = now_ms();
+    for (int k = 0; k < c->rq.nsid; k++) {
+        session_t *s = session_of(c, c->rq.sid[k], now);
+        if (s) return s;
     }
     return 0;
 }
@@ -458,8 +478,8 @@ static void api_login(conn_t *c) {
     bb_json_ki(&b, "timeout", g_cfg.timeout_min);
     bb_json_end(&b, '}');
     char hdr[256];
-    snprintf(hdr, sizeof(hdr), "Set-Cookie: smolos_sid=%s; Path=/; HttpOnly; SameSite=Strict%s\r\nCache-Control: no-store\r\n",
-             s->token, c->tls ? "; Secure" : "");
+    snprintf(hdr, sizeof(hdr), "Set-Cookie: %s=%s; Path=/; HttpOnly; SameSite=Strict%s\r\nCache-Control: no-store\r\n",
+             g_sid_name, s->token, c->tls ? "; Secure" : "");
     resp_begin(c, 200, "application/json; charset=utf-8", b.n, hdr);
     bb_put(&c->out, b.p, b.n);
     bb_free(&b);
@@ -469,8 +489,9 @@ static void api_logout(conn_t *c) {
     if (s && !ct_eq(c->rq.csrf, s->csrf)) { resp_err(c, 403, "bad CSRF token"); return; }
     if (s) { wa_log("'%s' signed out", s->user); memset(s, 0, sizeof(*s)); }
     const char *b = "{\"ok\":true}";
-    resp_begin(c, 200, "application/json; charset=utf-8", strlen(b),
-               "Set-Cookie: smolos_sid=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict\r\nCache-Control: no-store\r\n");
+    char hdr[160];
+    snprintf(hdr, sizeof(hdr), "Set-Cookie: %s=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict\r\nCache-Control: no-store\r\n", g_sid_name);
+    resp_begin(c, 200, "application/json; charset=utf-8", strlen(b), hdr);
     bb_str(&c->out, b);
 }
 

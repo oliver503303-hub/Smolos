@@ -86,6 +86,9 @@ void plat_log(const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(b, sizeof(b), fmt, ap);
     va_end(ap);
+    // v5.5: one call, one log line. Text from the network (a user name, a
+    // path) must not start a line of its own that looks like another event.
+    for (char *p = b; *p; p++) if ((unsigned char)*p < 0x20 || *p == 0x7F) *p = '?';
     printf("%s\n", b);
     fflush(stdout);
 }

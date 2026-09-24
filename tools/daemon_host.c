@@ -277,6 +277,7 @@ void plat_log(const char *fmt, ...) {
     va_list ap; va_start(ap, fmt);
     vsnprintf(b, sizeof(b), fmt, ap);
     va_end(ap);
+    for (char *p = b; *p; p++) if ((unsigned char)*p < 0x20 || *p == 0x7F) *p = '?';   // as plat_smol.c: one call, one line
     fprintf(stderr, "[log] %s\n", b);
     klog_add(b);
 }

@@ -340,10 +340,17 @@ static void answer(const char *req, int len) {
         // snapshot between them would be as consistent as a power cut).
         // The sizes guest-get-fsinfo reports are read first: while frozen
         // nothing here may touch the file system. Thawed after 60 s at
-        // the latest, or when the machine shuts down.
-        g_fs_total = vfs_total_bytes(); g_fs_free = vfs_free_bytes();
-        if (!vfs_frozen()) { vfs_freeze(); g_freeze_tick = pit_ticks(); kprintf("[qga] C: frozen for a backup\n"); }
-        sb_put(&s, "{\"return\": 1}\n");
+        // the latest, or when the machine shuts down. A second freeze is
+        // refused as qemu-ga refuses it (before v5.5 it asked for the
+        // sizes, whose lock the first freeze holds: the agent hung, and
+        // with it the 60 s thaw, so C: stayed frozen).
+        if (vfs_frozen()) {
+            sb_put(&s, "{\"error\": {\"class\": \"GenericError\", \"desc\": \"The file systems are frozen already: thaw them first\"}}\n");
+        } else {
+            g_fs_total = vfs_total_bytes(); g_fs_free = vfs_free_bytes();
+            vfs_freeze(); g_freeze_tick = pit_ticks(); kprintf("[qga] C: frozen for a backup\n");
+            sb_put(&s, "{\"return\": 1}\n");
+        }
     } else if (!strcmp(cmd, "guest-fsfreeze-thaw")) {
         int was = vfs_thaw();
         if (was) kprintf("[qga] C: thawed\n");
