@@ -219,6 +219,24 @@ The network (card interrupts, TCP/IP, sockets, DHCP, mDNS, NTP, the
 kernel's web server) on its own core; disk, files and processes stay on
 core 0. Measure disk and network working at the same time.
 
+Phase 4 is done. With 2 or more cores the network runs on core 1: the
+net task, the mDNS task and programs' socket system calls run there,
+and other kernel code reaches the network through gates (`net_own.h`)
+that move the calling task to core 1 and back. The I/O APIC sends the
+network card's interrupt to core 1 and every other device's to core 0;
+the card's interrupt now wakes the net task at once (before, a packet
+waited for the next 20 ms poll). The kernel's web server and NTP keep
+their tasks on core 0 (they read files and set the clock) and use the
+gates. With 3 or more cores core 1 runs no programs. `cpu net off` /
+`cpu ioapic off` (C:\system\cpu.cfg `net=0`, `ioapic=off`) keep
+v5.5's arrangement at the next start; one core is v5.5 exactly. Before
+the move, bugs found in the network code were fixed: a connection left
+behind when a program was killed in connect(), transmit buffers reused
+while the card still read them, wake-ups given to a task slot's next
+owner, and the card's handler run for every interrupt of lines 9-11.
+The kernel heap, the page allocator and the random numbers got real
+locks, so any core may use them.
+
 ## Phase 5 — core modes, pinning, settings
 
 Modes kernel / shared / reserved; `C:\system\cpu.cfg` (most cores to

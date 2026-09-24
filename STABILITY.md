@@ -1444,8 +1444,8 @@ interrupt handler on the same core may want the same lock). Taking a
 lock twice on one core, or releasing one the core does not hold,
 panics; one held more than 5 s is reported on the serial port. The
 locks are `g_sched` (task.c), `kheap` (kheap.c), `pmm` (mem.c), `rand`
-(rand.c) and `klog` (klog.c). The order, outer first:
-`g_sched` → `kheap` → `pmm` → `rand` → `klog`. A core that holds one may
+(rand.c), `ioapic` (srv_ioapic.c) and `klog` (klog.c). The order, outer
+first: `g_sched` → `kheap` → `pmm` → `rand` → `ioapic` → `klog`. A core that holds one may
 take only locks that come after it. The nestings that really happen:
 `g_sched` → `pmm` (`pick_next` gives a dead task's stack back),
 `g_sched` → `klog` (the stack canary report in `switch_to`),
@@ -1543,6 +1543,63 @@ keep (leak) them if it returns -1 (a core did not answer within about a
 second). The shootdown waits for each answer; a core with interrupts off
 answers when it turns them on, so never call it while holding g_sched
 or another spinlock that core may be spinning on.
+
+**The network on its own core (Phase 4).** With 2 or more cores, a
+network card and no `net=0` in `C:\system\cpu.cfg`, the network's state
+(the card's rings, ARP, DHCP, DNS, UDP, TCP, sockets, mDNS) is touched
+only on core N = `g_net_core` (core 1): the net task and the mDNS task
+live there (`task_spawn_kernel_on`), and programs' socket system calls
+run there (`syscall_core` in `isr.c`: socket, listen, accept, connect,
+send, recv, sendto, recvfrom, resolve, netinfo and poll; close, read and
+write when the descriptor is a socket; everything else, bind too, on
+core 0). Other kernel code reaches the network through its gates
+(`net_own.h`): each network function that is called from outside starts
+with `NET_GATE`, which on another core moves the calling task to N,
+calls the function again there and moves the task back. So:
+- never call a gated function with interrupts off or a spinlock held
+  (it may move; `net_gate_enter` panics with "network gate with
+  interrupts off or a lock held");
+- a new network function that other files call gets a gate as its first
+  line, or it only reads single words (`net_local_ip`, `net_present`,
+  the counters: any core may call those);
+- network code that must only run on N says `NET_OWNED()` (`net_poll`,
+  `net_proto_rx`, `net_proto_tick`, `tcp_rx`, `tcp_tick`): off N it is
+  counted and logged once ("[net] BUG: ... ran on core k"); `cpu` shows
+  the count, which must stay 0, and the suites fail on a "[net] BUG" line.
+The net task naps (`task_nap_until`) until the card's interrupt or a
+packet to this machine wakes it (`net_kick`), 20 ms at most. The kernel's
+web server and NTP keep their tasks on core 0 (they read files and set
+the clock) and reach the network through the gates; NTP's answers are
+taken on N and handed over in `volatile` words. The kill-atomic tails of
+socket(), accept() and close() (the fd and its socket in one
+interrupts-off section) run on N, where a kill from core 0 lands only
+at an interrupt or a switch as before; a call that ends with a kill
+pending moves to core 0 first (`proc_call_end`), where processes end. A
+fault in kernel code on another core is handled on core 0 as v5.5 did
+(the program ends) when that code could have moved (interrupts on, no
+spinlock held, not an idle task); otherwise the machine stops. Tasks
+sleep where they are (`sleep_ticks`); core 0's tick wakes them and their
+core. With 3 or more cores N takes no programs, no work stealing and no
+offloaded work; with 2 it shares core 1 with the programs. With one core,
+or `net=0`, N is 0 and the gates do nothing: as v5.5.
+
+**The I/O APIC (Phase 4).** With 2 or more cores (and no `ioapic=off` in
+`cpu.cfg`) the devices' interrupts go through the I/O APIC
+(`srv_ioapic.c`), not the 8259 PIC: the network card's line to N, all
+others (the PIT, keyboard, mouse, ACPI power button, guest agent) to
+core 0; a line the card shares goes with it. Polarity and trigger come
+from the MADT's overrides (on QEMU: the PIT on pin 2, the PCI lines 5,
+9, 10 and 11 level-triggered). The switch is made once, at the end of
+`smp_init`, with interrupts off: all pins masked, the lines the 8259 had
+open programmed and opened, the 8259 fully masked, core 0's LINT0 (the
+8259's wire) masked; then the PIT's tick must arrive within 100 ms, or
+everything goes back to the 8259 (logged). From then on `pic_unmask` and
+`pic_mask` open and close I/O APIC pins, `pic_send_eoi` goes to the local
+APIC, and the 8259's spurious-IRQ checks are skipped. An interrupt on a
+core other than 0 runs `sched_preempt` after its EOI, so the task it
+woke (the net task) runs at once. The I/O APIC's registers are behind a
+leaf spinlock (`ioapic`). `cpu` shows the interrupts each core took per
+line.
 
 **Starting a core.** A core that answers late races core 0 giving up on
 it: both sides settle it with one compare-and-swap (`g_up`), so a core

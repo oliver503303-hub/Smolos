@@ -41,11 +41,9 @@ void sysstat_fill(smol_stats_t *s) {
     int ids[16]; const char *names[16];
     task_list_snapshot(ids, names, 16);
     for (int i = 0; i < 16 && ids[i]; i++) s->tasks++;
-    for (int i = 0; i < TCP_MAX_CONNS; i++) {
-        int cid, st; uint32_t rip, rxq, txq; uint16_t rport, lport;
-        if (tcp_info(i, &cid, &st, &rip, &rport, &lport, &rxq, &txq) == 0) s->tcp_conns++;
-    }
-    for (int i = 0; i < TCP_MAX_LISTEN; i++) { uint16_t port; int q; if (tcp_listen_info(i, &port, &q) == 0) s->tcp_listen++; }
+    int conns, listens;
+    tcp_counts(&conns, &listens);                   // v5.6 Phase 4: one visit to the network's core
+    s->tcp_conns = (uint32_t)conns; s->tcp_listen = (uint32_t)listens;
     s->ip = net_local_ip(); s->mask = net_subnet(); s->gateway = net_gateway_ip(); s->dns = net_dns_ip();
     s->addr_source = net_addr_source ? net_addr_source() : (s->ip ? 1 : 0);
     s->link_up = net_present() && net_link_up();

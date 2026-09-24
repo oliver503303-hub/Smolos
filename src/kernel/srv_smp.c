@@ -24,6 +24,7 @@
 #include "cmdshell.h"
 #include "users.h"
 #include "spinlock.h"
+#include "net.h"
 
 #define LAPIC_ID       0x020
 #define LAPIC_TPR      0x080
@@ -77,13 +78,27 @@ static int      g_overrides;                // interrupt source overrides in the
 static uint64_t g_timer_hz;                 // the local APIC timer's rate, divide by 16 (Phase 3 uses it)
 static volatile int g_multi;                // core 0's local APIC is on: inter-core interrupts work
 static int      g_tmr_on[SMP_MAX];          // the core's timer runs (only that core changes it)
+static int      g_cfg_net = 1;              // cpu.cfg: net=0 keeps the network on core 0
+static int      g_cfg_ioapic = 1;           // cpu.cfg: ioapic=off keeps the 8259 PIC (Phase 4)
+volatile int    g_net_core;                 // v5.6 Phase 4: the network's core (0: core 0, with the rest)
+static volatile uint64_t g_gate_hops;       // network gates that moved a task to the network's core
+static volatile uint64_t g_net_off;         // network code that ran off its core (must stay 0)
 
 int smp_cores(void) { return g_ncores; }
 int smp_machine_cores(void) { return g_machine; }
 
+// srv_ioapic.c
+void ioapic_note(uint32_t pa, uint32_t gsi_base);
+void ioapic_note_override(uint8_t bus, uint8_t src, uint32_t gsi, uint16_t flags);
+int  ioapic_switch(int net_irq, int net_core, uint8_t net_apic, uint8_t apic0);
+extern volatile int g_ioapic_on;
+
 static uint32_t lapic_rd(uint32_t r) { return g_lapic[r / 4]; }
 static void lapic_wr(uint32_t r, uint32_t v) { g_lapic[r / 4] = v; }
 void lapic_eoi(void) { if (g_lapic) lapic_wr(LAPIC_EOI, 0); }
+// v5.6 Phase 4: core 0's wire from the 8259 PIC: ExtINT (1) or masked (0,
+// once the I/O APIC delivers: srv_ioapic.c)
+void smp_lint0(int extint) { if (g_lapic) lapic_wr(LAPIC_LINT0, extint ? 0x700 : LVT_MASKED); }
 
 // an inter-core interrupt to the core with that APIC id
 static void ipi(uint8_t apic, uint32_t lo) {
@@ -211,7 +226,12 @@ static int madt_read(uint8_t *ids, int max, uint8_t boot) {
         } else if (type == 1 && l >= 12 && !g_ioapic_pa) {  // the (first) I/O APIC
             memcpy(&g_ioapic_pa, m + o + 4, 4);
             memcpy(&g_ioapic_gsi, m + o + 8, 4);
-        } else if (type == 2 && l >= 10) {
+            ioapic_note(g_ioapic_pa, g_ioapic_gsi);
+        } else if (type == 2 && l >= 10) {                  // an interrupt source override
+            uint32_t gsi; uint16_t fl;
+            memcpy(&gsi, m + o + 4, 4);
+            memcpy(&fl, m + o + 8, 2);
+            ioapic_note_override(m[o + 2], m[o + 3], gsi, fl);
             g_overrides++;
         }
         o += l;
@@ -221,12 +241,16 @@ static int madt_read(uint8_t *ids, int max, uint8_t boot) {
 }
 
 // C:\system\cpu.cfg: "cores=N" (1..8) or "cores=all" (the default)
-static int cfg_limit(void) {
-    char buf[96];
+// C:\system\cpu.cfg, read once at boot: "cores=N" (at most N cores run;
+// 1 = one core, as v5.5), "net=0" (the network stays on core 0) and
+// "ioapic=off" (the devices' interrupts stay on the 8259 PIC). A line it
+// cannot read is left out: the file can never stop a start.
+static void cfg_load(void) {
+    char buf[256];
     uint32_t old = cred_enter_system();
     int64_t n = vfs_read_file(CFG_PATH, buf, sizeof(buf) - 1);
     cred_leave(old);
-    if (n <= 0) return 0;
+    if (n <= 0) return;
     buf[n] = 0;
     for (char *p = buf; *p; ) {
         char *e = p;
@@ -234,11 +258,66 @@ static int cfg_limit(void) {
         if (!strncmp(p, "cores=", 6)) {
             int v = 0;
             for (char *q = p + 6; q < e && *q >= '0' && *q <= '9' && v < 1000; q++) v = v * 10 + (*q - '0');
-            return v >= 1 && v <= SMP_MAX ? v : 0;
+            g_limit = v >= 1 && v <= SMP_MAX ? v : 0;
+        } else if (!strncmp(p, "net=0", 5)) g_cfg_net = 0;
+        else if (!strncmp(p, "ioapic=off", 10)) g_cfg_ioapic = 0;
+        p = *e ? e + 1 : e;
+    }
+}
+
+// one setting of cpu.cfg changed, the others kept: 0, or -1 if the file
+// could not be written
+static int cfg_save(const char *key, const char *value) {
+    char in[256], out[320];
+    uint32_t old = cred_enter_system();
+    int64_t n = vfs_read_file(CFG_PATH, in, sizeof(in) - 1);
+    if (n < 0) n = 0;
+    in[n] = 0;
+    int o = 0, kl = (int)strlen(key);
+    for (char *p = in; *p; ) {
+        char *e = p;
+        while (*e && *e != '\n') e++;
+        int len = (int)(e - p);
+        if (len && !(len > kl && !strncmp(p, key, kl) && p[kl] == '=') && o + len + 2 < (int)sizeof(out)) {
+            memcpy(out + o, p, len); o += len; out[o++] = '\n';
         }
         p = *e ? e + 1 : e;
     }
-    return 0;
+    o += ksnprintf(out + o, sizeof(out) - o, "%s=%s\n", key, value);
+    int r = vfs_write_file(CFG_PATH, out, (uint32_t)o);
+    cred_leave(old);
+    return r < 0 ? -1 : 0;
+}
+
+// ---------------------------------------------------------------------
+// v5.6 Phase 4: the network's own core (net_own.h)
+// ---------------------------------------------------------------------
+int net_core(void) { return g_net_core; }
+
+// the calling task goes to the network's core; -1 if it is there already
+// (or the network has no core of its own, or the scheduler has not
+// started: the boot runs everything on core 0)
+int net_gate_enter(void) {
+    int n = g_net_core;
+    if (!n || !sched_started()) return -1;
+    int me = cpu_id();
+    if (me == n) return -1;
+    uint64_t rf;
+    __asm__ __volatile__("pushfq; pop %0" : "=r"(rf));
+    if (!(rf & 0x200) || spin_held_here()) panic("network gate with interrupts off or a lock held");
+    task_hop(n);
+    __atomic_fetch_add(&g_gate_hops, 1, __ATOMIC_RELAXED);
+    return me;
+}
+void net_gate_leave(int back) { task_hop(back); }
+
+// network code that must run on the network's core: counted when it does
+// not (and logged once per function), `cpu` shows the count
+void net_owned_check(const char *fn) {
+    int n = g_net_core;
+    if (!n || !sched_started() || cpu_id() == n) return;
+    if (__atomic_fetch_add(&g_net_off, 1, __ATOMIC_RELAXED) < 8)
+        kprintf("[net] BUG: %s ran on core %d, not on the network's core %d\n", fn, cpu_id(), n);
 }
 
 // Runs on the new core, on its own stack, straight from the startup page.
@@ -325,7 +404,7 @@ void smp_init(void) {
     uint8_t ids[SMP_MAX];
     int n = madt_read(ids, SMP_MAX, g_apic[0]);
     if (n <= 0) { kprintf("[smp] no MADT (ACPI APIC table): one core\n"); return; }
-    g_limit = cfg_limit();
+    cfg_load();
     int want = n;
     if (g_limit && g_limit < want) want = g_limit;
     kprintf("[smp] the machine has %d core%s%s; I/O APIC at 0x%x (GSI %u), %d interrupt override%s\n",
@@ -372,6 +451,16 @@ void smp_init(void) {
     }
     kprintf("[smp] %d cores running: core 0 does the work, the other%s sleep%s until woken\n",
             g_ncores, g_ncores == 2 ? "" : "s", g_ncores == 2 ? "s" : "");
+    // v5.6 Phase 4: the network gets core 1
+    if (g_ncores >= 2 && net_present() && g_cfg_net) {
+        g_net_core = 1;
+        kprintf("[net] the network runs on core 1\n");
+    } else if (g_ncores >= 2 && net_present()) kprintf("[net] cpu.cfg: net=0, the network stays on core 0\n");
+    // v5.6 Phase 4: the devices' interrupts through the I/O APIC (the
+    // network card's to its core)
+    if (g_ncores < 2) return;
+    if (!g_cfg_ioapic) { kprintf("[ioapic] cpu.cfg: ioapic=off, the devices' interrupts stay on the 8259 PIC\n"); return; }
+    ioapic_switch(net_present() ? net_irq() : -1, g_net_core, g_apic[g_net_core], g_apic[0]);
 }
 
 // From isr_dispatch: an inter-core interrupt (vectors 0xF0..0xFF), on
@@ -651,6 +740,18 @@ void smp_cmd(cmd_ctx_t *c, int argc, char **argv) {
         }
         return;
     }
+    if (argc >= 2 && (!strcmp(argv[1], "net") || !strcmp(argv[1], "ioapic"))) {
+        // v5.6 Phase 4: the network's own core, the I/O APIC (from the next start)
+        int net = !strcmp(argv[1], "net");
+        int on = argc >= 3 && !strcmp(argv[2], "on"), off = argc >= 3 && !strcmp(argv[2], "off");
+        if (!on && !off) { cmd_out(c, net ? "usage: cpu net on|off  (the network on its own core; from the next start)"
+                                          : "usage: cpu ioapic on|off  (device interrupts through the I/O APIC; from the next start)"); return; }
+        if (!users_caller_is_admin()) { cmd_out(c, "Access is denied: only an Administrator can do that."); return; }
+        if (cfg_save(net ? "net" : "ioapic", on ? (net ? "1" : "on") : (net ? "0" : "off")) < 0) { cmd_out(c, "could not save C:\\system\\cpu.cfg"); return; }
+        kprintf("[smp] cpu.cfg: %s %s (from the next start)\n", net ? "net" : "ioapic", on ? "on" : "off");
+        cmd_out(c, "saved: from the next start");
+        return;
+    }
     if (argc >= 2 && !strcmp(argv[1], "cores")) {
         if (argc < 3) { cmd_out(c, "usage: cpu cores 1..8 | cpu cores all  (from the next start)"); return; }
         if (!users_caller_is_admin()) { cmd_out(c, "Access is denied: only an Administrator can do that."); return; }
@@ -660,11 +761,9 @@ void smp_cmd(cmd_ctx_t *c, int argc, char **argv) {
             ok = v >= 1 && v <= SMP_MAX && argv[2][0] >= '0' && argv[2][0] <= '9';
         }
         if (!ok) { cmd_out(c, "usage: cpu cores 1..8 | cpu cores all  (from the next start)"); return; }
-        ksnprintf(b, sizeof(b), v ? "cores=%d\n" : "cores=all\n", v);
-        uint32_t old = cred_enter_system();
-        int r = vfs_write_file(CFG_PATH, b, strlen(b));
-        cred_leave(old);
-        if (r < 0) { cmd_out(c, "could not save C:\\system\\cpu.cfg"); return; }
+        char val[8];
+        if (v) ksnprintf(val, sizeof(val), "%d", v); else strcpy(val, "all");
+        if (cfg_save("cores", val) < 0) { cmd_out(c, "could not save C:\\system\\cpu.cfg"); return; }
         kprintf("[smp] cpu.cfg: %s (from the next start)\n", v ? (v == 1 ? "one core" : "fewer cores") : "all cores");
         if (v) ksnprintf(b, sizeof(b), "saved: from the next start at most %d core%s used", v, v == 1 ? " is" : "s are");
         else ksnprintf(b, sizeof(b), "saved: from the next start every core is used (at most %d)", SMP_MAX);
@@ -684,9 +783,27 @@ void smp_cmd(cmd_ctx_t *c, int argc, char **argv) {
         ksnprintf(use, sizeof(use), "busy %u.%u%% since the start, %lu switches", pm / 10, pm % 10, (unsigned long)sw);
         sched_core_task(n, now, sizeof(now));
         if (n == 0) ksnprintf(b, sizeof(b), "  core 0  APIC id %-3u the kernel and the services; %s; now: %s", g_apic[0], use, now[0] ? now : "idle");
-        else ksnprintf(b, sizeof(b), "  core %d  APIC id %-3u programs; woken %lu time%s; %s; took over %lu; now: %s", n, g_apic[n],
+        else ksnprintf(b, sizeof(b), "  core %d  APIC id %-3u %s; woken %lu time%s; %s; took over %lu; now: %s", n, g_apic[n],
+                       n != g_net_core ? "programs" : g_ncores == 2 ? "the network and programs" : "the network",
                        (unsigned long)g_wakes[n], g_wakes[n] == 1 ? "" : "s", use,
                        (unsigned long)sched_core_steals(n), now[0] ? now : "idle");
         cmd_out(c, b);
     }
+    // v5.6 Phase 4
+    if (g_ioapic_on) {
+        int p = ksnprintf(b, sizeof(b), "interrupts (I/O APIC):");
+        for (int n = 0; n < g_ncores && p < (int)sizeof(b) - 24; n++) {
+            p += ksnprintf(b + p, sizeof(b) - p, " core %d", n);
+            for (int irq = 0; irq < 16 && p < (int)sizeof(b) - 16; irq++) {
+                uint64_t k = irq_count(n, irq);
+                if (k) p += ksnprintf(b + p, sizeof(b) - p, " %d:%lu", irq, (unsigned long)k);
+            }
+            if (n + 1 < g_ncores) p += ksnprintf(b + p, sizeof(b) - p, ";");
+        }
+    } else ksnprintf(b, sizeof(b), "interrupts: the 8259 PIC, to core 0%s", g_ncores >= 2 && !g_cfg_ioapic ? " (cpu.cfg: ioapic=off)" : "");
+    cmd_out(c, b);
+    if (g_net_core) ksnprintf(b, sizeof(b), "network: on core %d; %lu moves through its gates; network code off its core: %lu",
+                              g_net_core, (unsigned long)g_gate_hops, (unsigned long)g_net_off);
+    else ksnprintf(b, sizeof(b), "network: on core 0 with everything else%s", g_ncores >= 2 && !g_cfg_net ? " (cpu.cfg: net=0)" : "");
+    cmd_out(c, b);
 }

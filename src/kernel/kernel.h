@@ -261,6 +261,18 @@ uint64_t pit_irq_count(void);
 typedef struct task task_t;
 void   sched_init(void);
 task_t *task_spawn_kernel(const char *name, void (*entry)(void *), void *arg);
+task_t *task_spawn_kernel_on(const char *name, void (*entry)(void *), void *arg, int core);   // v5.6 Phase 4
+int     sched_started(void);
+int     task_is_idle(task_t *t);         // a core's idle task
+#ifdef SERVER_BUILD
+uint64_t irq_count(int core, int irq);   // v5.6 Phase 4: interrupts a core took on an ISA line (irq.c)
+#endif
+void    task_nap_until(volatile int *flag, uint32_t ms);   // v5.6 Phase 4: nap unless *flag is set (cleared)
+#ifdef SERVER_BUILD
+int     net_core(void);                  // v5.6 Phase 4: the network's core, 0 = core 0 with the rest (srv_smp.c)
+#else
+static inline int net_core(void) { return 0; }
+#endif
 #define TASK_NAME_MAX 24
 // v5.6: the task starts BLOCKED, already tied to its process: the caller
 // finishes its bookkeeping, then task_wake() lets it run

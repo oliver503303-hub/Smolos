@@ -50,4 +50,5 @@ int  tcp_listen_pending(int lid);                // v5.1: queued connections, -1
 void tcp_watch(int cid, int on);                 // v5.4: task_wake() the caller when the connection has news
 void tcp_listen_watch(int lid, int on);          // v5.4: ... or when the listener has a new connection
 int  tcp_listen_info(int idx, uint16_t *port, int *queued);
+void tcp_counts(int *conns, int *listens);    // v5.6 Phase 4: both counts at once
 #endif

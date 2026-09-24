@@ -754,7 +754,12 @@ void proc_call_begin(proc_t *p, int interruptible) { if (p) p->in_call = !interr
 void proc_call_end(proc_t *p) {
     if (!p) return;
     p->in_call = 0;
-    if (p->kill_pending) proc_exit(-9);
+    if (p->kill_pending) {
+#ifdef SERVER_BUILD
+        if (cpu_id() != 0) task_hop(0);     // v5.6 Phase 4: a socket call ends on the network's core; the end is core 0's
+#endif
+        proc_exit(-9);
+    }
 }
 
 // v5.1: helpers for services.c (daemons are found by program name)

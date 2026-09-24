@@ -193,6 +193,7 @@ def no_kernel_trouble(sh, vm, what):
     got = sh.log(200)
     bad = [l for l in (got + vm.serial()).splitlines()
            if 'KERNEL PANIC' in l or 'non-critical task' in l or 'fault inside a syscall' in l or 'double fault' in l
+           or '[net] BUG' in l
            or ('[exception]' in l and 'CS=0x8' in l)]
     ok(not bad, 'no kernel fault (%s)' % what, bad[:4])
 
@@ -677,6 +678,15 @@ def part_net(img, out):
         sh.run('services ntp off')
         got = sh.run('services')
         ok('ssh' in got.lower(), 'services lists the switches', got[-400:])
+        # v5.6 Phase 4: with 2+ cores the network ran on core 1 only
+        smp = int(os.environ.get('SMOLOS_SMP', '1') or 1)
+        got = sh.run('cpu')
+        if smp >= 2:
+            m = re.search(r'network: on core 1; (\d+) moves through its gates; network code off its core: (\d+)', got)
+            ok('[net] the network runs on core 1' in vm.serial() and m and m.group(2) == '0',
+               '%d cores: the network ran on core 1 only (%s moves through its gates)' % (smp, m.group(1) if m else '?'), got)
+        else:
+            ok('network: on core 0' in got, '1 core: the network on core 0 (as v5.5)', got)
         no_kernel_trouble(sh, vm, 'net')
         sh.signout()
     finally:
@@ -814,13 +824,32 @@ def part_smp(img, out):
                'the log from every core: 18 whole lines', logged[:20])
             ok(sh.run('cpu selftest', 300).count('selftest passed') == 1, '%d cores: cpu selftest again' % run)
             got = sh.run('cpu')
+            # v5.6 Phase 4: the network's own core
+            if run > 1:
+                ok('[net] the network runs on core 1' in vm.serial() and 'network: on core 1' in got
+                   and re.search(r'network code off its core: 0\b', got) is not None,
+                   '%d cores: the network runs on core 1, nothing of it elsewhere' % run, [l for l in got.splitlines() if 'network' in l])
+                # the I/O APIC: the card's interrupts to core 1, the timer's to core 0
+                sl = vm.serial()
+                nic = re.search(r'\[ioapic\] IRQ (\d+) -> pin \d+ \((?:edge|level), active \w+\) to core 1: the network card', sl)
+                irqs = re.search(r'interrupts \(I/O APIC\): (.*)', got)
+                c1 = re.search(r'core 1((?: \d+:\d+)*)', irqs.group(1)) if irqs else None
+                c0 = re.search(r'core 0((?: \d+:\d+)*)', irqs.group(1)) if irqs else None
+                nic_on_1 = nic and c1 and re.search(r' %s:[1-9]' % nic.group(1), c1.group(1))
+                pit_on_0 = c0 and re.search(r' 0:[1-9]', c0.group(1))
+                ok('the devices\' interrupts go through it now' in sl and nic and nic_on_1 and pit_on_0,
+                   '%d cores: the I/O APIC sends the network card\'s interrupts (IRQ %s) to core 1, the timer\'s to core 0'
+                   % (run, nic.group(1) if nic else '?'), ([l for l in sl.splitlines() if '[ioapic]' in l], irqs.group(0) if irqs else got))
+            else:
+                ok('[net] the network runs' not in vm.serial() and 'network: on core 0' in got, '1 core: the network on core 0', got)
+                ok('[ioapic]' not in vm.serial() and 'interrupts: the 8259 PIC' in got, '1 core: the 8259 PIC, as v5.5', got)
             per = re.findall(r'core (\d+)\s+APIC id \d+.*busy (\d+)\.\d% since the start, (\d+) switches', got)
             ok(len(per) == run and all(int(sw) > 0 for _, _, sw in per),
                'cpu: every core counts its switches and busy time (%s)' % ', '.join('core %s %s%%' % (c, b) for c, b, _ in per), got)
             # v5.6 Phase 3: programs run on the other cores; their system
             # calls and faults are dealt with on core 0
             sh.run('cd \\')
-            pid = sh.start('primes 20000000')
+            pid = sh.start('primes 50000000')     # (long enough to be seen at work: 2-5 s)
             on, got = [], ''
             # (its first moments are system calls on core 0, clearing its
             # memory: look a few times; with one core, that core runs the
@@ -832,12 +861,15 @@ def part_smp(img, out):
                 if on:
                     break
             if run > 1:
-                ok(pid and on and int(on[0]) >= 1, '%d cores: a program runs on a core other than 0 (core %s)' % (run, on[0] if on else '?'), got)
+                ok(pid and on and int(on[0]) >= 1 and (run < 3 or on[0] != '1'),
+                   '%d cores: a program runs on a core other than 0%s (core %s)' % (run, ' and 1' if run >= 3 else '', on[0] if on else '?'), got)
             how, log = sh.ended('primes', pid, 300)
-            solo = [int(x) for x in re.findall(r'primes up to 20000000 in (\d+) ms', log)]
-            ok(how == 'exited (0)' and solo, '%d cores: primes 20000000 alone ends (%s ms)' % (run, solo[-1] if solo else '?'), how)
-            # several at once, each on its own core (seen in `cpu` while they run)
-            k = min(max(run - 1, 1), 3)
+            solo = [int(x) for x in re.findall(r'primes up to 50000000 in (\d+) ms', log)]
+            ok(how == 'exited (0)' and solo, '%d cores: primes 50000000 alone ends (%s ms)' % (run, solo[-1] if solo else '?'), how)
+            # several at once, each on its own core (seen in `cpu` while they run).
+            # Phase 4: from 3 cores on, core 1 is the network's and takes no programs
+            prog_cores = run - 1 if run <= 2 else run - 2
+            k = min(max(prog_cores, 1), 3)
             pids = [sh.start('primes 50000000') for _ in range(k)]
             t0 = time.time()
             seen = set()
@@ -849,19 +881,20 @@ def part_smp(img, out):
             log = sh.log(200)
             at = log.find("spawned 'primes' pid=%d " % pids[0]) if pids[0] else -1
             ms = [int(x) for x in re.findall(r'primes up to 50000000 in (\d+) ms', log[at:])] if at >= 0 else []
-            lines.append('INFO %d cores: primes 20M alone %s ms; %d x primes 50M at once: %s ms each, %.1f s in all; seen on cores %s'
+            lines.append('INFO %d cores: primes 50M alone %s ms; %d x primes 50M at once: %s ms each, %.1f s in all; seen on cores %s'
                          % (run, solo[-1] if solo else '?', k, ms, wall, sorted(seen)))
             print(lines[-1], flush=True)
             ok(all(pids) and all(h == 'exited (0)' for h in hows) and len(ms) == k,
                '%d cores: %d programs at once, each ends with its answer' % (run, k), (hows, ms))
             if run > 1:
-                ok(len(seen) >= k and 0 not in seen, '%d cores: the %d programs ran on %d different cores other than 0 (%s)'
-                   % (run, k, len(seen), sorted(seen)), sorted(seen))
+                ok(len(seen) >= k and 0 not in seen and (run < 3 or 1 not in seen),
+                   '%d cores: the %d programs ran on %d different cores, none on core 0%s (%s)'
+                   % (run, k, len(seen), ' or the network\'s core 1' if run >= 3 else '', sorted(seen)), sorted(seen))
             if run >= 4:
                 # more programs than cores: a core that runs dry takes over
                 # one waiting for a busy core (work stealing)
                 before = sum(int(x) for x in re.findall(r'took over (\d+)', sh.run('cpu')))
-                m = min(2 * (run - 1) + 1, 9)     # (the log shows 200 lines: about 16 a program)
+                m = min(2 * prog_cores + 1, 9)    # (the log shows 200 lines: about 16 a program)
                 pids = [sh.start('primes 20000000') for _ in range(m)]
                 hows = [sh.ended('primes', p, 900)[0] for p in pids]
                 after = sum(int(x) for x in re.findall(r'took over (\d+)', sh.run('cpu')))
@@ -870,16 +903,20 @@ def part_smp(img, out):
                 right = len(re.findall(r'1270607 primes up to 20000000', log[at:])) if at >= 0 else 0
                 ok(all(pids) and all(h == 'exited (0)' for h in hows) and right >= m and after > before,
                    '%d cores: %d programs on %d cores all end right; idle cores took over %d waiting ones'
-                   % (run, m, run - 1, after - before), (hows, right, before, after))
+                   % (run, m, prog_cores, after - before), (hows, right, before, after))
             pid = sh.start('crashme null')
             how, log = sh.ended('crashme', pid, 60)
             where = re.findall(r'\[exception\] vec=14 \(Page fault\) err=0x\w+ on core (\d+)', log)
             ok(how == 'terminated: Page fault' and where and (int(where[-1]) >= 1 if run > 1 else where[-1] == '0'),
                '%d cores: a program that crashes on %s is ended, the system goes on' % (run, 'another core' if run > 1 else 'core 0'), (how, where))
             pid = sh.start('crashme loop')
-            time.sleep(1)
-            got = sh.run('cpu')
-            spun = re.findall(r'core (\d+)\s+APIC id \d+.*now: p:crashme', got)
+            spun = []
+            for _ in range(8 if run > 1 else 1):        # (it shares its core with the network's task at 2 cores)
+                time.sleep(0.5)
+                got = sh.run('cpu')
+                spun = re.findall(r'core (\d+)\s+APIC id \d+.*now: p:crashme', got)
+                if spun:
+                    break
             got = sh.run('kill %d' % pid)
             how, _ = sh.ended('crashme', pid, 60)
             reaped = "reaped 'crashme' pid=%d" % pid in sh.log_wait("reaped 'crashme' pid=%d" % pid, 30)
@@ -916,6 +953,29 @@ def part_smp(img, out):
                 sh = Shell(t, 'Oliver', 'secret')
                 got = sh.run('cpu cores 9')
                 ok('usage' in got, 'cpu cores 9 is refused (1..8 or all)', got)
+                # v5.6 Phase 4: net=0 keeps the network on core 0 (and the cores setting stays)
+                ok('saved' in sh.run('cpu net off'), 'cpu net off (from the next start)')
+                sh.signout()
+                vm.stop()
+                vm, t, _ = boot(img, out, 'smp4', '', '', smp=4, fresh=False)
+                sl = vm.serial()
+                sh = Shell(t, 'Oliver', 'secret')
+                got = sh.run('cpu')
+                ok('[smp] 4 cores running' in sl and 'cpu.cfg: net=0, the network stays on core 0' in sl and 'network: on core 0' in got,
+                   'after a restart with net=0: 4 cores, the network on core 0', [l for l in (sl + got).splitlines() if 'net' in l][:6])
+                ok('saved' in sh.run('cpu net on'), 'cpu net on')
+                # ioapic=off: the 8259 PIC again; the network still on core 1
+                ok('saved' in sh.run('cpu ioapic off'), 'cpu ioapic off (from the next start)')
+                sh.signout()
+                vm.stop()
+                vm, t, _ = boot(img, out, 'smp4', '', '', smp=4, fresh=False)
+                sl = vm.serial()
+                sh = Shell(t, 'Oliver', 'secret')
+                got = sh.run('cpu')
+                ok('ioapic=off, the devices\' interrupts stay on the 8259 PIC' in sl and 'the network runs on core 1' in sl
+                   and 'interrupts: the 8259 PIC' in got and re.search(r'network code off its core: 0\b', got) is not None,
+                   'after a restart with ioapic=off: the 8259 PIC, the network on core 1', [l for l in (sl + got).splitlines() if 'ioapic' in l or 'network' in l or 'interrupts' in l][:6])
+                ok('saved' in sh.run('cpu ioapic on'), 'cpu ioapic on')
             sh.signout()
         finally:
             vm.stop()

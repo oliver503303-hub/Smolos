@@ -17,6 +17,9 @@
 
 #include "kernel.h"
 #include "io.h"
+#include "spinlock.h"
+#include "smolos/abi.h"
+#include "socket.h"
 
 // isr_frame_t now lives in kernel.h so panic.c can render the saved
 // register state from a faulting frame.
@@ -46,6 +49,30 @@ static int is_critical_task(const char *name) {
     return 0;
 }
 
+#ifdef SERVER_BUILD
+// v5.6 Phase 4: where a program's system call runs. Its socket calls on
+// the network's own core (net_own.h), everything else on core 0 (the
+// kernel: files, processes, accounts, the screen). close, read and write
+// go to the network's core when the descriptor is a socket.
+static int syscall_core(isr_frame_t *f) {
+    int n = net_core();
+    if (!n) return 0;
+    switch (f->rax) {
+    case SYS_SOCKET: case SYS_LISTEN: case SYS_ACCEPT: case SYS_CONNECT: case SYS_SEND: case SYS_RECV:
+    case SYS_SENDTO: case SYS_RECVFROM: case SYS_RESOLVE: case SYS_NETINFO: case SYS_POLL:
+        return n;
+    case SYS_CLOSE: case SYS_PREAD: case SYS_PWRITE: {
+        if (f->rax == SYS_PWRITE && (f->rdi == 1 || f->rdi == 2)) return 0;   // the console
+        proc_t *p = (proc_t *)task_get_proc(task_current());
+        int h = p ? proc_fd_handle(p, (int)f->rdi) : -1;            // (its own table: only its calls change it)
+        return h >= SOCK_FD_BASE ? n : 0;
+    }
+    default:
+        return 0;
+    }
+}
+#endif
+
 void isr_dispatch(isr_frame_t *f) {
     if (f->vector == 0x80) {
 #ifdef SERVER_BUILD
@@ -53,17 +80,17 @@ void isr_dispatch(isr_frame_t *f) {
         // docs/SERVER_V56_PLAN.md): a program on another core moves there
         // for its system call and back to its own core before it returns
         // to the program. The call's frame is on the task's own stack,
-        // which moves with it.
-        int away = cpu_id() != 0;
-        if (away) task_hop(0);
-        // v5.6 Phase 4: the call must run on the core chosen for it (so
-        // far always core 0). A hop that left it elsewhere is a bug, and
-        // the call would run kernel code where it may not.
-        if (cpu_id() != 0) panic("system call on the wrong core");
+        // which moves with it. Phase 4: socket calls go to the network's
+        // core instead (syscall_core). A hop that left the call elsewhere
+        // is a bug, and the call would run kernel code where it may not.
+        int dest = syscall_core(f);
+        if (cpu_id() != dest) task_hop(dest);
+        if (cpu_id() != dest) panic("system call on the wrong core");
 #endif
         syscall_dispatch(f);
 #ifdef SERVER_BUILD
-        if (away) task_hop(task_home(task_current()));
+        int home = task_home(task_current());
+        if (cpu_id() != home) task_hop(home);
 #endif
         return;
     }
@@ -93,7 +120,16 @@ void isr_dispatch(isr_frame_t *f) {
     // printed: the core may hold the kernel log's lock at that moment (the
     // report writes without it) and would otherwise panic with the wrong
     // reason. The report shows the same registers.
-    if (f->vector == 2 || (core != 0 && !from_user)) panic_from_exception(f, __FILE__, __LINE__, name);
+    if (f->vector == 2) panic_from_exception(f, __FILE__, __LINE__, name);
+    // v5.6 Phase 4: kernel code that could have moved (a program's socket
+    // call on the network's core: interrupts on, no spinlock held, not a
+    // core's idle task) is dealt with on core 0 as v5.5 did (it ends the
+    // program); any other still goes straight to the panic report
+    if (core != 0 && !from_user) {
+        task_t *ct = task_current();
+        if (!(f->rflags & 0x200) || spin_held_here() || !ct || task_is_idle(ct))
+            panic_from_exception(f, __FILE__, __LINE__, name);
+    }
     // Phase 3: a program's fault on another core is dealt with on core 0,
     // where the process layer runs (it ends the program)
     if (core != 0) task_hop(0);

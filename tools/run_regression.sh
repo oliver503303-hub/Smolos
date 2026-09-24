@@ -47,7 +47,7 @@ result() {   # suite PASS|FAIL reason
     printf '%-9s %s %s\n' "$1" "$2" "$3" | tee -a "$OUT/summary.txt"
 }
 kernel_ok() {   # serial log free of kernel faults
-    ! grep -qE "KERNEL PANIC|panic:|\[fault\] kernel|double fault|triple" "$1"
+    ! grep -qE "KERNEL PANIC|panic:|\[fault\] kernel|double fault|triple|\[net\] BUG" "$1"
 }
 run() {   # suite image script [driver args...]
     local s=$1 img=$2 script=$3; shift 3

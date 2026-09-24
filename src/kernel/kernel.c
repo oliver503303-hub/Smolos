@@ -353,8 +353,10 @@ void kmain(boot_info_t *bi) {
     if (!task_spawn_kernel("wm", wm_main_task, (void *)g_user))
         panic("boot: cannot spawn wm task");
 #endif
-    if (net_present() && !task_spawn_kernel("net", net_task, 0))
-        kprintf("[boot] warning: net task spawn failed, continuing offline\n");
+    // v5.6 Phase 4: on the network's own core when it has one (srv_smp.c)
+    task_t *nt = net_present() ? task_spawn_kernel_on("net", net_task, 0, net_core()) : 0;
+    if (net_present() && !nt) kprintf("[boot] warning: net task spawn failed, continuing offline\n");
+    net_set_task(nt);
 #endif
     sched_start();
 }
@@ -368,7 +370,10 @@ void net_task(void *arg) {
     for (;;) {
         net_poll();
         net_proto_tick();
-        task_sleep_ms(20);
+        // v5.6 Phase 4: on its own core it naps until the card's interrupt
+        // (or a packet to itself) wakes it, 20 ms at most
+        if (net_core()) net_wait(20);
+        else task_sleep_ms(20);
     }
 }
 

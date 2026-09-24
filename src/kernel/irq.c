@@ -16,6 +16,14 @@ static inline uint8_t pic_isr(int slave) {
     return inb(cmd);
 }
 
+#ifdef SERVER_BUILD
+// v5.6 Phase 4: interrupts taken, per core and line (each core counts its
+// own row; `cpu` shows them)
+extern volatile int g_ioapic_on;
+static volatile uint64_t g_irqs[SMP_MAX][16];
+uint64_t irq_count(int core, int irq) { return core >= 0 && core < SMP_MAX && irq >= 0 && irq < 16 ? g_irqs[core][irq] : 0; }
+#endif
+
 void irq_dispatch(isr_frame_t *f) {
     uint8_t irq = (uint8_t)(f->vector - 32);
 
@@ -23,8 +31,17 @@ void irq_dispatch(isr_frame_t *f) {
     // without latching it. The in-service bit is clear in that case and
     // we must NOT send the EOI that a real IRQ7/15 would get (a spurious
     // IRQ15 still needs the master's EOI for the cascade line).
+    // (v5.6: only while the 8259 delivers)
+#ifdef SERVER_BUILD
+    if (!g_ioapic_on) {
+#endif
     if (irq == 7 && !(pic_isr(0) & 0x80)) return;
     if (irq == 15 && !(pic_isr(1) & 0x80)) { outb(0x20, 0x20); return; }
+#ifdef SERVER_BUILD
+    }
+    int me = cpu_id();
+    if (me < SMP_MAX && irq < 16) g_irqs[me][irq]++;
+#endif
 
     rand_add_irq(irq);          // v5.1: interrupt timing feeds the entropy pool
 #ifndef PIHOLE_BUILD
@@ -57,4 +74,9 @@ void irq_dispatch(isr_frame_t *f) {
             break;
     }
     pic_send_eoi(irq);
+#ifdef SERVER_BUILD
+    // v5.6 Phase 4: on another core (the network card's line on the
+    // network's core) run what the interrupt woke now, not at the next tick
+    if (me != 0) sched_preempt();
+#endif
 }

@@ -27,6 +27,12 @@ int  net_link_up(void);
 int  net_irq(void);                        // v5.6: the card's interrupt line, -1 without a card
 void net_irq_handler(void);                // called from irq.c on that line only
 void net_poll(void);                       // drain RX ring + run protocols
+// v5.6 Phase 4: the net task (kernel.c) on the network's own core naps
+// in net_wait(); net_kick() (the card's interrupt, a packet to itself)
+// wakes it at once
+void net_set_task(task_t *t);
+void net_kick(void);
+void net_wait(uint32_t ms);
 
 // ----- Protocol layer -----
 void     net_proto_init(void);             // call after net_init

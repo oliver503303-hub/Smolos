@@ -18,6 +18,7 @@
 // to keep the code dependency-free.
 
 #include "kernel.h"
+#include "net_own.h"          // v5.6 Phase 4: the gates to the network's core
 #include "net.h"
 
 // v5.0: provided by socket.c / tcp.c / services.c in the desktop flavour;
@@ -327,6 +328,9 @@ static int loopback_queue(uint8_t *buf, uint32_t len) {
     g_loop[slot].len = len;
     g_loop_count++;
     irq_restore(irq);
+#if defined(SERVER_BUILD) && !defined(HOST_FUZZ)
+    net_kick();                         // v5.6 Phase 4: the net task delivers it soon
+#endif
     return 0;
 }
 static void loopback_drain(void) {
@@ -424,6 +428,7 @@ static void handle_icmp(const ip_hdr_t *ip, const uint8_t *payload, uint32_t ple
 // ---------- UDP ----------
 int net_send_udp(uint32_t dst_ip, uint16_t src_port, uint16_t dst_port,
                  const void *data, uint16_t len) {
+    NET_GATE(int, net_send_udp(dst_ip, src_port, dst_port, data, len));
     if (len > 1400) return -1;
     if (!g_ip) return -1;
     uint8_t buf[14 + 20 + 8 + 1400];
@@ -566,6 +571,7 @@ static void handle_arp(const uint8_t *frame, uint32_t flen) {
 }
 
 void net_proto_rx(const uint8_t *frame, uint32_t len) {
+    NET_OWNED();
     if (len < sizeof(eth_hdr_t)) return;
     const eth_hdr_t *e = (const eth_hdr_t *)frame;
     uint16_t et = ntohs(e->ethertype);
@@ -931,6 +937,7 @@ const char *net_status_str(void) {
 #ifndef PIHOLE_BUILD
 // v5.5 (netcfg.c): ip 0 = back to DHCP.
 void net_set_fixed(uint32_t ip, uint32_t mask, uint32_t gw, uint32_t dns) {
+    NET_GATE_V(net_set_fixed(ip, mask, gw, dns));
     uint64_t fl = irq_save_cli();
     for (int i = 0; i < ARP_N; i++) g_arp[i].valid = 0;
     if (ip) {
@@ -947,6 +954,7 @@ void net_set_fixed(uint32_t ip, uint32_t mask, uint32_t gw, uint32_t dns) {
     irq_restore(fl);
 }
 void net_set_fallback(uint32_t ip, uint32_t mask, uint32_t after_secs) {
+    NET_GATE_V(net_set_fallback(ip, mask, after_secs));
     uint64_t fl = irq_save_cli();
     if (g_on_fallback && (ip != g_fb_ip || mask != g_fb_mask)) {   // move to the new one (or none)
         g_ip = ip; g_netmask = mask;
@@ -964,6 +972,7 @@ uint32_t net_addr_source(void) {
 
 // v5.5: one UDP datagram to a multicast group (mDNS), TTL 255 as RFC 6762 asks.
 int net_send_udp_mcast(uint32_t group, uint16_t sport, uint16_t dport, const void *data, uint16_t len) {
+    NET_GATE(int, net_send_udp_mcast(group, sport, dport, data, len));
     if (len > 1400 || !g_ip || !net_present()) return -1;
     uint8_t buf[14 + 20 + 8 + 1400];
     uint8_t mac[6] = { 0x01, 0x00, 0x5E, (uint8_t)((group >> 16) & 0x7F), (uint8_t)(group >> 8), (uint8_t)group };
@@ -986,6 +995,7 @@ int net_send_udp_mcast(uint32_t group, uint16_t sport, uint16_t dport, const voi
 #endif
 
 int net_ping(uint32_t dest_ip) {
+    NET_GATE(int, net_ping(dest_ip));
     if (!net_present() || !net_link_up() || !g_ip) return 0;
     if (dest_ip == 0 || dest_ip == 0xFFFFFFFF || (dest_ip >> 28) >= 0xE) return 0;
     uint64_t fl = irq_save_cli();          // net task may be mid-reply
@@ -1025,6 +1035,7 @@ static int host_name_ok(const char *host) {
 }
 
 int net_resolve(const char *host, uint32_t *out) {
+    NET_GATE(int, net_resolve(host, out));
     // Already an IP literal?
     if (net_parse_ip(host, out)) return 1;
     // Names longer than our query buffer used to be truncated for the
@@ -1068,6 +1079,7 @@ void net_proto_init(void) {
 }
 
 void net_proto_tick(void) {
+    NET_OWNED();
     loopback_drain();
     if (!net_present()) return;
     if (tcp_tick) tcp_tick();                 // v5.0: retransmits, TIME_WAIT (desktop flavour)
