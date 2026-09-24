@@ -221,6 +221,9 @@ void kmain(boot_info_t *bi) {
     vfs_grow_recover();
 #endif
     fs_init();
+#ifdef SERVER_BUILD
+    ata_apply_config();                 // v5.6 Phase 6: C:\system\disk.cfg (mult=off, io32=off)
+#endif
 
 #ifndef PIHOLE_BUILD
     // v5.4: the accounts (C:\system\users.cfg; upgraded from setup.cfg on

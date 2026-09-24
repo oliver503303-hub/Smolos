@@ -35,6 +35,22 @@ static inline void outl(uint16_t port, uint32_t v) {
     __asm__ __volatile__("outl %0, %1" : : "a"(v), "Nd"(port));
 }
 
+// v5.6 Phase 6: n words (w) or n 32-bit words (l) from a port into buf,
+// or from buf out to a port, with one string instruction (the direction
+// flag is clear in the kernel: isr_stubs.asm)
+static inline void insw(uint16_t port, void *buf, uint64_t n) {
+    __asm__ __volatile__("rep insw" : "+D"(buf), "+c"(n) : "d"(port) : "memory");
+}
+static inline void insl(uint16_t port, void *buf, uint64_t n) {
+    __asm__ __volatile__("rep insl" : "+D"(buf), "+c"(n) : "d"(port) : "memory");
+}
+static inline void outsw(uint16_t port, const void *buf, uint64_t n) {
+    __asm__ __volatile__("rep outsw" : "+S"(buf), "+c"(n) : "d"(port) : "memory");
+}
+static inline void outsl(uint16_t port, const void *buf, uint64_t n) {
+    __asm__ __volatile__("rep outsl" : "+S"(buf), "+c"(n) : "d"(port) : "memory");
+}
+
 static inline void io_wait(void) {
     outb(0x80, 0);
 }

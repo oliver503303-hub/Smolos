@@ -351,4 +351,9 @@ void disk_cmd(cmd_ctx_t *c, int argc, char **argv) {
     ksnprintf(b, sizeof(b), "grow_to=%lu", (unsigned long)(ok ? (uint64_t)(disk_last - lba) * 512 : 0)); cmd_out(c, b);
     ksnprintf(b, sizeof(b), "grow_pending=%d", vfs_stat(GROW_FLAG, &st) == 0); cmd_out(c, b);
     ksnprintf(b, sizeof(b), "volume=%s", vfs_volume_name()); cmd_out(c, b);
+#ifdef SERVER_BUILD
+    char m[140];                                    // v5.6 Phase 6: how the disk is driven (ata.c)
+    ata_mode(m, sizeof(m));
+    ksnprintf(b, sizeof(b), "mode=%s", m); cmd_out(c, b);
+#endif
 }

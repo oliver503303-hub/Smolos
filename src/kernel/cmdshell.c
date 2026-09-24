@@ -237,6 +237,10 @@ static void disk_stats(cmd_ctx_t *c) {
     ata_stats_t s;
     ata_stats(&s);
     uint64_t khz = smp_tsc_khz();
+    char m[140];
+    ata_mode(m, sizeof(m));                         // (step 2: how the disk is driven)
+    ksnprintf(b, sizeof(b), "the disk: %s", m);
+    cmd_out(c, b);
     if (khz) ksnprintf(b, sizeof(b), "disk commands since the start (timed with the TSC, %lu MHz):", (unsigned long)(khz / 1000));
     else ksnprintf(b, sizeof(b), "disk commands since the start (the TSC's rate is not known yet: no times):");
     cmd_out(c, b);
@@ -255,7 +259,7 @@ static void disk_stats(cmd_ctx_t *c) {
     for (int k = 0; k < 2; k++) {
         int p = ksnprintf(b, sizeof(b), "  %s by sectors a command:", k ? "writes" : "reads ");
         for (int i = 0; i < ATA_ST_SIZES; i++) {
-            uint32_t lo = 1u << i, hi = i == ATA_ST_SIZES - 1 ? 255 : (2u << i) - 1;
+            uint32_t lo = 1u << i, hi = i == ATA_ST_SIZES - 1 ? ATA_MAX_SECTORS : (2u << i) - 1;
             if (lo == hi) p += ksnprintf(b + p, sizeof(b) - p, " %u: %lu", lo, (unsigned long)s.sizes[k][i]);
             else p += ksnprintf(b + p, sizeof(b) - p, " %u-%u: %lu", lo, hi, (unsigned long)s.sizes[k][i]);
         }

@@ -496,14 +496,22 @@ void        ata_init(void);
 int         ata_present(void);
 uint32_t    ata_total_sectors(void);
 const char *ata_model(void);
+// v5.6 Phase 6: a command carries at most ATA_MAX_SECTORS (callers split);
+// every write is followed by a flush, except ata_write_sectors_noflush
+// (swap only), which leaves the flush to ata_flush
+#define ATA_MAX_SECTORS 128
 int         ata_read_sectors(uint32_t lba, uint32_t count, void *buf);
 int         ata_write_sectors(uint32_t lba, uint32_t count, const void *buf);
+int         ata_write_sectors_noflush(uint32_t lba, uint32_t count, const void *buf);
+int         ata_flush(void);
+void        ata_mode(char *out, int cap);      // how the disk is driven, in one line (`disk`, `disk stats`)
+void        ata_apply_config(void);            // C:\system\disk.cfg, once C: is up (Server Edition)
 void        ata_lock_external(void);
 void        ata_unlock_external(void);
 // v5.6 Phase 6: what the disk did since the start (Server Edition; all
 // zero in the other editions), for `disk stats` and `disk bench`
 enum { ATA_ST_READ, ATA_ST_WRITE, ATA_ST_FLUSH, ATA_ST_KINDS };
-#define ATA_ST_SIZES 8                      // sectors a command: 1, 2-3, 4-7, ..., 128-255
+#define ATA_ST_SIZES 8                      // sectors a command: 1, 2-3, 4-7, ..., 64-127, 128
 typedef struct {
     uint64_t cmds[ATA_ST_KINDS];            // commands that worked, of each kind
     uint64_t sectors[ATA_ST_KINDS];

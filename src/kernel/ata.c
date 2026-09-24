@@ -15,6 +15,9 @@
 
 #include "kernel.h"
 #include "io.h"
+#ifdef SERVER_BUILD
+#include "vfs.h"
+#endif
 
 #define ATA_PRI_DATA       0x1F0
 #define ATA_PRI_ERR        0x1F1
@@ -34,12 +37,30 @@
 
 #define ATA_CMD_READ_PIO   0x20
 #define ATA_CMD_WRITE_PIO  0x30
+#define ATA_CMD_READ_MULT  0xC4
+#define ATA_CMD_WRITE_MULT 0xC5
+#define ATA_CMD_SET_MULT   0xC6
 #define ATA_CMD_CACHE_FLUSH 0xE7
 #define ATA_CMD_IDENTIFY   0xEC
 
 static int g_present = 0;
 static uint32_t g_sectors = 0;
 static char g_model[41];
+
+// v5.6 Phase 6: faster programmed I/O. READ/WRITE MULTIPLE move g_mult
+// sectors per data request (QEMU then makes one request to its disk file
+// per block, not per sector), and the data port is read and written 4
+// bytes at a time with one string instruction (g_io32), not 2 bytes in a
+// loop. The boot checks both against the old way (a read of the first
+// sectors, compared); C:\system\disk.cfg can turn either off (mult=off,
+// io32=off). The flush after every write stays.
+static uint32_t g_mult;                     // sectors a block with READ/WRITE MULTIPLE; 0 = off
+static int      g_mult_set;                 // the disk has that setting now (a reset may undo it)
+static int      g_io32;                     // 32-bit transfers
+static int      g_flush_ok = 1;             // FLUSH CACHE (IDENTIFY word 83 may say the disk has none)
+static uint16_t g_w47, g_w49, g_w83, g_w88; // what IDENTIFY said: multiple, capabilities, command sets, UDMA
+static const char *g_mult_why = "not checked yet", *g_io32_why = "not checked yet";   // why a mode is off
+static void ata_fast_setup(const uint16_t *id);
 
 #ifdef SERVER_BUILD
 // v5.6 Phase 6, measured before anything changes (`disk stats`, `disk
@@ -85,6 +106,7 @@ static void ata_abort(void) {
     ata_io_wait();
     outb(ATA_PRI_CTL, 0x02);                // nIEN=1, SRST=0
     ata_io_wait();
+    g_mult_set = 0;                         // v5.6 Phase 6: a disk may forget SET MULTIPLE at a reset
 }
 
 // PIT-bounded poll. `timeout_ms` is the wall-clock limit. A bounded spin:
@@ -127,6 +149,65 @@ static int ata_poll_ready(int check_drq) {
     // 5 second wall-clock cap. Plenty for any real disk; bounded
     // enough that a totally hung controller doesn't take down the FS.
     return ata_poll_ready_t(check_drq, 5000);
+}
+
+// v5.6 Phase 6: a command written while the disk is busy is ignored, so
+// the disk must be idle first (after a reset it may be busy a while).
+static int ata_wait_idle(void) {
+    uint64_t deadline = pit_ticks() + 500;          // 5 s @ 100 Hz
+    for (uint64_t iter = 0; ; iter++) {
+        uint8_t s = inb(ATA_PRI_STATUS);
+        if (s == 0xFF) return -1;                   // device went away
+        if (!(s & ATA_SR_BSY)) return 0;
+        if (pit_ticks() >= deadline || iter > 20000000ULL) { ata_abort(); return -1; }
+        __asm__ __volatile__("pause");
+    }
+}
+
+// the registers of a command (count 1..ATA_MAX_SECTORS), then the command
+static int ata_cmd(uint32_t lba, uint32_t count, uint8_t cmd) {
+    if (ata_wait_idle() < 0) return -1;
+    outb(ATA_PRI_DRIVE, 0xE0 | ((lba >> 24) & 0x0F));
+    ata_io_wait();
+    outb(ATA_PRI_SECCOUNT, (uint8_t)count);
+    outb(ATA_PRI_LBA0,  (uint8_t)( lba        & 0xFF));
+    outb(ATA_PRI_LBA1,  (uint8_t)((lba >> 8)  & 0xFF));
+    outb(ATA_PRI_LBA2,  (uint8_t)((lba >> 16) & 0xFF));
+    outb(ATA_PRI_CMD,   cmd);
+    return 0;
+}
+
+// SET MULTIPLE MODE: n sectors a block from now on
+static int ata_set_mult(uint32_t n) {
+    if (ata_cmd(0, n, ATA_CMD_SET_MULT) < 0) return -1;
+    return ata_poll_ready(0);
+}
+
+// the sectors each data request of the next command carries: g_mult with
+// READ/WRITE MULTIPLE, else 1. A reset may have undone the setting: it is
+// sent again first (and if the disk refuses it now, multiple mode goes).
+static uint32_t ata_block(void) {
+    if (!g_mult) return 1;
+    if (!g_mult_set) {
+        if (ata_set_mult(g_mult) < 0) {
+            g_mult = 0;
+            g_mult_why = "the disk refused SET MULTIPLE after a reset";
+            kprintf("[ata] %s: one sector a block from now on\n", g_mult_why);
+            return 1;
+        }
+        g_mult_set = 1;
+    }
+    return g_mult;
+}
+
+// one data request's sectors through the data port
+static void ata_pio_in(void *buf, uint32_t sectors) {
+    if (g_io32) insl(ATA_PRI_DATA, buf, (uint64_t)sectors * 128);
+    else        insw(ATA_PRI_DATA, buf, (uint64_t)sectors * 256);
+}
+static void ata_pio_out(const void *buf, uint32_t sectors) {
+    if (g_io32) outsl(ATA_PRI_DATA, buf, (uint64_t)sectors * 128);
+    else        outsw(ATA_PRI_DATA, buf, (uint64_t)sectors * 256);
 }
 
 // Single-owner guard: two tasks interleaving outb()s on 0x1F0..0x1F7
@@ -243,27 +324,27 @@ void ata_stats(ata_stats_t *out) {
 #endif
 }
 
+// v5.6 Phase 6: a data request is a block of ata_block() sectors (READ
+// MULTIPLE) or one sector (READ SECTORS), moved with one string
+// instruction; at the end the disk must say it is done, without an error.
 static int ata_read_locked(uint32_t lba, uint32_t count, void *buf) {
     uint64_t t0 = st_now();
-    outb(ATA_PRI_DRIVE, 0xE0 | ((lba >> 24) & 0x0F));
-    ata_io_wait();
-    outb(ATA_PRI_SECCOUNT, (uint8_t)count);
-    outb(ATA_PRI_LBA0,  (uint8_t)( lba        & 0xFF));
-    outb(ATA_PRI_LBA1,  (uint8_t)((lba >> 8)  & 0xFF));
-    outb(ATA_PRI_LBA2,  (uint8_t)((lba >> 16) & 0xFF));
-    outb(ATA_PRI_CMD,   ATA_CMD_READ_PIO);
-
-    uint16_t *out = (uint16_t *)buf;
-    for (uint32_t s = 0; s < count; s++) {
+    uint32_t blk = ata_block();
+    if (ata_cmd(lba, count, blk > 1 ? ATA_CMD_READ_MULT : ATA_CMD_READ_PIO) < 0) return -1;
+    uint8_t *out = (uint8_t *)buf;
+    for (uint32_t s = 0; s < count; ) {
+        uint32_t k = count - s < blk ? count - s : blk;
         if (ata_poll_ready(1) < 0) return -1;
-        for (int i = 0; i < 256; i++) out[s * 256 + i] = inw(ATA_PRI_DATA);
+        ata_pio_in(out + (uint64_t)s * 512, k);
+        s += k;
     }
+    if (ata_poll_ready(0) < 0) return -1;
     st_note(ATA_ST_READ, count, t0, st_now());
     return (int)count;
 }
 
 int ata_read_sectors(uint32_t lba, uint32_t count, void *buf) {
-    if (!g_present || !buf || count == 0 || count > 255) return -1;
+    if (!g_present || !buf || count == 0 || count > ATA_MAX_SECTORS) return -1;
     // LBA28 covers 0..2^28-1. Reject anything past that — the drive
     // would silently use only the bottom 28 bits and read the wrong
     // sector. Real LBA48 support would require different opcodes.
@@ -279,44 +360,64 @@ int ata_read_sectors(uint32_t lba, uint32_t count, void *buf) {
     return r;
 }
 
-static int ata_write_locked(uint32_t lba, uint32_t count, const void *buf) {
-    uint64_t t0 = st_now();
-    outb(ATA_PRI_DRIVE, 0xE0 | ((lba >> 24) & 0x0F));
-    ata_io_wait();
-    outb(ATA_PRI_SECCOUNT, (uint8_t)count);
-    outb(ATA_PRI_LBA0,  (uint8_t)( lba        & 0xFF));
-    outb(ATA_PRI_LBA1,  (uint8_t)((lba >> 8)  & 0xFF));
-    outb(ATA_PRI_LBA2,  (uint8_t)((lba >> 16) & 0xFF));
-    outb(ATA_PRI_CMD,   ATA_CMD_WRITE_PIO);
-
-    const uint16_t *in = (const uint16_t *)buf;
-    for (uint32_t s = 0; s < count; s++) {
-        if (ata_poll_ready(1) < 0) return -1;
-        for (int i = 0; i < 256; i++) {
-            outw(ATA_PRI_DATA, in[s * 256 + i]);
-            // ATA spec: short pause between writes
-            __asm__ __volatile__("nop");
-        }
-    }
+// FLUSH CACHE: what the disk has taken is on its medium when this returns
+// (the ATA standard gives a flush up to 30 s)
+static int ata_flush_locked(void) {
+    if (!g_flush_ok) return 0;                      // (IDENTIFY: no write cache to flush)
     uint64_t t1 = st_now();
-    st_note(ATA_ST_WRITE, count, t0, t1);
+    if (ata_wait_idle() < 0) return -1;
     outb(ATA_PRI_CMD, ATA_CMD_CACHE_FLUSH);
-    if (ata_poll_ready(0) < 0) return -1;
+    if (ata_poll_ready_t(0, 30000) < 0) return -1;
     st_note(ATA_ST_FLUSH, 0, t1, st_now());
+    return 0;
+}
+
+// v5.6 Phase 6: the blocks as for a read; after the last one the disk
+// writes it and is busy meanwhile, and a command sent then is ignored: so
+// the flush waits for that. (Before, the flush went at once, and QEMU's
+// IDE disk dropped it whenever that last write was still under way.)
+static int ata_write_locked(uint32_t lba, uint32_t count, const void *buf, int flush) {
+    uint64_t t0 = st_now();
+    uint32_t blk = ata_block();
+    if (ata_cmd(lba, count, blk > 1 ? ATA_CMD_WRITE_MULT : ATA_CMD_WRITE_PIO) < 0) return -1;
+    const uint8_t *in = (const uint8_t *)buf;
+    for (uint32_t s = 0; s < count; ) {
+        uint32_t k = count - s < blk ? count - s : blk;
+        if (ata_poll_ready(1) < 0) return -1;
+        ata_pio_out(in + (uint64_t)s * 512, k);
+        s += k;
+    }
+    if (ata_poll_ready(0) < 0) return -1;           // the last block written, no error
+    st_note(ATA_ST_WRITE, count, t0, st_now());
+    if (flush && ata_flush_locked() < 0) return -1;
     return (int)count;
 }
 
-int ata_write_sectors(uint32_t lba, uint32_t count, const void *buf) {
-    if (!g_present || !buf || count == 0 || count > 255) return -1;
+static int ata_write(uint32_t lba, uint32_t count, const void *buf, int flush) {
+    if (!g_present || !buf || count == 0 || count > ATA_MAX_SECTORS) return -1;
     if (!range_ok(lba, count)) return -1;
     ata_lock();
-    int r = ata_write_locked(lba, count, buf);
+    int r = ata_write_locked(lba, count, buf, flush);
     if (r < 0) st_error();
     ata_unlock();
 #ifndef PIHOLE_BUILD
     extern void sysstat_disk(int write, uint32_t sectors);
     if (r > 0) sysstat_disk(1, count);
 #endif
+    return r;
+}
+
+int ata_write_sectors(uint32_t lba, uint32_t count, const void *buf) { return ata_write(lba, count, buf, 1); }
+
+// v5.6 Phase 6: a write without its flush (swap only: nothing there has to
+// outlive a power cut), and a flush alone
+int ata_write_sectors_noflush(uint32_t lba, uint32_t count, const void *buf) { return ata_write(lba, count, buf, 0); }
+int ata_flush(void) {
+    if (!g_present) return -1;
+    ata_lock();
+    int r = ata_flush_locked();
+    if (r < 0) st_error();
+    ata_unlock();
     return r;
 }
 
@@ -383,4 +484,99 @@ void ata_init(void) {
     g_present = 1;
     kprintf("[ata] primary master: '%s', %u sectors (%u MiB)\n",
             g_model, g_sectors, g_sectors / 2048);
+#ifdef SERVER_BUILD
+    ata_fast_setup(id);                     // (the other editions keep v5.5's one sector a request)
+#else
+    (void)ata_fast_setup;
+#endif
 }
+
+// ---------------------------------------------------------------- v5.6 Phase 6
+// What IDENTIFY says (word 47: READ/WRITE MULTIPLE up to N sectors a
+// block; 49: DMA and LBA; 83: FLUSH CACHE and LBA48, valid when its top
+// two bits are 01; 88: Ultra DMA modes), then the faster ways, each
+// checked against the old one: the first sectors of the disk read with
+// READ SECTORS 2 bytes at a time, then 4 bytes at a time, then with READ
+// MULTIPLE; data that differs turns that way off. Writes use the same
+// ways (the same data port and the same requests the other way round).
+static void ata_fast_setup(const uint16_t *id) {
+    g_w47 = id[47]; g_w49 = id[49]; g_w83 = id[83]; g_w88 = id[88];
+    if ((g_w83 & 0xC000) == 0x4000 && !(g_w83 & (1u << 12))) g_flush_ok = 0;
+    uint32_t most = g_w47 & 0xFF, n = 0;
+    for (uint32_t p = 16; p >= 2 && !n; p >>= 1)    // a power of two (QEMU takes at most 16)
+        if (most >= p) n = p;
+    kprintf("[ata] IDENTIFY: multiple up to %u sectors, %s, %s, flush cache %s, UDMA modes 0x%x\n",
+            most, (g_w49 & (1u << 9)) ? "LBA" : "no LBA", (g_w49 & (1u << 8)) ? "DMA" : "no DMA",
+            g_flush_ok ? "yes" : "no", g_w88 & 0xFF);
+
+    uint32_t secs = g_sectors < 32 ? g_sectors : 32;
+    uint8_t *ref = secs ? (uint8_t *)kmalloc(32 * 512) : 0, *got = secs ? (uint8_t *)kmalloc(32 * 512) : 0;
+    g_io32_why = g_mult_why = "the self-test could not run";
+    if (ref && got && ata_read_locked(0, secs, ref) == (int)secs) {
+        g_io32 = 1;
+        memset(got, 0xA5, secs * 512);
+        if (ata_read_locked(0, secs, got) != (int)secs || memcmp(ref, got, secs * 512)) {
+            g_io32 = 0;
+            g_io32_why = "the self-test read other data 4 bytes at a time";
+        }
+        if (!n) g_mult_why = "the disk has no READ/WRITE MULTIPLE";
+        else if (ata_set_mult(n) < 0) g_mult_why = "the disk refused SET MULTIPLE";
+        else {
+            g_mult = n;
+            g_mult_set = 1;
+            memset(got, 0x5A, secs * 512);
+            if (ata_read_locked(0, secs, got) != (int)secs || memcmp(ref, got, secs * 512)) {
+                g_mult = 0;
+                g_mult_why = "the self-test read other data with READ MULTIPLE";
+            }
+        }
+    }
+    kfree(ref);
+    kfree(got);
+    char b[160];
+    ata_mode(b, sizeof(b));
+    kprintf("[ata] transfers: %s\n", b);
+}
+
+// how the disk is driven now, in one line
+void ata_mode(char *out, int cap) {
+    if (!g_present) { ksnprintf(out, cap, "no disk"); return; }
+    int o = ksnprintf(out, cap, "PIO, ");
+    if (g_io32) o += ksnprintf(out + o, cap - o, "4 bytes at a time, ");
+    else o += ksnprintf(out + o, cap - o, "2 bytes at a time (%s), ", g_io32_why);
+    if (g_mult) o += ksnprintf(out + o, cap - o, "%u sectors a request (READ/WRITE MULTIPLE), ", g_mult);
+    else o += ksnprintf(out + o, cap - o, "1 sector a request (%s), ", g_mult_why);
+    ksnprintf(out + o, cap - o, g_flush_ok ? "a flush after every write" : "no flush (the disk has no write cache)");
+}
+
+#ifdef SERVER_BUILD
+// C:\system\disk.cfg, read once C: is up: "mult=off" and "io32=off" (a line
+// each) turn a faster way off, for a disk that misbehaves with it. It can
+// only turn things off.
+void ata_apply_config(void) {
+    char buf[128];
+    if (!g_present) return;
+    int64_t n = vfs_read_file("/system/disk.cfg", buf, sizeof(buf) - 1);
+    if (n <= 0) return;
+    buf[n] = 0;
+    int mult_off = 0, io32_off = 0;
+    for (char *p = buf; *p; ) {
+        char *e = p;
+        while (*e && *e != '\n') e++;
+        long len = e - p;
+        if (len > 0 && p[len - 1] == '\r') len--;
+        if (len == 8 && !strncmp(p, "mult=off", 8)) mult_off = 1;
+        if (len == 8 && !strncmp(p, "io32=off", 8)) io32_off = 1;
+        p = *e ? e + 1 : e;
+    }
+    ata_lock();
+    if (mult_off && g_mult) { g_mult = 0; g_mult_why = "mult=off in C:\\system\\disk.cfg"; }
+    if (io32_off && g_io32) { g_io32 = 0; g_io32_why = "io32=off in C:\\system\\disk.cfg"; }
+    ata_unlock();
+    if (mult_off || io32_off) {
+        char b[160];
+        ata_mode(b, sizeof(b));
+        kprintf("[ata] disk.cfg: transfers now: %s\n", b);
+    }
+}
+#endif
