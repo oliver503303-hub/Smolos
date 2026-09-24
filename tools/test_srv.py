@@ -914,9 +914,14 @@ def part_smp(img, out):
             pids = [sh.start('primes 50000000') for _ in range(k)]
             t0 = time.time()
             seen = set()
-            for _ in range(4):
-                time.sleep(0.7)
+            # (Phase 7: while they touch their memory for the first time they
+            # wait for core 0, which answers `cpu` meanwhile: look until each
+            # was seen, at most about 15 s)
+            for i in range(24 if run > 1 else 4):
+                time.sleep(0.6)
                 seen |= set(int(x) for x in re.findall(r'core (\d+)\s+APIC id \d+.*now: p:primes', sh.run('cpu')))
+                if run > 1 and len(seen) >= k and i >= 3:
+                    break
             hows = [sh.ended('primes', p, 900)[0] for p in pids]
             wall = time.time() - t0
             log = sh.log(200)

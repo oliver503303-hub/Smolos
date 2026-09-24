@@ -323,6 +323,7 @@ int    task_offload_begin(void);      // move there for pure computation; return
 void   task_offload_end(int back);
 void   task_set_home(task_t *t, int core);
 int    task_home(task_t *t);
+int    task_pinned(task_t *t);             // v5.6 Phase 7: it runs only on its home core
 void   task_rehome(task_t *t, int core);   // v5.6 Phase 5: a new home while it runs (a pin)
 void   task_set_pinned(task_t *t, int on); // v5.6 Phase 5: a pinned program is never borrowed
 void   sched_core_task(int core, char *out, int cap);

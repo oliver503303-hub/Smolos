@@ -146,8 +146,12 @@ void isr_dispatch(isr_frame_t *f) {
         cli();
         if (r == 1) {
             // back to the core it ran on (a fault is not a call: a program
-            // an idle core borrowed stays there, Phase 5)
-            if (cpu_id() != core) task_hop(core);
+            // an idle core borrowed stays there, Phase 5). Phase 7: a
+            // pinned one to its home, which a pin may have changed while
+            // it was here (it stayed on the old core before)
+            task_t *ct = task_current();
+            int back = task_pinned(ct) ? task_home(ct) : core;
+            if (cpu_id() != back) task_hop(back);
             return;
         }
         if (r < 0) {

@@ -1653,11 +1653,22 @@ file sharing, background work, programs). A program's home is chosen once,
 at its start (`sched_place_program(name)`: a pin, else its role, else the
 programs core). An idle core that takes programs may borrow one waiting
 for its busy home core (`t->want`, not `t->home`): the program goes home at
-its next system call, so homes do not drift. A pinned program
+its next system call, so homes do not drift. Phase 7: a program waiting
+for any busy core that runs programs (its home, or the core that borrowed
+it) may be borrowed (`stealable` looks at `target(t)`); before, a borrowed
+program was never offered again, and two borrowed by one core (the second
+taken while the first was on core 0 for its pages) shared it for good
+while other cores sat idle. A program on its way to core 0 or to the
+network's core (a system call there) is never taken. A pinned program
 (`pin.NAME=K`, `t->pinned`) is never borrowed. Kernel cores and reserved
 cores never borrow and never get programs or offloaded work. A pin changes
 at once (`task_rehome`: the running program moves at its next switch or
 system call); cores, reserve, net and ioapic change at the next start.
+Phase 7: after a page fault (dealt with on core 0) a program goes back to
+the core it faulted on, but a pinned one goes to its home (`isr.c`,
+`task_pinned`): a pin that came while the program was on core 0 for a
+page once left it on the old core for good (not borrowable, and its
+faults kept sending it back there).
 `cpu.cfg` is read leniently (a bad line is left out: the file cannot stop
 a start) and written only by `cpu set` and its short forms, all or
 nothing, with defaults left out. Only Administrators change it.

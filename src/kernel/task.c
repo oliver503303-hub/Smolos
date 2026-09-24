@@ -854,6 +854,7 @@ void task_set_home(task_t *t, int core) {
     spin_unlock_irqrestore(&g_sched, fl);
 }
 int task_home(task_t *t) { return t ? t->home : 0; }
+int task_pinned(task_t *t) { return t ? t->pinned : 0; }
 // v5.6 Phase 5: a pinned program runs only on its home core
 void task_set_pinned(task_t *t, int on) {
     if (!t) return;
