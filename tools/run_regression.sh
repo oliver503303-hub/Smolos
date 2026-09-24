@@ -4,7 +4,8 @@
 #   bash tools/run_regression.sh OUTDIR [suite...]
 #
 # Suites: smoke libc proc fs kill mem8g install users net web https
-# webpages pihole server vm lan grow ssh sftp share account browser browser2 (default: all). Each suite gets OUTDIR/<suite>/
+# webpages pihole server vm lan grow vmdesk growdesk upgrade ssh sftp
+# share account browser browser2 (default: all). Each suite gets OUTDIR/<suite>/
 # with screenshots, serial.log, driver.log and host.log; OUTDIR/summary.txt
 # lists PASS / FAIL with the reason. A suite fails when the driver stops
 # on an error (a "wait" that never matched, QMP trouble), when the serial
@@ -13,7 +14,7 @@
 # the rest run in parallel (at most 4 VMs at a time).
 #
 # Needs: qemu-system-x86_64, python3 (Pillow), curl, openssl, smbclient,
-# ssh + sshpass (ssh/share/account).
+# ssh + sshpass (ssh/share/account/vmdesk/growdesk).
 set -u
 top=$(cd "$(dirname "$0")/.." && pwd)
 export SMOLOS_TOP=$top
@@ -21,7 +22,7 @@ OUT=${1:?usage: run_regression.sh OUTDIR [suite...]}
 shift
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
-ALL="smoke libc proc fs kill mem8g install users net web https webpages pihole server vm lan grow ssh sftp share account browser browser2"
+ALL="smoke libc proc fs kill mem8g install users net web https webpages pihole server vm lan grow vmdesk growdesk upgrade ssh sftp share account browser browser2"
 SUITES=${*:-$ALL}
 IMG=$top/build/smolos.img
 ISO=$top/build/smolos.iso
@@ -141,6 +142,35 @@ suite_grow() {
     cat "$OUT"/grow/*/serial.log > "$OUT/grow/serial.log" 2>/dev/null
     if [ $r != 0 ]; then result grow FAIL "$(grep -m1 '^FAIL' "$OUT/grow/checks.txt" 2>/dev/null | cut -c1-150)"; return; fi
     check grow 0 want grow "test_grow: [0-9]* passed, 0 failed" checks.txt
+}
+suite_vmdesk() {
+    # v5.5: the guest agent, the power button and "update" (over SSH) on
+    # the Desktop Edition's image: tools/test_vm.py ... desktop
+    cp "$IMG" "$OUT/vmdesk.img"; mkdir -p "$OUT/vmdesk"
+    python3 "$top/tools/test_vm.py" "$OUT/vmdesk.img" "$OUT/vmdesk" desktop > "$OUT/vmdesk/driver.log" 2>&1; local r=$?
+    cat "$OUT"/vmdesk/*/serial.log > "$OUT/vmdesk/serial.log" 2>/dev/null
+    if [ $r != 0 ]; then result vmdesk FAIL "$(grep -m1 '^FAIL' "$OUT/vmdesk/checks.txt" 2>/dev/null | cut -c1-150)"; return; fi
+    check vmdesk 0 want vmdesk "test_vm: [0-9]* passed, 0 failed" checks.txt
+}
+suite_growdesk() {
+    # v5.5: C: over a bigger disk on the Desktop Edition: never by itself,
+    # "disk grow" + "restart" (over SSH), a power cut: tools/test_grow.py ... desktop
+    mkdir -p "$OUT/growdesk"
+    python3 "$top/tools/test_grow.py" "$IMG" "$OUT/growdesk" desktop > "$OUT/growdesk/driver.log" 2>&1; local r=$?
+    cat "$OUT"/growdesk/*/serial.log > "$OUT/growdesk/serial.log" 2>/dev/null
+    if [ $r != 0 ]; then result growdesk FAIL "$(grep -m1 '^FAIL' "$OUT/growdesk/checks.txt" 2>/dev/null | cut -c1-150)"; return; fi
+    check growdesk 0 want growdesk "test_grow: [0-9]* passed, 0 failed" checks.txt
+}
+suite_upgrade() {
+    # v5.5: a v5.4 disk with accounts and files upgraded with this CD's
+    # Repair; Setup asks for F before formatting a C: with files
+    local old=$top/versions/v5.4/smolos-xp-v5.4.img
+    if [ ! -f "$old" ]; then result upgrade FAIL "versions/v5.4/smolos-xp-v5.4.img missing"; return; fi
+    mkdir -p "$OUT/upgrade"
+    python3 "$top/tools/test_upgrade.py" "$old" "$ISO" "$OUT/upgrade" > "$OUT/upgrade/driver.log" 2>&1; local r=$?
+    cat "$OUT"/upgrade/*/serial.log > "$OUT/upgrade/serial.log" 2>/dev/null
+    if [ $r != 0 ]; then result upgrade FAIL "$(grep -m1 '^FAIL' "$OUT/upgrade/checks.txt" 2>/dev/null | cut -c1-150)"; return; fi
+    check upgrade 0 want upgrade "test_upgrade: [0-9]* passed, 0 failed" checks.txt
 }
 suite_https() {
     cp "$IMG" "$OUT/https.img"
