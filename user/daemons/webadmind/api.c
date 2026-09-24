@@ -523,6 +523,14 @@ static void api_info(conn_t *c, session_t *s) {
     bb_json_ki(&b, "mem_total", (long long)st.mem_total);
     bb_json_ki(&b, "mem_used", (long long)(st.mem_total > st.mem_free ? st.mem_total - st.mem_free : 0));
     bb_json_ki(&b, "heap_used", (long long)st.heap_used);
+    bb_json_ki(&b, "mem_cache", (long long)st.mem_cache);             // v5.6 Phase 6
+    bb_json_ki(&b, "mem_programs", (long long)st.mem_programs);
+    bb_json_ki(&b, "mem_free", (long long)(st.mem_free > st.mem_cache ? st.mem_free - st.mem_cache : 0));
+    bb_json_ki(&b, "swap_total", (long long)st.swap_total);
+    bb_json_ki(&b, "swap_used", (long long)st.swap_used);
+    shell_as(s, "swap", out, sizeof(out));
+    { char *nl = strchr(out, '\n'); if (nl) *nl = 0; }
+    bb_json_kv(&b, "swap_text", strncmp(out, "swap: ", 6) ? "" : out + 6);
     bb_json_ki(&b, "vol_total", (long long)st.vol_total);
     bb_json_ki(&b, "vol_free", (long long)st.vol_free);
     bb_json_ki(&b, "ramdisk", !st.vol_on_disk);

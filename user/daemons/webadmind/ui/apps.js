@@ -280,6 +280,12 @@ CP_PAGES.info = async (m) => {
     Network: () => kvTable([['Status', net.status], ['Address', net.ip], ['Subnet mask', net.mask], ['Gateway', net.gateway], ['DNS server', net.dns],
       ['MAC address', net.mac], ['Settings', net.mode === 'fixed' ? 'Fixed address' : 'DHCP'], ['Fallback address', net.fallback], ['mDNS name', net.mdns === '1' ? net.mdns_name : 'Off'],
       ['Web admin', `http://${net.ip || 'address'}:${i.http_port}  ·  https://${net.ip || 'address'}:${i.https_port}`]]),
+    Memory: () => kvTable([['Memory', fmtBytes(i.mem_total)],               // v5.6 Phase 6
+      ['Programs', fmtBytes(i.mem_programs || 0)],
+      ['Disk cache', fmtBytes(i.mem_cache || 0) + '  (recently read files; given back when programs need the memory)'],
+      ['Kernel', fmtBytes(Math.max(0, i.mem_total - (i.mem_free || 0) - (i.mem_cache || 0) - (i.mem_programs || 0)))],
+      ['Free', fmtBytes(i.mem_free || 0)],
+      ['Swap', i.swap_total ? `${fmtBytes(i.swap_total)} in C:\\system\\swapfile, encrypted; ${fmtBytes(i.swap_used || 0)} in use` : 'Off' + (i.swap_text ? ' — ' + i.swap_text.replace(/^off \(|\)$/g, '') : '')]]),
     Processor: () => {        // v5.6 Phase 5
       const c = i.cores_cfg || {}, n = +c.running || i.cores || 1, rows = [];
       for (let k = 0; k < n; k++) rows.push(h('tr', h('td', 'Core ' + k), h('td', CORE_MODE[c['core' + k + '_mode']] || '-'), h('td', c['core' + k + '_roles'] || 'helps the busy cores')));

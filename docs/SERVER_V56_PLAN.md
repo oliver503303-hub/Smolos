@@ -392,6 +392,49 @@ disk busy waits in line and is handed the disk by the one before it:
 `disk bench` with `diskstress` running made 8,967 waits of 0.33 ms on
 average, and diskstress went on the whole time.
 
+**Step 2: faster programmed I/O.** At start the IDE driver reads what
+the disk can do (IDENTIFY words 47, 49, 83, 88) and turns on READ/WRITE
+MULTIPLE (16 sectors a request on QEMU) and 4-byte port I/O, each only
+after a self-test reads the disk's first sectors the new way and gets
+the same bytes; `C:\system\disk.cfg` (`mult=off`, `io32=off`) turns
+either off. Every write is still flushed. Batching the FAT's writes and
+DMA were left out (the owner's lean scope): uploads keep their flushes.
+
+**Phase 6 is done.** What changed, all in the Server Edition only:
+- *The disk cache* (`srv_bcache.c`): a write-through copy of disk blocks
+  (4 KiB) below the FAT code. A miss reads whole blocks, up to 64 KiB a
+  command; writes go to the disk first, flushed, and then into the cache.
+  It grows only while more than a floor of memory is free (5 % of the
+  memory above the pager's marks) and gives memory back to any
+  allocation that finds less. `memory.cfg` `cache=off|N`; `cache`,
+  `cache drop`. A 2 MiB file read twice: 4144 sectors from the disk, then 0.
+- *Shared code* (`pak.c`): the app pack is laid out on page boundaries
+  once at boot (2.1 MiB) and every program's code and constants are those
+  pages, mapped read-only (a write into code now ends the program with
+  err=0x7; `read()` into it is refused).
+- *Pages on first use* (`srv_mm.c`): the heap, the stack and `.bss` get
+  memory when touched (fault-around: up to 16 pages at a time). The four
+  network programs start in 40 KiB (sshd), 36 (smbd), 108 (httpsd) and
+  624 (webadmind): 0.8 MiB, where they took 3.0 MiB.
+- *Pointer checks that pin* (`uok_in`, `uok_out`): see STABILITY.md.
+- *Commit*: memory is promised at spawn and brk; asking for more than
+  memory and swap together fails at once (malloc returns NULL).
+- *free() gives memory back* (libc, `SYS_MDISCARD`): `memtest hold 32`
+  gets its 32 MiB back while it still runs.
+- *The encrypted swap file* (`srv_swap.c`): `C:\system\swapfile`, open to
+  nobody, made at the first start with room (`memory.cfg` `swap=auto`:
+  as much as the memory, 64 MiB to 1 GiB, a quarter of C:'s free space at
+  most; `swap=off`, `swap=N`); each page sealed with ChaCha20-Poly1305
+  (a new key each start); a pager on core 0 with a clock hand. With 96 MiB
+  of memory three programs of 32 MiB each run through it with every page
+  right; a page changed in the file ends its program; the disk image
+  holds none of their pages in the clear. Idle daemons go there first
+  (webadmind 524 KiB -> 60 KiB in memory under pressure).
+- `mem` (where the memory is, per program), `swap`, and Info Center's
+  Memory tab in the web admin.
+Tests: the `mem` part checks the new behaviour and the cache, the new
+`swap` part (suite `srvswap`) the swap file.
+
 ## Phase 7 — release server-v5.6
 
 Before/after numbers at 1/2/4/8 cores; STABILITY.md (the multicore

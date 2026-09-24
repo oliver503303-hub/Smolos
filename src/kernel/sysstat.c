@@ -34,6 +34,15 @@ void sysstat_fill(smol_stats_t *s) {
     s->disk_reads = g_disk_rd; s->disk_writes = g_disk_wr;
     s->mem_total = (uint64_t)pmm_total_frames() * 4096;
     s->mem_free = (uint64_t)mem_available_frames() * 4096;   // v5.6 Phase 6: the disk cache counts as free
+#ifdef SERVER_BUILD
+    {
+        extern uint64_t bcache_frames(void), mm_program_frames(void), swap_total_slots(void), swap_used_slots(void);
+        s->mem_cache = bcache_frames() * 4096;
+        s->mem_programs = mm_program_frames() * 4096;
+        s->swap_total = swap_total_slots() * 4096;
+        s->swap_used = swap_used_slots() * 4096;
+    }
+#endif
     s->heap_used = kheap_used_bytes(); s->heap_total = kheap_total_bytes();
     s->vol_total = vfs_total_bytes(); s->vol_free = vfs_free_bytes();
     s->vol_on_disk = (uint32_t)vfs_uses_disk();

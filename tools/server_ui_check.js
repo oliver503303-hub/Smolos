@@ -169,6 +169,15 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await sleep(800);
   await snap(page, 'cp-info-center');
   ok('Info Center shows the product', await page.isVisible('.win >> text=SmolOS Server ' + VER));
+  // v5.6 Phase 6: the Memory tab: programs, the disk cache, the kernel, free, swap
+  await page.click('.win .tabs button:has-text("Memory")');
+  await sleep(400);
+  {
+    const t = await page.textContent('.win');
+    ok('Info Center: the Memory tab shows the programs, the disk cache, the kernel, free memory and swap',
+      ['Programs', 'Disk cache', 'Kernel', 'Free', 'Swap'].every(w => t.includes(w)), t.slice(0, 300));
+    await snap(page, 'cp-info-memory');
+  }
   await page.click('.win .side button:has-text("Terminal & SSH")');
   await page.waitForSelector('.win h2:has-text("Terminal & SSH")');
   await sleep(500);

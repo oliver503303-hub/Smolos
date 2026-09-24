@@ -1444,7 +1444,8 @@ interrupt handler on the same core may want the same lock). Taking a
 lock twice on one core, or releasing one the core does not hold,
 panics; one held more than 5 s is reported on the serial port. The
 locks are `g_sched` (task.c), `kheap` (kheap.c), `pmm` (mem.c), `rand`
-(rand.c), `ioapic` (srv_ioapic.c) and `klog` (klog.c). The order, outer
+(rand.c), `ioapic` (srv_ioapic.c) and `klog` (klog.c); Phase 6 adds the
+leaves `bcache`, `commit` and `swap` (below). The order, outer
 first: `g_sched` → `kheap` → `pmm` → `rand` → `ioapic` → `klog`. A core that holds one may
 take only locks that come after it. The nestings that really happen:
 `g_sched` → `pmm` (`pick_next` gives a dead task's stack back),
@@ -1660,6 +1661,61 @@ system call); cores, reserve, net and ioapic change at the next start.
 `cpu.cfg` is read leniently (a bad line is left out: the file cannot stop
 a start) and written only by `cpu set` and its short forms, all or
 nothing, with defaults left out. Only Administrators change it.
+
+**Memory (Phase 6).** `srv_mm.c`, `srv_swap.c`, `srv_bcache.c`:
+- *Where it runs.* A program's page tables change only on core 0 with
+  its `mm_lock` (a task mutex; `mm_lock` panics off core 0): its faults
+  (`isr.c` moves the fault to core 0, turns interrupts on and calls
+  `mm_user_fault`), brk and `SYS_MDISCARD`, the slow part of its pointer
+  checks (a call on the network's core moves to core 0 for it and back),
+  the pager (with `mm_trylock` only), the selftest and the reaper. The
+  holder never waits for memory while it holds it (a fault that finds no
+  memory lets go, wakes the pager and sleeps 100 ms, up to 10 s).
+- *Pointers.* A system call uses a program's buffer only after
+  `uok_in` / `uok_out` / `ustr_ok` (syscall.c) made every page of it
+  present (a page on first use, or one back from swap), checked it
+  writable for out, and pinned it (the PIN bit, set with a
+  compare-and-swap) before any lock is taken; `proc_call_end` unpins
+  them. The pager takes a page away only with a compare-and-swap that
+  expects no PIN bit, so a pin and an eviction cannot both win. A
+  kernel fault on a program's address is a missing check: it logs
+  "[mm] BUG" (the suites fail on it) and ends the program.
+- *Shootdown before reuse.* A frame taken from a program that may run on
+  another core is reused only after `smp_tlb_shootdown` returned 0 (the
+  pager; on -1 the page stays). The program's own calls (brk,
+  `SYS_MDISCARD`) run while its task is on core 0, and its core loaded
+  another CR3 when it left: `invlpg` on core 0 is enough there.
+- *Locks.* `bcache` (the disk cache), `commit` (the promises) and `swap`
+  (the slot maps) are leaf spinlocks: nothing is called under them but
+  `memcpy`; frames are given back after they are let go. The page
+  allocator takes memory back from the cache (`bcache_shrink`) before it
+  takes `pmm`, never inside it; the cache allocates its descriptors
+  before it takes `bcache`. So: `kheap` → `bcache` (shrink, from a large
+  block) and `bcache` never takes anything. The pager holds a program's
+  `mm_lock` across its disk writes and takes the ATA lock; it never takes
+  `vlock` or waits for memory.
+- *What never goes to swap.* Kernel memory (the heap, page tables, task
+  stacks), the app pack's shared pages (they are read-only kernel frames,
+  never freed), window buffers (shared), pinned pages, and the disk cache
+  (it is dropped instead).
+- *The disk cache is write-through.* The disk gets every write it would
+  get without the cache, in the same order, each flushed; the cache is
+  updated after the disk said yes. A write that does not come through it
+  (setup, update, grow, swap: `ata_write_sectors`) makes it forget those
+  sectors before and after, and a read that began before such a write
+  does not put what it read into the cache (the generation number). So
+  giving the cache back is only forgetting, and a power cut loses nothing.
+- *The swap file.* `C:\system\swapfile` is open to nobody (vfs.c refuses
+  open, delete and rename even to SYSTEM): its clusters were never
+  cleared. Swap writes are not flushed (nothing there must outlive a power
+  cut: the next start makes a new key and uses the file again). Each page
+  is sealed with ChaCha20-Poly1305 (OpenSSH's code), the nonce is its slot
+  and that slot's write count (a slot whose count would wrap is retired);
+  a page that comes back changed ends its program.
+- *Commit.* Memory is promised at spawn and brk (`mm_commit`) against
+  memory, the cache, what programs hold and swap, less the kernel's
+  reserve; a refusal is an error the program sees (malloc returns NULL),
+  never a later crash.
 
 **Starting a core.** A core that answers late races core 0 giving up on
 it: both sides settle it with one compare-and-swap (`g_up`), so a core

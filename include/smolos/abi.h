@@ -276,6 +276,10 @@ typedef struct {
     // v5.6 Phase 5: each core's time since the start (TSC cycles): busy
     // (a task other than its idle task) and all; 0 for cores not running
     uint64_t core_busy[8], core_all[8];
+    // v5.6 Phase 6 (bytes): the disk cache (counted in mem_free: it gives
+    // memory back when programs need it), the programs' own memory, the
+    // swap file and what of it is in use (0 when swap is off)
+    uint64_t mem_cache, mem_programs, swap_total, swap_used;
 } smol_stats_t;
 
 #endif
