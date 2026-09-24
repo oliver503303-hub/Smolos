@@ -895,7 +895,9 @@ def part_smp(img, out):
             # (its first moments are system calls on core 0, clearing its
             # memory: look a few times; with one core, that core runs the
             # shell while `cpu` answers)
-            for _ in range(8 if run > 1 else 1):
+            # (Phase 7: its first seconds are mostly page faults, dealt with on
+            # core 0: look for up to about 12 s)
+            for _ in range(30 if run > 1 else 1):
                 time.sleep(0.4)
                 got = sh.run('cpu')
                 on = re.findall(r'core (\d+)\s+APIC id \d+.*now: p:primes', got)

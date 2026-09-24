@@ -94,6 +94,7 @@ static int ustr_ok(const char *s, uint64_t max) {
 
 void klog_prog(int pid, const char *tag, const char *s, uint64_t n);   // klog.c
 void serial_port_putc(char c);                                       // serial.c
+void serial_port_write(const char *s, int n);                        // serial.c (Server build)
 
 static int64_t sys_write(int fd, const char *buf, uint64_t n) {
     (void)fd;
@@ -112,7 +113,11 @@ static int64_t sys_write(int fd, const char *buf, uint64_t n) {
             k[i] = ((unsigned char)c < 0x20 && c != '\n' && c != '\t' && c != '\r') || c == 0x7F ? '?' : c;
         }
         klog_prog(proc_pid(g_p), tag, k, m);
+#ifdef SERVER_BUILD
+        serial_port_write(k, (int)m);            // v5.6 Phase 7: in one piece (serial.c)
+#else
         for (uint64_t i = 0; i < m; i++) if (k[i] != '\r') serial_port_putc(k[i]);
+#endif
         off += m;
     }
     return (int64_t)n;

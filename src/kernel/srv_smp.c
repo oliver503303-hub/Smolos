@@ -652,6 +652,14 @@ static int st_tlb(cmd_ctx_t *c) {
         return 0;
     }
     uint64_t reads = va + PAGE_SIZE;                        // its counts: reads, of poison, of anything else
+    // Phase 7: the counts page is there once the program has counted a
+    // read (pages on first use): wait for that, up to 10 s (on a busy host
+    // the first move came before, and reading the counts failed)
+    for (int t = 0; t < 1000; t++) {
+        uint64_t n = 0;
+        if (proc_test_word(pid, reads, &n, 0) == 0 && n) break;
+        task_sleep_ms(10);
+    }
     int moved = 0, err = 0, loaded = 0, stalls = 0;
     unsigned seen = 0;
     for (int r = 0; r < TLB_ROUNDS && !err; r++) {

@@ -140,6 +140,25 @@ void serial_write(const char *s, int n) {
     port_give(took);
 }
 
+#ifdef SERVER_BUILD
+// v5.6 Phase 7: a program's text (SYS_WRITE) out of the port in one piece
+// too, the log has it already (klog_prog). Every program's system call
+// runs on core 0, and a task switch there mixed two programs' lines
+// ("listening on port 4[ssh43"). '\r' is left out, '\n' goes as "\r\n".
+void serial_port_write(const char *s, int n) {
+    if (g_quiet) return;
+    int took = port_take();
+    uint64_t fl = irq_save_cli();
+    for (int i = 0; i < n; i++) {
+        if (s[i] == '\r') continue;
+        if (s[i] == '\n') port_out('\r', fl);
+        port_out((uint8_t)s[i], fl);
+    }
+    irq_restore(fl);
+    port_give(took);
+}
+#endif
+
 void serial_putc(char c) {
     serial_write(&c, 1);
 }
