@@ -273,13 +273,6 @@ void kmain(boot_info_t *bi) {
     }
 #endif
 
-#ifdef SERVER_BUILD
-    // v5.6: the other cores (up to 8; C:\system\cpu.cfg). They sleep in
-    // this phase; with one core nothing changes (srv_smp.c)
-    extern void smp_init(void);
-    smp_init();
-#endif
-
     // Stand up the scheduler. The window manager owns the desktop and
     // dispatches input from now on; the legacy text shell is one app
     // among many (Terminal in the Programs menu).
@@ -292,8 +285,16 @@ void kmain(boot_info_t *bi) {
     // missing the system has no way to make progress, and the previous
     // behaviour (silent NULL return) just produced confusing
     // downstream symptoms hours later.
-    if (!task_spawn_kernel("idle", idle_task, 0))
+    if (!task_spawn_idle(0, idle_task))
         panic("boot: cannot spawn idle task");
+
+#ifdef SERVER_BUILD
+    // v5.6: the other cores (up to 8; C:\system\cpu.cfg), each with its
+    // own idle task; they sleep until there is work for them. With one
+    // core nothing changes (srv_smp.c)
+    extern void smp_init(void);
+    smp_init();
+#endif
 
     // Kernel watchdog: monitors PIT IRQ advancement. Best-effort — if
     // it can't spawn we're not in worse shape than v1.1, just unmonitored.
@@ -371,10 +372,15 @@ void net_task(void *arg) {
     }
 }
 
+// v5.6: every core has one (task.c). It looks for work with interrupts
+// off and then sleeps: sti takes effect only after the next instruction,
+// so a wake-up that arrives in between ends the hlt at once instead of
+// being lost until the next tick.
 void idle_task(void *arg) {
     (void)arg;
     for (;;) {
+        cli();
         sched_yield();
-        hlt();
+        __asm__ __volatile__("sti; hlt" ::: "memory");
     }
 }

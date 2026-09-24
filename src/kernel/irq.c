@@ -7,6 +7,7 @@ extern void pit_tick(void);
 extern void kbd_irq_handler(void);
 extern void sched_tick(void);
 extern void net_irq_handler(void);
+extern int  net_irq(void);
 
 // Read the PIC in-service register (OCW3 = 0x0B) for the master/slave.
 static inline uint8_t pic_isr(int slave) {
@@ -36,6 +37,9 @@ void irq_dispatch(isr_frame_t *f) {
     extern void qga_isr(void);
     if (irq == qga_irq()) qga_isr();
 #endif
+    // v5.6: the network card on its own line only (it ran on every
+    // interrupt of 9, 10 and 11, whoever raised it)
+    if (irq == net_irq()) net_irq_handler();
 
     switch (irq) {
         case 0:                 // PIT
@@ -48,11 +52,6 @@ void irq_dispatch(isr_frame_t *f) {
             break;
         case 12:                // PS/2 mouse
             mouse_irq_handler();
-            break;
-        case 9:                 // virtio-net (some QEMU configs)
-        case 10:                // virtio-net (some QEMU configs)
-        case 11:                // virtio-net (default for QEMU q35/i440fx)
-            net_irq_handler();
             break;
         default:
             break;

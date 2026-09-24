@@ -48,10 +48,29 @@ static int is_critical_task(const char *name) {
 
 void isr_dispatch(isr_frame_t *f) {
     if (f->vector == 0x80) {
+#ifdef SERVER_BUILD
+        // v5.6 Phase 3: the kernel runs on core 0 ("the hop",
+        // docs/SERVER_V56_PLAN.md): a program on another core moves there
+        // for its system call and back to its own core before it returns
+        // to the program. The call's frame is on the task's own stack,
+        // which moves with it.
+        int away = cpu_id() != 0;
+        if (away) task_hop(0);
+        // v5.6 Phase 4: the call must run on the core chosen for it (so
+        // far always core 0). A hop that left it elsewhere is a bug, and
+        // the call would run kernel code where it may not.
+        if (cpu_id() != 0) panic("system call on the wrong core");
+#endif
         syscall_dispatch(f);
+#ifdef SERVER_BUILD
+        if (away) task_hop(task_home(task_current()));
+#endif
         return;
     }
 #ifdef SERVER_BUILD
+    // v5.6: another core panicked and stops this one (panic.c)
+    extern volatile int g_panicking;
+    if (f->vector == 2 && g_panicking) for (;;) { cli(); hlt(); }
     // v5.6: an inter-core interrupt (srv_smp.c)
     if (f->vector >= 0xF0) {
         extern void smp_ipi(uint64_t vector);
@@ -63,10 +82,25 @@ void isr_dispatch(isr_frame_t *f) {
     const char *name = (f->vector < sizeof(exc_name)/sizeof(exc_name[0]))
                        ? exc_name[f->vector] : "Unknown";
 
-    uint64_t cr2 = (f->vector == 14) ? read_cr2() : 0;
+    uint64_t cr2 = (f->vector == 14) ? read_cr2() : 0;   // this core's: read before any move
+    int from_user = ((f->cs & 3) == 3);
+    int core = cpu_id();
 
-    kprintf("\n[exception] vec=%lu (%s) err=0x%lx\n",
-            f->vector, name, f->error);
+#ifdef SERVER_BUILD
+    // v5.6: an NMI, or a fault in kernel code on another core (only the
+    // scheduler and the idle loop run there: a kernel bug with no task to
+    // blame), goes straight to the panic report, before anything is
+    // printed: the core may hold the kernel log's lock at that moment (the
+    // report writes without it) and would otherwise panic with the wrong
+    // reason. The report shows the same registers.
+    if (f->vector == 2 || (core != 0 && !from_user)) panic_from_exception(f, __FILE__, __LINE__, name);
+    // Phase 3: a program's fault on another core is dealt with on core 0,
+    // where the process layer runs (it ends the program)
+    if (core != 0) task_hop(0);
+#endif
+
+    kprintf("\n[exception] vec=%lu (%s) err=0x%lx on core %d\n",
+            f->vector, name, f->error, core);
     kprintf("  RIP=%p  CS=0x%lx  RFLAGS=0x%lx\n",
             (void *)f->rip, f->cs, f->rflags);
     kprintf("  RSP=%p  SS=0x%lx\n", (void *)f->rsp, f->ss);
@@ -77,14 +111,6 @@ void isr_dispatch(isr_frame_t *f) {
     if (f->vector == 14) {
         kprintf("  CR2=%p\n", (void *)cr2);
     }
-
-    int from_user = ((f->cs & 3) == 3);
-
-#ifdef SERVER_BUILD
-    // v5.6: the other cores only sleep in this phase: a fault there is a
-    // kernel bug with no task to blame
-    if (cpu_id() != 0) panic_from_exception(f, __FILE__, __LINE__, name);
-#endif
 
     // From user mode: the process dies, the system does not. Always
     // recoverable (v4.0: proc_fault_current tears the process down).

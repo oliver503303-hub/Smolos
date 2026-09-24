@@ -1,11 +1,18 @@
 // SmolOS — minimal kprintf to serial. Supports %s %c %d %u %x %p %lx %ld %lu %%.
+//
+// v5.6: a kprintf is built in a buffer and written out in whole pieces
+// (serial_write: into the log in one go, then to the port), so what two
+// cores print at the same time does not mix within a line.
 
 #include "kernel.h"
 
-extern void serial_putc(char c);
-extern void serial_puts(const char *s);
+extern void serial_write(const char *s, int n);
 
-static void put_uint(uint64_t v, int base, int upper, int width, char pad) {
+typedef struct { char b[256]; int n; } kp_t;
+static void kp_flush(kp_t *k) { if (k->n) { serial_write(k->b, k->n); k->n = 0; } }
+static void kp_putc(kp_t *k, char c) { if (k->n == (int)sizeof(k->b)) kp_flush(k); k->b[k->n++] = c; }
+
+static void put_uint(kp_t *k, uint64_t v, int base, int upper, int width, char pad) {
     char buf[32];
     int i = 0;
     const char *digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
@@ -16,25 +23,27 @@ static void put_uint(uint64_t v, int base, int upper, int width, char pad) {
     if (v == 0) buf[i++] = '0';
     while (v && i < (int)sizeof(buf)) { buf[i++] = digits[v % base]; v /= base; }
     while (i < width) buf[i++] = pad;
-    while (i--) serial_putc(buf[i]);
+    while (i--) kp_putc(k, buf[i]);
 }
 
-static void put_int(int64_t v, int width, char pad) {
+static void put_int(kp_t *k, int64_t v, int width, char pad) {
     // Negate via uint64_t so INT64_MIN doesn't trip signed overflow UB.
     uint64_t mag;
     if (v < 0) {
-        serial_putc('-');
+        kp_putc(k, '-');
         if (width) width--;
         mag = -(uint64_t)v;
     } else {
         mag = (uint64_t)v;
     }
-    put_uint(mag, 10, 0, width, pad);
+    put_uint(k, mag, 10, 0, width, pad);
 }
 
 void kvprintf(const char *fmt, __builtin_va_list ap) {
+    kp_t kb, *k = &kb;
+    kb.n = 0;
     while (*fmt) {
-        if (*fmt != '%') { serial_putc(*fmt++); continue; }
+        if (*fmt != '%') { kp_putc(k, *fmt++); continue; }
         fmt++;
         char pad = ' ';
         int width = 0;
@@ -44,46 +53,47 @@ void kvprintf(const char *fmt, __builtin_va_list ap) {
         if (*fmt == 'l') { longflag = 1; fmt++; if (*fmt == 'l') fmt++; }
 
         switch (*fmt) {
-            case 'c': serial_putc((char)__builtin_va_arg(ap, int)); break;
+            case 'c': kp_putc(k, (char)__builtin_va_arg(ap, int)); break;
             case 's': {
                 const char *s = __builtin_va_arg(ap, const char *);
                 if (!s) s = "(null)";
 #ifdef PIHOLE_BUILD
-                serial_puts(s);
+                while (*s) kp_putc(k, *s++);
 #else
                 // v5.5: an argument is one piece of text: a line break or
                 // an escape in a name someone typed (a path in "[acc] access
                 // denied ...") shows as '?' and cannot start a line of its own
-                for (; *s; s++) serial_putc(((unsigned char)*s < 0x20 && *s != '\t') || *s == 0x7F ? '?' : *s);
+                for (; *s; s++) kp_putc(k, ((unsigned char)*s < 0x20 && *s != '\t') || *s == 0x7F ? '?' : *s);
 #endif
                 break;
             }
             case 'd':
             case 'i':
-                if (longflag) put_int(__builtin_va_arg(ap, int64_t), width, pad);
-                else          put_int(__builtin_va_arg(ap, int32_t), width, pad);
+                if (longflag) put_int(k, __builtin_va_arg(ap, int64_t), width, pad);
+                else          put_int(k, __builtin_va_arg(ap, int32_t), width, pad);
                 break;
             case 'u':
-                if (longflag) put_uint(__builtin_va_arg(ap, uint64_t), 10, 0, width, pad);
-                else          put_uint(__builtin_va_arg(ap, uint32_t), 10, 0, width, pad);
+                if (longflag) put_uint(k, __builtin_va_arg(ap, uint64_t), 10, 0, width, pad);
+                else          put_uint(k, __builtin_va_arg(ap, uint32_t), 10, 0, width, pad);
                 break;
             case 'x':
-                if (longflag) put_uint(__builtin_va_arg(ap, uint64_t), 16, 0, width, pad);
-                else          put_uint(__builtin_va_arg(ap, uint32_t), 16, 0, width, pad);
+                if (longflag) put_uint(k, __builtin_va_arg(ap, uint64_t), 16, 0, width, pad);
+                else          put_uint(k, __builtin_va_arg(ap, uint32_t), 16, 0, width, pad);
                 break;
             case 'X':
-                if (longflag) put_uint(__builtin_va_arg(ap, uint64_t), 16, 1, width, pad);
-                else          put_uint(__builtin_va_arg(ap, uint32_t), 16, 1, width, pad);
+                if (longflag) put_uint(k, __builtin_va_arg(ap, uint64_t), 16, 1, width, pad);
+                else          put_uint(k, __builtin_va_arg(ap, uint32_t), 16, 1, width, pad);
                 break;
             case 'p':
-                serial_puts("0x");
-                put_uint((uint64_t)(uintptr_t)__builtin_va_arg(ap, void *), 16, 0, 16, '0');
+                kp_putc(k, '0'); kp_putc(k, 'x');
+                put_uint(k, (uint64_t)(uintptr_t)__builtin_va_arg(ap, void *), 16, 0, 16, '0');
                 break;
-            case '%': serial_putc('%'); break;
-            default:  serial_putc('%'); if (*fmt) serial_putc(*fmt); break;
+            case '%': kp_putc(k, '%'); break;
+            default:  kp_putc(k, '%'); if (*fmt) kp_putc(k, *fmt); break;
         }
         if (*fmt) fmt++;
     }
+    kp_flush(k);
 }
 
 void kprintf(const char *fmt, ...) {

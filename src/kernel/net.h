@@ -24,7 +24,8 @@ uint32_t net_tx_packets(void);
 uint32_t net_rx_bytes(void);
 uint32_t net_tx_bytes(void);
 int  net_link_up(void);
-void net_irq_handler(void);                // called from irq.c on IRQ 11
+int  net_irq(void);                        // v5.6: the card's interrupt line, -1 without a card
+void net_irq_handler(void);                // called from irq.c on that line only
 void net_poll(void);                       // drain RX ring + run protocols
 
 // ----- Protocol layer -----

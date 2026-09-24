@@ -20,7 +20,8 @@ typedef struct {
     uint16_t lport;
     struct { uint32_t ip; uint16_t port, len; uint8_t data[DG_MAX]; } q[DG_QUEUE];
     int      qh, qn;
-    task_t  *waiter;
+    task_t  *waiter;                  // in recvfrom(); v5.6: woken only while
+    int      waiter_id;               // its slot still holds that task (task_wake_id)
 } sock_t;
 
 static sock_t g_s[SOCK_MAX];
@@ -50,6 +51,9 @@ int sock_create(int type) {
     return -TCP_ENOMEM;
 }
 
+// v5.6: one interrupts-off section from the slot to its connection: a
+// program is ended only at an interrupt or a switch, so a kill cannot
+// fall in between and leave the connection with no socket to close it.
 int sock_close(int s) {
     uint64_t irq = irq_save_cli();
     sock_t *k = S(s);
@@ -57,11 +61,12 @@ int sock_close(int s) {
     if (--k->refs > 0) { irq_restore(irq); return 0; }
     int cid = k->cid, lid = k->lid;
     task_t *w = k->waiter;
+    int wid = k->waiter_id;
     memset(k, 0, sizeof(*k));
-    irq_restore(irq);
     if (cid >= 0) tcp_close(cid);
     if (lid >= 0) tcp_listen_close(lid);
-    if (w) task_wake(w);
+    task_wake_id(w, wid);
+    irq_restore(irq);
     return 0;
 }
 
@@ -91,15 +96,20 @@ int sock_listen(int s, int backlog) {
     return 0;
 }
 
+// v5.6: from tcp_accept's taking the connection off the queue to its new
+// socket in one interrupts-off section (tcp_accept's wait turns them on,
+// before it takes anything): a kill cannot fall in between.
 int sock_accept(int s, sock_addr_t *peer, int block) {
+    uint64_t irq = irq_save_cli();
     sock_t *k = S(s);
-    if (!k || k->lid < 0) return -TCP_EINVAL;
+    if (!k || k->lid < 0) { irq_restore(irq); return -TCP_EINVAL; }
     int cid = tcp_accept(k->lid, block);
-    if (cid < 0) return cid;
+    if (cid < 0) { irq_restore(irq); return cid; }
     int ns = sock_create(SOCK_STREAM_T);
-    if (ns < 0) { tcp_abort(cid); return ns; }
+    if (ns < 0) { tcp_abort(cid); irq_restore(irq); return ns; }
     g_s[ns].cid = cid; g_s[ns].lport = k->lport;
     if (peer) { uint32_t ip; uint16_t port; tcp_peer(cid, &ip, &port); peer->ip = ip; peer->port = port; }
+    irq_restore(irq);
     return ns;
 }
 
@@ -117,10 +127,19 @@ int sock_connect(int s, uint32_t ip, uint16_t port, int block) {
     if (k->cid >= 0 || k->lid >= 0) return -TCP_EINVAL;
     // v5.2: 127.x.x.x is this computer: our own address, over the loopback path
     if ((ip >> 24) == 127) { ip = net_local_ip(); if (!ip) return -TCP_ENETDOWN; }
-    int cid = tcp_connect(ip, port, block);
-    if (cid < 0) return cid;
+    // v5.6: the connection is the socket's before the wait, in one
+    // interrupts-off section: a program ended while it waits here has its
+    // sockets closed, and this one now closes the connection too (it was
+    // left in SYN_SENT, then CLOSED, for good). A failed one is released
+    // and forgotten in the same section.
+    uint64_t irq = irq_save_cli();
+    int cid = tcp_connect(ip, port, 0);
+    if (cid < 0) { irq_restore(irq); return cid; }
     k->cid = cid; k->lport = (uint16_t)tcp_local_port(cid);
-    return 0;
+    int r = block ? tcp_wait_connected(cid) : 0;    // waits with interrupts on
+    if (r < 0) k->cid = -1;
+    irq_restore(irq);
+    return r;
 }
 
 int sock_send(int s, const void *buf, uint32_t n, int block) {
@@ -168,12 +187,13 @@ int sock_recvfrom(int s, void *buf, uint32_t n, sock_addr_t *from, int block) {
         }
         if (!block) { irq_restore(irq); return -TCP_EAGAIN; }
         k->waiter = task_current();
+        k->waiter_id = task_id(k->waiter);
         task_block_current();
         __asm__ __volatile__("sti");
         sched_yield();
         __asm__ __volatile__("cli");
         if (!k->used) { irq_restore(irq); return -TCP_EINVAL; }
-        k->waiter = 0;
+        k->waiter = 0; k->waiter_id = 0;
     }
 }
 
@@ -219,7 +239,7 @@ int udp_deliver(uint32_t src_ip, uint16_t sport, uint16_t dport, const uint8_t *
             k->q[j].ip = src_ip; k->q[j].port = sport; k->q[j].len = (uint16_t)len;
             memcpy(k->q[j].data, body, len);
             k->qn++;
-            if (k->waiter) task_wake(k->waiter);
+            task_wake_id(k->waiter, k->waiter_id);
         }
         irq_restore(irq);
         return 1;

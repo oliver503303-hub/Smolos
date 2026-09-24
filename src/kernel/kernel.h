@@ -279,10 +279,29 @@ int    task_is_dead(task_t *t);
 int    task_is_blocked(task_t *t);    // v5.1: parked in task_block_current() (holds no lock)
 void   task_block_current(void);
 void   task_wake(task_t *t);
+void   task_wake_id(task_t *t, int id);   // v5.6: only if that slot still holds task `id` (see task.c)
 void   task_kill_other(task_t *t);
 void   sched_yield(void);
 void   sched_tick(void);
 void   sched_start(void) __attribute__((noreturn));
+// v5.6: cores (task.c, srv_smp.c)
+task_t *task_spawn_idle(int core, void (*entry)(void *));   // a core's idle task
+void   sched_preempt(void);           // this core's tick, or a wake-up from another core (interrupt handler)
+void   sched_start_core(int core) __attribute__((noreturn));
+void   task_hop(int core);            // move the running task to that core; it continues there
+void   fpu_enable(void);              // SSE/x87 on for programs, on each core
+void   sched_core_stats(int core, uint64_t *switches, uint64_t *busy, uint64_t *idle);
+uint64_t sched_core_steals(int core);
+unsigned sched_cores_with_pml4(uint64_t pml4);   // other cores with that address space loaded
+int    smp_tlb_shootdown(uint64_t pml4);         // srv_smp.c: they drop its cached translations; 0 ok
+// v5.6 Phase 3: programs on the other cores
+int    sched_place_program(void);     // the core a new program runs on
+int    sched_offload_core(void);      // a core for a burst of computation, -1 with one core
+int    task_offload_begin(void);      // move there for pure computation; returns where to come back to
+void   task_offload_end(int back);
+void   task_set_home(task_t *t, int core);
+int    task_home(task_t *t);
+void   sched_core_task(int core, char *out, int cap);
 task_t *task_current(void);
 const char *task_name(task_t *t);
 int    task_id(task_t *t);

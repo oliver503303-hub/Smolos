@@ -1408,3 +1408,161 @@ Tested under QEMU with the devices `versions/server-v5.5/proxmox.md` sets up
 virtio-serial), not on a Proxmox host; the web admin is tested in
 Chromium only. SSH serves one command at a time in one process: a long
 command from one user delays the other SSH sessions.
+
+## v5.6 — more than one core (Server Edition)
+
+server-v5.6 runs on up to 8 cores (docs/SERVER_V56_PLAN.md). The rules
+below are what keeps that correct; read them before touching the
+scheduler, an interrupt path or anything a core other than core 0 runs.
+
+**Which code runs where.** The kernel runs on core 0 only: files, the
+disk, the network, processes, the window manager, every system call.
+Its `irq_save_cli()` sections are
+correct only because of that: they keep out the interrupts of the one
+core that runs that code, not other cores. The other cores run their
+idle task and programs in user mode (Phase 3). A program that needs the
+kernel moves to core 0 for it and back ("the hop", `task_hop`): `isr.c`
+does it for every system call (`int 0x80`) and for a program's fault
+(after reading CR2, which belongs to the core). The call's frame is on
+the task's own kernel stack, which moves with the task. Code that runs
+for a program on core 0 must not assume the program's core: it has none
+while the call runs.
+What may run on any core: the scheduler (`task.c`: pick, switch, hop,
+sleep, block, wake, kill, exit), the interrupt entry and exit paths, the
+inter-core interrupts (`srv_smp.c`: `smp_ipi`, `smp_kick`), `kprintf`
+and the kernel log, spinlocks and atomics, `panic`, and (Phase 4) the
+kernel heap (`kmalloc`, `kfree` and the rest of `kheap.c`), the page
+allocator (`pmm_*` in `mem.c`) and the random numbers (`rand_*`), each
+under a lock of its own; their set-up at boot (`pmm_consume_e820`,
+`kheap_init`, `rand_init`) runs on core 0 before the other cores start.
+Code that is not on this list and is called on another core is a bug
+even when it seems to work.
+
+**Locks.** `spinlock.h`: ticket locks (waiters are served in turn), taken
+with `spin_lock_irqsave` (interrupts off on this core while held: an
+interrupt handler on the same core may want the same lock). Taking a
+lock twice on one core, or releasing one the core does not hold,
+panics; one held more than 5 s is reported on the serial port. The
+locks are `g_sched` (task.c), `kheap` (kheap.c), `pmm` (mem.c), `rand`
+(rand.c) and `klog` (klog.c). The order, outer first:
+`g_sched` → `kheap` → `pmm` → `rand` → `klog`. A core that holds one may
+take only locks that come after it. The nestings that really happen:
+`g_sched` → `pmm` (`pick_next` gives a dead task's stack back),
+`g_sched` → `klog` (the stack canary report in `switch_to`),
+`kheap` → `pmm` (a new arena, a large block) and `kheap` → `klog` (its
+fault reports). `pmm` and `rand` take nothing inside them, and nothing
+takes memory from the kernel heap while it holds `g_sched`, `rand` or
+`klog`. Nothing that can switch tasks (`task_hop`, sleeping, blocking,
+yielding, waiting for the network) may run with a spinlock held, except
+`g_sched` across a switch (below). Code under a spinlock must not fault
+either: ending the task would leave the lock held (the next taker on
+that core panics with "taken twice on the same core", naming where it
+was taken; a taker on another core waits and reports it after 5 s).
+Each core counts the spinlocks it holds (`spin_held_here()`; only the
+core itself changes its count, with interrupts off). The count stays
+right across a switch, because `g_sched` is let go on the core that took
+it. It is there for Phase 4's moves to the network's core, which must
+not happen with a lock held.
+The random numbers: an interrupt adds its timing to its own core's ring
+(`rand_add_irq`, no lock: one writer per ring) and counts itself
+atomically; `rand_bytes` folds every core's ring into the pool under
+`rand`, so two cores never get the same bytes.
+The serial port has an owner flag, not a lock (a core waits a while for
+another core's line, then writes anyway): a slow or missing UART must
+not stop the other cores.
+
+**The scheduler's lock crosses a switch.** `g_sched` is held from the
+pick through `task_switch`; the task switched to lets go of it
+(`sched_finish` and unlock in `switch_to`'s caller, or `sched_new_task`
+in the trampolines of a new task). So no core ever sees a task half
+switched, and a task that runs again after `switch_to` returns holds
+`g_sched` on the core it now runs on. A task's `cpu` (the core running
+it) and `on_cpu` only change under the lock.
+
+**A task can change cores.** `cpu_id()` is read from the task register
+and changes when the task moves: never keep it across anything that may
+switch (`task_hop`, sleeping, yielding, blocking). `task_current()`
+reads the core's slot with interrupts off, so a move cannot fall between
+the two reads.
+
+**Ending a task another core runs.** It is not ended in place, whatever
+its state says (it may have just marked itself blocked or asleep and not
+switched away yet): it is marked (`kill`) and its core gets an interrupt
+(`smp_kick`). It ends at that interrupt, where it holds no lock, or when
+it switches away first (`sched_finish`), whatever state it left in. A
+task that runs nowhere becomes a zombie at once. Stacks are given back on
+core 0 only, and only once no core is on the task. Kills come from core 0
+(the process layer), and a task running kernel code is on core 0, so a
+task ended this way is never in the middle of a kernel call.
+
+**Sleeping cores, and the timers.** An idle task looks for work with
+interrupts off and then runs `sti; hlt`: `sti` takes effect after the
+next instruction, so an inter-core interrupt that arrives between the
+look and the `hlt` ends the `hlt` at once instead of being lost. Core 0
+keeps the PIT's tick. Every other core runs its local APIC timer at 100
+Hz only while it runs a task other than its idle task (`smp_timer`,
+switched in `switch_to`): without it a task that computes without
+pausing kept its core until another core sent a wake-up, and a task
+woken for that core waited behind it (the first `cpu selftest` at 2
+cores found this). A sleeping core has no timer, so it costs its host
+nothing. Tasks that sleep (`task_sleep_ms`, `task_nap_ms`) are woken by
+core 0's tick; one that slept on another core goes on on core 0, then
+back to the core it was on.
+
+**Panic.** The first core to panic reports; it sends the other cores an
+NMI, and a core whose NMI finds a panic under way halts. From then on
+the kernel log is written without its lock (the panic may have come from
+inside it) and lock misuse is not reported again.
+
+**One core.** With one core (or `cores=1` in `C:\system\cpu.cfg`) no
+local APIC is switched on and no other core starts; the locks are taken
+by nobody else. The machine then works as v5.5 did.
+
+**Programs on the other cores (Phase 3).** A new program gets a home
+core other than 0, the one with the fewest programs
+(`sched_place_program`, in `proc_spawn_as` before it first runs). A core
+with nothing to run takes over a program that waits while its own core
+runs another task (work stealing in `pick_next`); when a program becomes
+ready for a busy core, an idle core is woken as well, so no core sleeps
+while a program waits. Only programs move this way: core 0's tasks never
+leave it on their own. A burst of pure computation may run on another
+core by moving there and back around it (`pbkdf2_away` in `users.c`, the
+password hash; `upd_verify` in `update.c`, an update file's signature
+and checksums): only code that touches its own buffers and takes no
+kernel lock may run there, and the caller must not be inside an
+interrupts-off section (core 0 runs other tasks meanwhile). Nothing else
+is offloaded; add to this list when adding one. TLB: a program's page
+tables change in its own system calls, which run on core 0 while its
+core runs another task (every switch between two address spaces writes
+CR3), and when the window manager grows or drops a program's window
+buffer (`uwin_release` in `proc.c`), which can happen while the program
+runs on another core. Any code that removes or changes a mapping of an
+address space another core may be running must call
+`smp_tlb_shootdown(pml4)` before the old frames are reused, and must
+keep (leak) them if it returns -1 (a core did not answer within about a
+second). The shootdown waits for each answer; a core with interrupts off
+answers when it turns them on, so never call it while holding g_sched
+or another spinlock that core may be spinning on.
+
+**Starting a core.** A core that answers late races core 0 giving up on
+it: both sides settle it with one compare-and-swap (`g_up`), so a core
+never runs on stacks given back, or is held in INIT while it holds a
+lock.
+
+**Tests.** `cpu selftest` (Administrators): kernel tasks move between
+the cores thousands of times in random order and check where they land,
+sleep, block on one core and are woken from core 0, one is ended from
+core 0 while it spins on another core, 20 are ended while they run with
+interrupts off and then block (the kill must not be lost), every core
+writes to the log, and a task on each core takes and gives back heap
+blocks (8 KiB ones too), frames and random numbers at the same time
+(Phase 4: blocks intact, no lock left held, no two random numbers
+alike, the heap's walk clean). The `smp` suite runs it at 1, 2, 4, 8
+and 12 cores.
+`tools/test_spinlock.c` and `tools/test_klog_mt.c` run the lock and the
+log with real threads under ThreadSanitizer; `tools/test_kheap_mt.c` and
+`tools/test_rand_mt.c` do the same for the kernel heap (8 KiB blocks
+through a page allocator with its own lock) and the random numbers.
+Each of these two is also built without its lock (`-DNO_LOCK`), where
+ThreadSanitizer must report the race: that shows the clean run means
+something.

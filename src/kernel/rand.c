@@ -9,8 +9,9 @@
 //   entropy pool  a SHA-512 state (OpenBSD sha2.c, vendored from OpenSSH).
 //                 Fed at boot with TSC jitter around port I/O, the RTC,
 //                 RDRAND/RDSEED when present; afterwards with the TSC of
-//                 every hardware interrupt (a lock-free ring filled in IRQ
-//                 context, folded into the pool from task context).
+//                 every hardware interrupt (a lock-free ring per core
+//                 filled in IRQ context, folded into the pool from task
+//                 context).
 //   generator     the construction of OpenBSD's arc4random(): ChaCha20
 //                 (the same chacha_private.h) keystream in a 1 KiB buffer,
 //                 re-keyed from its own output after every refill ("fast
@@ -19,9 +20,19 @@
 //
 // rand_entropy_ready() says whether the pool has seen enough unpredictable
 // input for long-term keys (RDRAND, or 64 non-timer interrupts).
+//
+// v5.6 Phase 4: any core may ask for random bytes (the network's core for
+// TCP sequence numbers and IP ids, core 0 for password salts and
+// getrandom), so the pool and the generator are used only under the
+// spinlock "rand" (interrupts off on this core while it is held; two
+// cores must never hand out the same keystream). It is a leaf: nothing
+// under it takes another lock. An interrupt only writes its own core's
+// ring (no lock); the count of interrupts is atomic. tools/test_rand_mt.c
+// runs this file on the host with real threads under ThreadSanitizer.
 
 #include "kernel.h"
 #include "io.h"
+#include "spinlock.h"
 #include "includes.h"                        // lib/crypto/compat: SHA2 + explicit_bzero
 #include "openbsd-compat/chacha_private.h"   // static ChaCha20, as in arc4random.c
 
@@ -40,12 +51,15 @@ static size_t     g_count;              // bytes until the next stir
 static uint64_t   g_last_stir_tick;
 static int        g_ready;              // generator keyed
 static int        g_pool_ok;            // SHA512Init done (callers before rand_init() still get a sane pool)
+static spinlock_t g_rand_lock = SPINLOCK_INIT("rand");   // v5.6: all of the above
 
-// IRQ-context entropy: a ring of 32-bit words the IRQ path XORs into.
-static volatile uint32_t g_ring[16];
-static volatile uint32_t g_ri;
-static volatile uint32_t g_events;      // non-timer interrupts seen
-static uint32_t          g_folded;      // events already folded into the pool
+// IRQ-context entropy: a ring of 32-bit words per core that its IRQ path
+// XORs into (v5.6: one writer each, the core's own interrupts; read with
+// relaxed atomics, which cost nothing on x86).
+static uint32_t   g_ring[SMP_MAX][16];
+static uint32_t   g_ri[SMP_MAX];
+static uint32_t   g_events;             // non-timer interrupts seen (atomic: every core adds)
+static uint32_t   g_folded;             // events already folded into the pool (under the lock)
 
 static inline uint64_t rdtsc(void) {
     uint32_t lo, hi;
@@ -61,36 +75,47 @@ static int rdrand64(uint64_t *out) {
 }
 
 // Called for every hardware interrupt (irq.c), IRQs off. Cheap by design.
+// v5.6: into this core's ring (SPIN_CPU(): cpu_id(), a thread in the host
+// test); interrupts are off, so the core stays the same throughout.
 void rand_add_irq(uint32_t irq) {
     uint64_t t = rdtsc();
-    uint32_t i = g_ri++;
+    int c = SPIN_CPU();
+    uint32_t i = __atomic_load_n(&g_ri[c], __ATOMIC_RELAXED);
+    __atomic_store_n(&g_ri[c], i + 1, __ATOMIC_RELAXED);
     uint32_t v = (uint32_t)t ^ (uint32_t)(t >> 29) ^ (irq << 24);
-    uint32_t w = g_ring[i & 15];
-    g_ring[i & 15] = ((w << 7) | (w >> 25)) ^ (v * 0x9E3779B1u);
-    if (irq != 0) g_events++;
+    uint32_t w = __atomic_load_n(&g_ring[c][i & 15], __ATOMIC_RELAXED);
+    __atomic_store_n(&g_ring[c][i & 15], ((w << 7) | (w >> 25)) ^ (v * 0x9E3779B1u), __ATOMIC_RELAXED);
+    if (irq != 0) __atomic_fetch_add(&g_events, 1, __ATOMIC_RELAXED);
 }
 
+// (under the lock)
 static void pool_init_once(void) { if (!g_pool_ok) { SHA512Init(&g_pool); g_pool_ok = 1; } }
 
 void rand_add(const void *data, size_t n) {
-    uint64_t fl = irq_save_cli();
+    uint64_t fl = spin_lock_irqsave(&g_rand_lock);
     pool_init_once();
     SHA512Update(&g_pool, (const uint8_t *)data, n);
-    irq_restore(fl);
+    spin_unlock_irqrestore(&g_rand_lock, fl);
 }
 
-// Fold interrupt entropy, the TSC and RDRAND into the pool. IRQs off.
+// Fold interrupt entropy (v5.6: every core's ring), the TSC and RDRAND
+// into the pool. Under the lock.
 static void harvest(void) {
     pool_init_once();
     uint32_t ring[16];
-    for (int i = 0; i < 16; i++) ring[i] = g_ring[i];
+    uint64_t ri = 0;
+    for (int c = 0; c < SMP_MAX; c++) {
+        for (int i = 0; i < 16; i++) ring[i] = __atomic_load_n(&g_ring[c][i], __ATOMIC_RELAXED);
+        SHA512Update(&g_pool, (const uint8_t *)ring, sizeof(ring));
+        ri += __atomic_load_n(&g_ri[c], __ATOMIC_RELAXED);
+    }
+    uint32_t ev = __atomic_load_n(&g_events, __ATOMIC_RELAXED);
     uint64_t extra[6];
-    extra[0] = rdtsc(); extra[1] = g_ri; extra[2] = g_events; extra[3] = pit_ticks();
+    extra[0] = rdtsc(); extra[1] = ri; extra[2] = ev; extra[3] = pit_ticks();
     extra[4] = extra[5] = 0;
     if (cpu_has_rdrand()) { rdrand64(&extra[4]); rdrand64(&extra[5]); }
-    SHA512Update(&g_pool, (const uint8_t *)ring, sizeof(ring));
     SHA512Update(&g_pool, (const uint8_t *)extra, sizeof(extra));
-    g_folded = g_events;
+    g_folded = ev;
     explicit_bzero(ring, sizeof(ring));
 }
 
@@ -135,9 +160,9 @@ static void stir(void) {
 
 void rand_bytes(void *out, size_t n) {
     uint8_t *p = (uint8_t *)out;
-    uint64_t fl = irq_save_cli();
+    uint64_t fl = spin_lock_irqsave(&g_rand_lock);
     if (!g_ready || g_count <= n || pit_ticks() - g_last_stir_tick > 1000 ||
-        (g_events - g_folded) >= 64)
+        (__atomic_load_n(&g_events, __ATOMIC_RELAXED) - g_folded) >= 64)
         stir();
     g_count = g_count > n ? g_count - n : 0;
     while (n > 0) {
@@ -150,7 +175,7 @@ void rand_bytes(void *out, size_t n) {
         }
         if (g_have == 0) rekey(0, 0);
     }
-    irq_restore(fl);
+    spin_unlock_irqrestore(&g_rand_lock, fl);
 }
 
 uint64_t rand64(void) { uint64_t v; rand_bytes(&v, sizeof(v)); return v; }
@@ -171,11 +196,10 @@ void rand_seed(uint64_t s) { rand_add(&s, sizeof(s)); }
 void arc4random_buf(void *buf, size_t n) { rand_bytes(buf, n); }
 uint32_t arc4random(void) { return rand32(); }
 
-int rand_entropy_ready(void) { return cpu_has_rdrand() || g_events >= 64; }
-uint32_t rand_irq_events(void) { return g_events; }
+int rand_entropy_ready(void) { return cpu_has_rdrand() || __atomic_load_n(&g_events, __ATOMIC_RELAXED) >= 64; }
+uint32_t rand_irq_events(void) { return __atomic_load_n(&g_events, __ATOMIC_RELAXED); }
 
 void rand_init(void) {
-    pool_init_once();
     rtc_time_t t;
     rtc_read(&t);
     rand_add(&t, sizeof(t));
@@ -190,12 +214,14 @@ void rand_init(void) {
         (void)inb(0x64);
         uint64_t b = rdtsc();
         uint64_t d[2] = { b - a, b };
-        SHA512Update(&g_pool, (const uint8_t *)d, sizeof(d));
+        rand_add(d, sizeof(d));
     }
     int hw = 0;
     if (cpu_has_rdrand()) {
         for (int i = 0; i < 16; i++) if (rdrand64(&v)) { rand_add(&v, sizeof(v)); hw++; }
     }
+    uint64_t fl = spin_lock_irqsave(&g_rand_lock);
     stir();
+    spin_unlock_irqrestore(&g_rand_lock, fl);
     kprintf("[rand] ChaCha20 CSPRNG seeded (rdrand=%d, %d hw words, TSC jitter x1024)\n", cpu_has_rdrand(), hw);
 }

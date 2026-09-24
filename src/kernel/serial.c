@@ -65,15 +65,52 @@ int serial_rx(void) {
 }
 #endif
 
-void serial_putc(char c) {
-#ifndef PIHOLE_BUILD
-    klog_putc(c);
-    if (g_quiet) return;
-#endif
+static void port_putc(char c) {
     if (c == '\n') {
         if (tx_wait()) outb(COM1, '\r');
     }
     if (tx_wait()) outb(COM1, (uint8_t)c);
+}
+
+// v5.6: the port is written one piece at a time, so what two cores print
+// at once does not mix within a line. Interrupts stay on while a core
+// writes (the port can be slow: see tx_wait); an interrupt or a task
+// switch on that core may print in between, as in v5.5. Another core
+// waits a while, then writes anyway (the writer may have been ended).
+static volatile int g_port_core = -1;
+static int port_take(void) {
+    int me = cpu_id();
+    if (__atomic_load_n(&g_port_core, __ATOMIC_RELAXED) == me) return 0;   // this core already writes
+    for (int i = 0; i < 2000000; i++) {
+        int free_ = -1;
+        if (__atomic_compare_exchange_n(&g_port_core, &free_, me, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return 1;
+        __asm__ __volatile__("pause");
+    }
+    __atomic_store_n(&g_port_core, me, __ATOMIC_RELAXED);                    // stuck: take it over
+    return 1;
+}
+static void port_give(int took) {
+    if (took) __atomic_store_n(&g_port_core, -1, __ATOMIC_RELEASE);
+}
+
+#ifndef PIHOLE_BUILD
+extern void klog_write(const char *s, int n);
+#endif
+
+// v5.6: a piece of kprintf text: into the kernel log in one go, then out
+// of the port
+void serial_write(const char *s, int n) {
+#ifndef PIHOLE_BUILD
+    klog_write(s, n);
+    if (g_quiet) return;
+#endif
+    int took = port_take();
+    for (int i = 0; i < n; i++) port_putc(s[i]);
+    port_give(took);
+}
+
+void serial_putc(char c) {
+    serial_write(&c, 1);
 }
 
 void serial_puts(const char *s) {

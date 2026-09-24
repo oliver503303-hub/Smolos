@@ -5,7 +5,10 @@
 // with pattern verification, then deliberate misuse (double free,
 // overflow, foreign pointer, write after free) to prove each detector
 // fires and the allocator keeps working afterwards. Every run ends with
-// the heap empty and the per-class leak counters at zero.
+// the heap empty and the per-class leak counters at zero. v5.6: every
+// call lets go of the heap's spinlock on every path, takes frames with it
+// held (kheap -> pmm) and gives a large block's frames back after it
+// (tools/test_kheap_mt.c runs the heap from eight threads).
 //
 //   gcc -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer
 //       -Isrc/kernel tools/test_kheap.c -o build/test_kheap
@@ -18,6 +21,18 @@
 #include <stdarg.h>
 #include <stdint.h>
 
+// ---- the spinlock (src/kernel/spinlock.h) on the host: one core ----
+#define SPINLOCK_HOST
+#define SPIN_CPU() 0
+#define SPIN_NOW() 0
+#define SPIN_HZ    100u
+static void spin_report(const char *what, const char *name, int cpu, const char *where, uint64_t since) {
+    (void)since;
+    fprintf(stderr, "FAIL: spinlock '%s' %s (core %d, taken at %s)\n", name, what, cpu, where ? where : "?");
+    exit(1);
+}
+#include "../src/kernel/spinlock.h"
+
 // ---- fake PMM: every contiguous run is one aligned malloc ----
 #define FAKE_RUNS 4096
 static struct { void *base; uint64_t frames; } g_runs[FAKE_RUNS];
@@ -25,6 +40,8 @@ static uint64_t g_pmm_frames_out, g_pmm_peak;
 static int g_pmm_fail_next;                   // simulate exhaustion
 
 uint64_t pmm_alloc_contig(uint64_t n) {
+    // the heap takes frames with its lock held (the order kheap -> pmm)
+    if (spin_held_here() != 1) { fprintf(stderr, "FAIL: pmm_alloc_contig without the heap's lock\n"); exit(1); }
     if (g_pmm_fail_next) { g_pmm_fail_next = 0; return 0; }
     void *p = aligned_alloc(4096, n * 4096);
     if (!p) return 0;
@@ -39,6 +56,8 @@ uint64_t pmm_alloc_contig(uint64_t n) {
     return 0;
 }
 void pmm_free_contig(uint64_t pa, uint64_t n) {
+    // a large block's frames go back after the heap's lock is let go
+    if (spin_held_here() != 0) { fprintf(stderr, "FAIL: pmm_free_contig under the heap's lock\n"); exit(1); }
     for (int i = 0; i < FAKE_RUNS; i++)
         if (g_runs[i].base == (void *)(uintptr_t)pa) {
             if (g_runs[i].frames != n) { fprintf(stderr, "pmm_free_contig: wrong frame count\n"); abort(); }
@@ -67,12 +86,12 @@ int ksnprintf(char *out, size_t cap, const char *fmt, ...) {
     va_end(ap);
     return n < 0 ? 0 : (n >= (int)cap ? (int)cap - 1 : n);
 }
-static int g_irq_depth;
-uint64_t irq_save_cli(void) { g_irq_depth++; return 1; }
-void irq_restore(uint64_t f) { (void)f; g_irq_depth--; if (g_irq_depth < 0) abort(); }
 
 #define HOST_TEST 1
 #include "../src/kernel/kheap.c"
+
+// every path lets go of the heap's lock
+static int lock_free(void) { return spin_held_here() == 0 && g_kh_lock.cpu == -1 && g_kh_lock.next == g_kh_lock.serving; }
 
 // ---- test helpers ----
 static void die(const char *m) { fprintf(stderr, "FAIL: %s\n", m); exit(1); }
@@ -137,7 +156,7 @@ int main(int argc, char **argv) {
             frees++;
         }
         if (it % 20000 == 0) expect(kheap_check(1) == 0, "kheap_check during stress");
-        expect(g_irq_depth == 0, "irq depth leak");
+        expect(lock_free(), "a call left the heap's lock held");
     }
     for (int i = 0; i < SLOTS; i++) if (slot[i].p) { verify(slot[i].p, slot[i].n, slot[i].tag); kfree(slot[i].p); slot[i].p = 0; frees++; }
 
@@ -250,6 +269,7 @@ int main(int argc, char **argv) {
         void *rn = krealloc(0, 10); expect(rn != 0, "realloc(NULL) acts as malloc"); kfree(rn);
         void *z = kmalloc(10); expect(krealloc(z, 0) == 0, "realloc(p,0) frees");
     }
+    expect(lock_free(), "a fault or out-of-memory path left the heap's lock held");
     kheap_get_stats(&st);
     printf("detectors: %lu faults raised on purpose (bad ptr %lu, double %lu, overflow %lu, list %lu, check %lu)\n",
            (unsigned long)(st.faults - faults0), (unsigned long)st.faults_bad_ptr,
@@ -269,6 +289,7 @@ int main(int argc, char **argv) {
     expect(st.live_blocks == 1, "post-fault stress leaked (expected exactly the interior-pointer block)");
     expect(st.faults == f_before, "post-fault stress raised new faults");
     kheap_dump(line_sink, KHEAP_DUMP_ALL);
+    expect(lock_free(), "the heap's lock is free at the end");
     printf("test_kheap: OK (%ld log lines)\n", g_log_lines);
     return 0;
 }

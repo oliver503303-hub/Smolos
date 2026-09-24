@@ -254,9 +254,27 @@ int uwin_event(window_t *w, wm_msg_t *m) {
     }
 }
 
+// v5.6: the pages the process may still reach through another core's
+// cached translations (it may be running there while the WM task changes
+// its mapping) are freed only after those cores dropped them; if one did
+// not answer, the pages are kept (a leak, logged) rather than reused.
+static void uwin_release(proc_t *p, uint64_t pa, uint64_t frames) {
+#ifdef SERVER_BUILD
+    if (smp_tlb_shootdown(p->pml4) != 0) {
+        kprintf("[proc] '%s' pid=%d: a core did not drop its old window mapping: %lu pages kept\n",
+                p->name, p->pid, (unsigned long)frames);
+        return;
+    }
+#endif
+    pmm_free_contig(pa, frames);
+}
+
 // Grow the back-buffer to `rows` rows: a new run, the old rows copied,
-// the process's mapping switched over (it is not running: this is the WM
-// task, one CPU), the old run freed. On failure the buffer stays as it
+// the process's mapping switched over, the old run freed. v5.6: the
+// process may be running on another core meanwhile (the WM task is on
+// core 0): it keeps drawing into the old run until its core drops the old
+// mapping (uwin_release), which only loses what it drew in between (the
+// PAINT event that follows redraws it). On failure the buffer stays as it
 // is and the proxy paints the missing rows with the background.
 static void uwin_grow(proc_t *p, uwin_t *u, int rows) {
     int H = (int)gfx_h();
@@ -275,12 +293,13 @@ static void uwin_grow(proc_t *p, uwin_t *u, int rows) {
             for (uint64_t o2 = 0; o2 < u->fb_bytes; o2 += PAGE_SIZE)
                 vmm_map(p->pml4, u->user_va + o2, u->fb_pa + o2, VMM_PTE_RW | VMM_PTE_US | VMM_PTE_SHARED);
             for (uint64_t o2 = u->fb_bytes; o2 < off; o2 += PAGE_SIZE) vmm_unmap(p->pml4, u->user_va + o2);
-            pmm_free_contig(pa, frames);
+            uwin_release(p, pa, frames);
             return;
         }
     }
-    pmm_free_contig(u->fb_pa, u->fb_frames);
+    uint64_t old_pa = u->fb_pa, old_frames = u->fb_frames;
     u->fb = nfb; u->fb_pa = pa; u->fb_bytes = frames * PAGE_SIZE; u->fb_frames = frames; u->fb_h = rows;
+    uwin_release(p, old_pa, old_frames);
 }
 
 // The WM calls this when it resized a window (maximize / drag-resize)
@@ -634,6 +653,9 @@ int proc_spawn_as(const char *exe, const char *arg, int ppid, uint32_t uid, cons
     kprintf("[proc] spawned '%s' pid=%d ppid=%d uid=%u entry=%p brk=%p frames=%lu\n",
             p->name, p->pid, p->ppid, (unsigned)uid, (void *)entry, (void *)p->brk, (unsigned long)p->frames);
     int pid = p->pid;
+    // v5.6 Phase 3: programs run on the cores other than core 0 (the
+    // kernel's); their system calls come to core 0 and go back (isr.c)
+    task_set_home(p->task, sched_place_program());
     task_wake(p->task);
     return pid;
 }
@@ -684,20 +706,24 @@ static void kill_now(proc_t *p) {
 }
 static int kill_safe(proc_t *p) { return !p->in_call || task_is_blocked(p->task); }
 
+// v5.6: said (and the parent told) before interrupts are on again: the
+// victim may already have ended on its own core, and the reaper (a core-0
+// task) could otherwise free its slot in between (the log then said
+// "'' pid=0 killed").
 int proc_kill(int pid) {
     proc_t *p = proc_by_pid(pid);
     if (!p || p->state != P_RUNNING) return -1;
     uint64_t fl = irq_save_cli();
     if (p == proc_current() || !kill_safe(p)) {
         p->kill_pending = 1;
-        irq_restore(fl);
         kprintf("[proc] '%s' pid=%d will end when its system call returns\n", p->name, p->pid);
+        irq_restore(fl);
         return 0;
     }
     kill_now(p);
-    irq_restore(fl);
     kprintf("[proc] '%s' pid=%d killed\n", p->name, p->pid);
     proc_notify_parent(p);
+    irq_restore(fl);
     return 0;
 }
 
@@ -784,7 +810,7 @@ static int proc_task_stopped(proc_t *p) {
 int proc_wait(proc_t *parent, int pid, int *status) {
     for (;;) {
         proc_t *z = 0;
-        int have_child = 0;
+        int have_child = 0, stopping = 0;
         uint64_t fl = irq_save_cli();
         for (int i = 0; i < PROC_MAX; i++) {
             proc_t *c = &g_procs[i];
@@ -792,6 +818,7 @@ int proc_wait(proc_t *parent, int pid, int *status) {
             if (pid > 0 && c->pid != pid) continue;
             have_child = 1;
             if (c->state == P_ZOMBIE && proc_task_stopped(c)) { z = c; break; }
+            if (c->state == P_ZOMBIE) stopping = 1;   // ended, its task not yet off its core
         }
         if (!have_child) { irq_restore(fl); return -1; }
         if (z) {
@@ -802,6 +829,14 @@ int proc_wait(proc_t *parent, int pid, int *status) {
             return cpid;
         }
         if (parent->killed) { irq_restore(fl); return -1; }
+        if (stopping) {
+            // v5.6: a child killed while it ran on another core stops there
+            // at that core's next interrupt, after the notify that woke us:
+            // nothing will wake us again, so look again in a tick
+            irq_restore(fl);
+            task_nap_ms(10);
+            continue;
+        }
         task_block_current();
         irq_restore(fl);
         sched_yield();
@@ -829,9 +864,12 @@ void proc_reap(void) {
         if (p->state == P_RUNNING && p->kill_pending) {
             uint64_t fl = irq_save_cli();
             int now = p->state == P_RUNNING && p != proc_current() && kill_safe(p);
-            if (now) kill_now(p);
+            if (now) {                  // (as proc_kill: before a wait could reap it)
+                kill_now(p);
+                kprintf("[proc] '%s' pid=%d killed (deferred)\n", p->name, p->pid);
+                proc_notify_parent(p);
+            }
             irq_restore(fl);
-            if (now) { kprintf("[proc] '%s' pid=%d killed (deferred)\n", p->name, p->pid); proc_notify_parent(p); }
             continue;
         }
         if (p->state != P_ZOMBIE || !proc_task_stopped(p)) continue;

@@ -12,6 +12,7 @@
 [BITS 64]
 
 extern task_exit_c
+extern sched_new_task
 
 global task_switch
 global task_trampoline
@@ -57,7 +58,10 @@ task_switch:
 
 ; First dispatch into a freshly-spawned task. The task.c builder pushed
 ; entry into r12 and arg into r13; we move arg to rdi and call entry.
+; v5.6: the switch that started it still holds the scheduler's lock
+; (interrupts off): sched_new_task lets go of it, then interrupts go on.
 task_trampoline:
+    call    sched_new_task
     sti
     mov     rdi, r13
     call    r12

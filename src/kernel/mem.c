@@ -27,12 +27,20 @@
 //
 // All public entry points disable IRQs across bitmap mutations so a PIT
 // tick that lands mid-allocation can't race a second allocator call into
-// double-issuing the same frame.
+// double-issuing the same frame. v5.6 Phase 4: any core may take frames
+// (the kernel heap's large blocks, from the network's core), so they take
+// the spinlock "pmm" (interrupts off on this core while it is held). It is
+// a leaf: nothing is called under it that takes another lock. Only the
+// boot's E820 walk, on core 0 before the other cores start, works under
+// irq_save_cli() alone. The free counts are read without it (snapshots).
 
 #include "kernel.h"
 #include "io.h"
+#include "spinlock.h"
 
 extern void kprintf(const char *, ...);
+
+static spinlock_t g_pmm_lock = SPINLOCK_INIT("pmm");
 
 #define PMM_BASE         0x00400000ULL         // 4 MiB - clear of kernel BSS at 0x100000
 #define LOW_LIMIT        PMM_LOW_LIMIT         // 1 GiB: end of the identity-mapped zone
@@ -101,6 +109,8 @@ static uint64_t zone_free_range(zone_t *z, uint64_t base, uint64_t end) {
     return n;
 }
 
+static uint64_t zone_alloc_contig(zone_t *z, uint64_t n);
+
 void pmm_consume_e820(const mmap_entry_t *entries, uint32_t n) {
     if (!n || !entries) {
         // Legacy fallback: BIOS gave no map; assume 1 GiB flat (the v1.2
@@ -141,7 +151,9 @@ void pmm_consume_e820(const mmap_entry_t *entries, uint32_t n) {
         uint64_t hframes = (g_top - LOW_LIMIT) / PAGE_SIZE;
         uint64_t bmbytes = (hframes + 7) / 8;
         uint64_t bmframes = (bmbytes + PAGE_SIZE - 1) / PAGE_SIZE;
-        uint64_t pa = pmm_alloc_contig(bmframes);
+        // straight from the zone: boot, one core, and pmm_alloc_contig
+        // would take the PMM's lock inside this section
+        uint64_t pa = zone_alloc_contig(&g_low, bmframes);
         if (pa) {
             g_high.bm = (uint8_t *)(uintptr_t)pa;
             g_high.base = LOW_LIMIT; g_high.frames = hframes; g_high.free = 0; g_high.cursor = 0;
@@ -206,20 +218,20 @@ void pmm_reserve_range(uint64_t pa, uint64_t size) {
     uint64_t start = pa & ~(PAGE_SIZE - 1ULL);
     uint64_t end   = (pa + size + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1ULL);
     uint64_t reserved = 0;
-    uint64_t flags = irq_save_cli();
+    uint64_t flags = spin_lock_irqsave(&g_pmm_lock);
     for (uint64_t a = start; a < end; a += PAGE_SIZE) {
         zone_t *z = zone_of(a);
         if (!z) continue;
         uint64_t i = (a - z->base) / PAGE_SIZE;
         if (!bm_test(z, i)) { bm_set(z, i); z->free--; reserved++; }
     }
-    irq_restore(flags);
+    spin_unlock_irqrestore(&g_pmm_lock, flags);
     if (reserved)
         kprintf("[pmm] reserved %lu frames at 0x%lx..0x%lx\n",
                 (unsigned long)reserved, (unsigned long)start, (unsigned long)end);
 }
 
-// One frame from zone z (next-fit), or 0. Caller holds IRQs off.
+// One frame from zone z (next-fit), or 0. Caller holds the PMM's lock.
 static uint64_t zone_alloc(zone_t *z) {
     if (!z->bm || z->free == 0) return 0;
     for (int pass = 0; pass < 2; pass++) {
@@ -239,7 +251,8 @@ static uint64_t zone_alloc(zone_t *z) {
     return 0;
 }
 
-// n contiguous frames from zone z (first-fit), or 0. Caller holds IRQs off.
+// n contiguous frames from zone z (first-fit), or 0. Caller holds the
+// PMM's lock (or is the boot's E820 walk).
 static uint64_t zone_alloc_contig(zone_t *z, uint64_t n) {
     if (!z->bm || n == 0 || n > z->free) return 0;
     uint64_t run = 0;
@@ -268,9 +281,9 @@ static void zone_free(zone_t *z, uint64_t pa, uint64_t n) {
 
 // Kernel-use frame: low zone only (identity-mapped everywhere), zeroed.
 uint64_t pmm_alloc_frame(void) {
-    uint64_t flags = irq_save_cli();
+    uint64_t flags = spin_lock_irqsave(&g_pmm_lock);
     uint64_t pa = zone_alloc(&g_low);
-    irq_restore(flags);
+    spin_unlock_irqrestore(&g_pmm_lock, flags);
     if (pa) memset((void *)(uintptr_t)pa, 0, PAGE_SIZE);
     return pa;
 }
@@ -279,10 +292,10 @@ uint64_t pmm_alloc_frame(void) {
 // through the physmap. Never use the result as a bare pointer: go
 // through pmm_p2v().
 uint64_t pmm_alloc_frame_user(void) {
-    uint64_t flags = irq_save_cli();
+    uint64_t flags = spin_lock_irqsave(&g_pmm_lock);
     uint64_t pa = zone_alloc(&g_high);
     if (!pa) pa = zone_alloc(&g_low);
-    irq_restore(flags);
+    spin_unlock_irqrestore(&g_pmm_lock, flags);
     if (pa) memset(pmm_p2v(pa), 0, PAGE_SIZE);
     return pa;
 }
@@ -290,9 +303,9 @@ uint64_t pmm_alloc_frame_user(void) {
 void pmm_free_frame(uint64_t pa) {
     zone_t *z = zone_of(pa);
     if (!z) return;
-    uint64_t flags = irq_save_cli();
+    uint64_t flags = spin_lock_irqsave(&g_pmm_lock);
     zone_free(z, pa, 1);
-    irq_restore(flags);
+    spin_unlock_irqrestore(&g_pmm_lock, flags);
 }
 
 uint64_t pmm_free_count_frames(void) { return g_low.free + g_high.free; }
@@ -314,17 +327,17 @@ int pmm_addr_in_range(uint64_t pa) {
 // hands out.
 // ----------------------------------------------------------------------
 uint64_t pmm_alloc_contig(uint64_t n) {
-    uint64_t flags = irq_save_cli();
+    uint64_t flags = spin_lock_irqsave(&g_pmm_lock);
     uint64_t pa = zone_alloc_contig(&g_low, n);
-    irq_restore(flags);
+    spin_unlock_irqrestore(&g_pmm_lock, flags);
     return pa;
 }
 
 uint64_t pmm_alloc_contig_user(uint64_t n) {
-    uint64_t flags = irq_save_cli();
+    uint64_t flags = spin_lock_irqsave(&g_pmm_lock);
     uint64_t pa = zone_alloc_contig(&g_high, n);
     if (!pa) pa = zone_alloc_contig(&g_low, n);
-    irq_restore(flags);
+    spin_unlock_irqrestore(&g_pmm_lock, flags);
     // v5.4: these frames are mapped into a process (window back-buffers):
     // never hand it what an earlier owner left in them (the part of the
     // last page past the window's pixels was not cleared before).
@@ -336,7 +349,7 @@ void pmm_free_contig(uint64_t pa, uint64_t n) {
     if (n == 0 || (pa & (PAGE_SIZE - 1)) != 0) return;
     zone_t *z = zone_of(pa);
     if (!z) return;
-    uint64_t flags = irq_save_cli();
+    uint64_t flags = spin_lock_irqsave(&g_pmm_lock);
     zone_free(z, pa, n);
-    irq_restore(flags);
+    spin_unlock_irqrestore(&g_pmm_lock, flags);
 }

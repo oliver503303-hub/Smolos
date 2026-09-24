@@ -64,8 +64,10 @@ void irq_restore(uint64_t f) { (void)f; }
 typedef struct task task_t;
 static int g_fake_task;
 task_t *task_current(void) { return (task_t *)&g_fake_task; }
+int task_id(task_t *t) { return t ? 1 : 0; }
 void task_block_current(void) {}
 void task_wake(task_t *t) { (void)t; }
+void task_wake_id(task_t *t, int id) { (void)t; (void)id; }
 void sched_yield(void) {}
 void *kmalloc(size_t n) { return calloc(1, n); }
 void kfree(void *p) { free(p); }

@@ -18,8 +18,11 @@ PART is one of
   net       SSH (password, key, refused), SFTP and SCP (round trips,
             refused paths), file sharing (SMB, with the fuzzer), the
             web server (HTTP, HTTPS with its fuzzer), programs using the
-            network (tcpget, fetch), time sync against a time server
-            that answers falsely twice first
+            network (tcpget, fetch), programs killed in the middle of
+            network calls 20 times (sending, in recv, in connect to a
+            port that never answers: no connection is left behind),
+            time sync against a time server that answers falsely twice
+            first
   boot      the compressed kernel: a plain one still starts, damaged
             ones are refused before they run
   smp       the cores (v5.6): at 1, 2, 4, 8 and 12 cores, how many run
@@ -31,7 +34,7 @@ smp part sets its own).
 Writes OUTDIR/checks.txt; the last line reads
 "test_srv: N passed, 0 failed" when everything worked.
 """
-import hashlib, os, re, shutil, socket, subprocess, sys, tempfile, time
+import hashlib, os, re, shutil, socket, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -374,10 +377,167 @@ def part_mem8g(img, out):
 # net
 # ----------------------------------------------------------------------
 SSHO = '-o StrictHostKeyChecking=no -o UserKnownHostsFile=known -o LogLevel=ERROR'
+NB_PAT = bytes(range(251)) * 263           # netbench's bytes: byte i of a stream is i % 251
+
+
+def netstat_rows(sh):
+    """netstat's rows (listeners and connections), sorted"""
+    return sorted(l.strip() for l in sh.run('netstat').splitlines() if l.strip().startswith('tcp'))
+
+
+def netstat_settled(sh, timeout=60):
+    """netstat once no connection is opening or closing any more"""
+    busy = ('SYN_', 'FIN_WAIT', 'CLOSING', 'LAST_ACK', 'TIME_WAIT', 'CLOSE_WAIT')
+    end = time.time() + timeout
+    while True:
+        rows = netstat_rows(sh)
+        if not any(b in r for r in rows for b in busy) or time.time() > end:
+            return rows
+        time.sleep(1)
+
+
+def kill_loop(sh, rounds, p_nb, p_hold, p_black):
+    """v5.6: programs killed in the middle of their network calls, `rounds`
+    times each: netbench sending (source), tcpget waiting in recv() for a
+    server that keeps quiet, tcpget waiting in connect() for a port that
+    never answers (SYN_SENT). Every connection must go away: netstat is
+    back to what it was before. The netbench streams are checked byte by
+    byte up to where they were cut."""
+    stop = threading.Event()
+    held = []                                   # the quiet server's connections that sent a request
+    socks = []
+
+    def hold_srv(ls):                           # reads until the other side closes, answers nothing
+        while not stop.is_set():
+            try:
+                c, _ = ls.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+
+            def drain(c=c):
+                c.settimeout(120)
+                seen = False
+                try:
+                    while True:
+                        b = c.recv(4096)
+                        if not b:
+                            break
+                        if not seen:
+                            held.append(1)
+                            seen = True
+                except OSError:
+                    pass
+                c.close()
+            threading.Thread(target=drain, daemon=True).start()
+    ls = socket.socket()
+    ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    ls.bind(('127.0.0.1', p_hold))
+    ls.listen(8)
+    ls.settimeout(1)
+    socks.append(ls)
+    threading.Thread(target=hold_srv, args=(ls,), daemon=True).start()
+    # a port that never answers: a listener whose queue is full (one
+    # connection nobody takes); the host drops every further SYN, so
+    # QEMU never completes the VM's connection
+    bh = socket.socket()
+    bh.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    bh.bind(('127.0.0.1', p_black))
+    bh.listen(0)
+    socks.append(bh)
+    for _ in range(2):
+        f = socket.socket()
+        f.setblocking(False)
+        f.connect_ex(('127.0.0.1', p_black))
+        socks.append(f)
+    time.sleep(0.5)
+
+    base = netstat_settled(sh)
+    streams = []                                # netbench source: (bytes received, all as sent)
+    nb_ok = hold_ok = syn_ok = killed = 0
+    t0 = time.time()
+    for i in range(rounds):
+        # netbench source, killed after 256 KiB
+        pid = sh.start('netbench source 7000 64')
+        mid = threading.Event()
+        res = [0, True]
+
+        def reader(res=res, mid=mid):
+            end = time.time() + 60
+            while time.time() < end:
+                try:
+                    s = socket.create_connection(('127.0.0.1', p_nb), timeout=10)
+                except OSError:
+                    time.sleep(0.3)
+                    continue
+                s.settimeout(60)
+                try:
+                    while True:
+                        b = s.recv(65536)
+                        if not b:
+                            break
+                        o = res[0] % 251
+                        res[1] = res[1] and b == NB_PAT[o:o + len(b)]
+                        res[0] += len(b)
+                        if res[0] >= 256 << 10:
+                            mid.set()
+                except OSError:
+                    pass
+                s.close()
+                if res[0]:
+                    break
+                time.sleep(0.3)                 # nothing listened yet: again
+            mid.set()
+        rt = threading.Thread(target=reader, daemon=True)
+        rt.start()
+        mid.wait(90)
+        nb_ok += res[0] >= 256 << 10
+        sh.run('kill %d' % pid)
+        how, _ = sh.ended('netbench', pid, 60)
+        killed += how.startswith(('killed', 'exited (-9)'))
+        # tcpget in recv(): its request arrived, no answer comes
+        n = len(held)
+        pid = sh.start('tcpget 10.0.2.2 %d /' % p_hold)
+        end = time.time() + 60
+        while len(held) == n and time.time() < end:
+            time.sleep(0.2)
+        hold_ok += len(held) > n
+        time.sleep(0.3)
+        sh.run('kill %d' % pid)
+        how, _ = sh.ended('tcpget', pid, 60)
+        killed += how.startswith(('killed', 'exited (-9)'))
+        # tcpget in connect(): SYN_SENT to the port that never answers
+        pid = sh.start('tcpget 10.0.2.2 %d /' % p_black)
+        end = time.time() + 30
+        seen = False
+        while not seen and time.time() < end:
+            seen = any('10.0.2.2:%d  SYN_SENT' % p_black in r for r in netstat_rows(sh))
+        syn_ok += seen
+        sh.run('kill %d' % pid)
+        how, _ = sh.ended('tcpget', pid, 60)
+        killed += how.startswith(('killed', 'exited (-9)'))
+        rt.join(120)
+        streams.append(tuple(res))
+    lines.append('INFO kill loop: %d rounds in %.0f s; netbench streams cut at %s KiB' %
+                 (rounds, time.time() - t0, [s[0] >> 10 for s in streams]))
+    print(lines[-1], flush=True)
+    ok(nb_ok == rounds and hold_ok == rounds and syn_ok == rounds,
+       'kill loop: each program was in the middle of its call (sending %d, in recv %d, in SYN_SENT %d of %d)'
+       % (nb_ok, hold_ok, syn_ok, rounds))
+    ok(killed == 3 * rounds, 'kill loop: all %d programs ended by the kill (%d)' % (3 * rounds, killed))
+    ok(all(s[1] for s in streams), 'kill loop: every netbench stream arrived as sent, up to where it was cut',
+       [s for s in streams if not s[1]])
+    after = netstat_settled(sh)
+    ok(after == base, 'kill loop: netstat is back to what it was (%d rows)' % len(base), (base, after))
+    stop.set()
+    for s in socks:
+        s.close()
 
 
 def part_net(img, out):
     P_SSH, P_SMB, P_HTTP, P_HTTPS, P_HOST, P_NTP = 16322, 16345, 16380, 16343, 16390, 16123
+    P_NB, P_HOLD, P_BLACK = 16370, 16391, 16392    # netbench in the VM (port 7000); a quiet server; a port that never answers
     d = os.path.join(out, 'net')
     os.makedirs(d, exist_ok=True)
     hd = os.path.join(d, 'host')
@@ -391,7 +551,8 @@ def part_net(img, out):
     np_ = subprocess.Popen([sys.executable, os.path.join(HERE, 'ntpserver.py'), str(P_NTP), '--forge'],
                            stdout=open(os.path.join(d, 'ntp.log'), 'w'), stderr=subprocess.STDOUT)
     nic = ('user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:%d-:22,hostfwd=tcp:127.0.0.1:%d-:445,'
-           'hostfwd=tcp:127.0.0.1:%d-:80,hostfwd=tcp:127.0.0.1:%d-:443' % (P_SSH, P_SMB, P_HTTP, P_HTTPS))
+           'hostfwd=tcp:127.0.0.1:%d-:80,hostfwd=tcp:127.0.0.1:%d-:443,hostfwd=tcp:127.0.0.1:%d-:7000'
+           % (P_SSH, P_SMB, P_HTTP, P_HTTPS, P_NB))
     vm, t, simg = boot(img, out, 'net', 'Oliver:secret:admin:sharepass1,Bob:bobpw:standard:bobshare1',
                        'icmp=1\\nwebadmin=1\\n', nic=nic)
     try:
@@ -501,6 +662,9 @@ def part_net(img, out):
                    ' -P %d -b - Oliver@127.0.0.1 > /dev/null 2>&1; cmp host/big.bin fetched.bin && echo "fetched file OK"' % P_SSH, d, 200)
         ok('fetched file OK' in got, 'the fetched file is whole (read back over SFTP)', got)
 
+        # --- v5.6: kills in the middle of network calls leave no connection behind
+        kill_loop(sh, 20, P_NB, P_HOLD, P_BLACK)
+
         # --- time sync (the time server answers falsely twice first)
         sh.run('services ntpserver 10.0.2.2:%d' % P_NTP)
         sh.run('services ntp on')
@@ -569,8 +733,20 @@ def part_boot(img, out):
                 # runner checks for kernel faults
                 os.replace(vm.serial_path, os.path.join(out, name, 'expected-stage2-panic.log'))
 
-    sl = boot_with('plain', raw, 'SmolOS Server v', 180)
-    ok('booting (build' in sl, 'the new stage2 still starts a plain (version-1) kernel', sl[-300:])
+    # a plain (version-1) kernel: v5.5's, the one a disk updated from v5.5
+    # may hold next to the new stage2 (the build's own kernel has outgrown
+    # the plain load window, 575 KiB: that is why v5.6 packs it)
+    lines.append('INFO the build\'s plain kernel: %d KiB (a plain kernel may have at most 575 KiB)' % (len(raw) // 1024))
+    print(lines[-1], flush=True)
+    old = os.path.join(os.path.dirname(HERE), 'versions', 'server-v5.5', 'smolos-server-v5.5.img')
+    with open(old, 'rb') as f:
+        f.seek(KERNEL_BYTE)
+        oh = f.read(40)
+        f.seek(KERNEL_BYTE)
+        plain = f.read(struct.unpack_from('<I', oh, 20)[0])
+    ok(oh[:8] == b'SMOLKERN' and struct.unpack_from('<I', oh, 8)[0] == 1, "v5.5's kernel is a plain one (version 1)")
+    sl = boot_with('plain', plain, 'SmolOS Server v', 180)
+    ok('booting (build' in sl, "the new stage2 still starts a plain (version-1) kernel (v5.5's)", sl[-300:])
     bad = bytearray(packed)
     bad[len(bad) // 2] ^= 0x5A                  # inside the LZ4 block, CRC made to match
     sl = boot_with('badblock', fixcrc(bad), 'stage2 panic', 60)
@@ -611,6 +787,10 @@ def part_smp(img, out):
             if n > 8:
                 ok('(at most 8 are used)' in sl, '12 cores: only 8 are used, the log says so')
             sh = Shell(t, 'Oliver', 'secret')
+            # v5.6 Phase 3: the password hash (this sign-in) ran on another core
+            hc = re.findall(r'\[users\] password hashes run on core (\d+)', sh.log(200))
+            ok(hc and (int(hc[0]) >= 1 if run > 1 else hc[0] == '0'),
+               '%d cores: the password hash ran on core %s' % (run, hc[0] if hc else '?'), hc)
             got = sh.run('cpu')
             ok('%d core%s in this machine, %d running' % (n, '' if n == 1 else 's', run) in got, 'cpu: %d in the machine, %d running' % (n, run), got)
             got = sh.run('cpu ping', 90)
@@ -619,6 +799,95 @@ def part_smp(img, out):
             if run > 1:
                 got = sh.run('cpu ping', 90)
                 ok(got.count('woke up and answered') == run - 1, 'cpu ping again', got)
+            # v5.6 Phase 2: the scheduler across the cores (moves, sleep,
+            # block and wake from core 0, a spinning task ended from core
+            # 0, the log from every core)
+            got = sh.run('cpu selftest', 300)
+            ok('selftest passed' in got and 'WRONG' not in got, '%d cores: cpu selftest' % run, got)
+            m = re.search(r'(\d+) moves by \d+ tasks between \d+ cores? in (\d+) ms', got)
+            if m:
+                lines.append('INFO %d cores: %s moves in %s ms' % (run, m.group(1), m.group(2)))
+                print(lines[-1], flush=True)
+            # (signed in on the serial console, the log stays in memory: `log`)
+            logged = [l for l in sh.log(200).splitlines() if 'selftest: mover' in l]
+            ok(len(logged) == 18 and all(re.search(r'^\[smp\] selftest: mover \d, round \d000, on core \d$', l.strip('\r ')) for l in logged),
+               'the log from every core: 18 whole lines', logged[:20])
+            ok(sh.run('cpu selftest', 300).count('selftest passed') == 1, '%d cores: cpu selftest again' % run)
+            got = sh.run('cpu')
+            per = re.findall(r'core (\d+)\s+APIC id \d+.*busy (\d+)\.\d% since the start, (\d+) switches', got)
+            ok(len(per) == run and all(int(sw) > 0 for _, _, sw in per),
+               'cpu: every core counts its switches and busy time (%s)' % ', '.join('core %s %s%%' % (c, b) for c, b, _ in per), got)
+            # v5.6 Phase 3: programs run on the other cores; their system
+            # calls and faults are dealt with on core 0
+            sh.run('cd \\')
+            pid = sh.start('primes 20000000')
+            on, got = [], ''
+            # (its first moments are system calls on core 0, clearing its
+            # memory: look a few times; with one core, that core runs the
+            # shell while `cpu` answers)
+            for _ in range(8 if run > 1 else 1):
+                time.sleep(0.4)
+                got = sh.run('cpu')
+                on = re.findall(r'core (\d+)\s+APIC id \d+.*now: p:primes', got)
+                if on:
+                    break
+            if run > 1:
+                ok(pid and on and int(on[0]) >= 1, '%d cores: a program runs on a core other than 0 (core %s)' % (run, on[0] if on else '?'), got)
+            how, log = sh.ended('primes', pid, 300)
+            solo = [int(x) for x in re.findall(r'primes up to 20000000 in (\d+) ms', log)]
+            ok(how == 'exited (0)' and solo, '%d cores: primes 20000000 alone ends (%s ms)' % (run, solo[-1] if solo else '?'), how)
+            # several at once, each on its own core (seen in `cpu` while they run)
+            k = min(max(run - 1, 1), 3)
+            pids = [sh.start('primes 50000000') for _ in range(k)]
+            t0 = time.time()
+            seen = set()
+            for _ in range(4):
+                time.sleep(0.7)
+                seen |= set(int(x) for x in re.findall(r'core (\d+)\s+APIC id \d+.*now: p:primes', sh.run('cpu')))
+            hows = [sh.ended('primes', p, 900)[0] for p in pids]
+            wall = time.time() - t0
+            log = sh.log(200)
+            at = log.find("spawned 'primes' pid=%d " % pids[0]) if pids[0] else -1
+            ms = [int(x) for x in re.findall(r'primes up to 50000000 in (\d+) ms', log[at:])] if at >= 0 else []
+            lines.append('INFO %d cores: primes 20M alone %s ms; %d x primes 50M at once: %s ms each, %.1f s in all; seen on cores %s'
+                         % (run, solo[-1] if solo else '?', k, ms, wall, sorted(seen)))
+            print(lines[-1], flush=True)
+            ok(all(pids) and all(h == 'exited (0)' for h in hows) and len(ms) == k,
+               '%d cores: %d programs at once, each ends with its answer' % (run, k), (hows, ms))
+            if run > 1:
+                ok(len(seen) >= k and 0 not in seen, '%d cores: the %d programs ran on %d different cores other than 0 (%s)'
+                   % (run, k, len(seen), sorted(seen)), sorted(seen))
+            if run >= 4:
+                # more programs than cores: a core that runs dry takes over
+                # one waiting for a busy core (work stealing)
+                before = sum(int(x) for x in re.findall(r'took over (\d+)', sh.run('cpu')))
+                m = min(2 * (run - 1) + 1, 9)     # (the log shows 200 lines: about 16 a program)
+                pids = [sh.start('primes 20000000') for _ in range(m)]
+                hows = [sh.ended('primes', p, 900)[0] for p in pids]
+                after = sum(int(x) for x in re.findall(r'took over (\d+)', sh.run('cpu')))
+                log = sh.log(200)
+                at = log.find("spawned 'primes' pid=%d " % pids[0]) if pids[0] else -1
+                right = len(re.findall(r'1270607 primes up to 20000000', log[at:])) if at >= 0 else 0
+                ok(all(pids) and all(h == 'exited (0)' for h in hows) and right >= m and after > before,
+                   '%d cores: %d programs on %d cores all end right; idle cores took over %d waiting ones'
+                   % (run, m, run - 1, after - before), (hows, right, before, after))
+            pid = sh.start('crashme null')
+            how, log = sh.ended('crashme', pid, 60)
+            where = re.findall(r'\[exception\] vec=14 \(Page fault\) err=0x\w+ on core (\d+)', log)
+            ok(how == 'terminated: Page fault' and where and (int(where[-1]) >= 1 if run > 1 else where[-1] == '0'),
+               '%d cores: a program that crashes on %s is ended, the system goes on' % (run, 'another core' if run > 1 else 'core 0'), (how, where))
+            pid = sh.start('crashme loop')
+            time.sleep(1)
+            got = sh.run('cpu')
+            spun = re.findall(r'core (\d+)\s+APIC id \d+.*now: p:crashme', got)
+            got = sh.run('kill %d' % pid)
+            how, _ = sh.ended('crashme', pid, 60)
+            reaped = "reaped 'crashme' pid=%d" % pid in sh.log_wait("reaped 'crashme' pid=%d" % pid, 30)
+            gone = 'p:crashme' not in sh.run('cpu')
+            ok('ending it' in got and how.startswith(('killed', 'exited (-9)')) and reaped and gone
+               and (run == 1 or (spun and int(spun[0]) >= 1)),
+               '%d cores: a program spinning on core %s is killed from core 0, reaped, and no core runs it'
+               % (run, spun[0] if spun else '?'), (got, how, reaped, gone))
             # the sleeping cores cost the host little: QEMU's CPU time while idle
             time.sleep(5)
             a = qemu_cpu_s(vm)

@@ -115,11 +115,14 @@ typedef struct __attribute__((packed)) {
     uint16_t csum_offset;
 } vnet_hdr_t;
 
-// Per-buffer storage: header + ethernet payload, contiguous.
+// Per-buffer storage: header + ethernet payload, contiguous. v5.6: TX
+// descriptor d always carries g_tx_bufs[d], so a buffer is written again
+// only after the device has given its descriptor back (a round robin over
+// the buffers reused one the device was still reading once more than 16
+// frames were on their way).
 static uint8_t g_rx_bufs[VQ_BUFS][VQ_BUF_BYTES] __attribute__((aligned(16)));
 static uint8_t g_tx_bufs[VQ_BUFS][VQ_BUF_BYTES] __attribute__((aligned(16)));
-static uint16_t g_tx_next;          // simple round-robin TX slot
-static uint8_t  g_tx_inflight[VQ_SIZE];   // descriptor handed to the device, not yet reaped
+static uint8_t  g_tx_inflight[VQ_BUFS];   // descriptor handed to the device, not yet reaped
 
 // ----- Driver state -----
 static int       g_present;
@@ -174,11 +177,13 @@ static void vq_setup_area(uint8_t *area, vq_t *vq) {
     vq->avail = (volatile virtq_avail_t *)(area + 4096);
     vq->used  = (volatile virtq_used_t  *)(area + 8192);
     for (int i = 0; i < VQ_AREA_SIZE; i++) area[i] = 0;
-    // Build a free list: every descriptor's `next` points at i+1.
-    for (int i = 0; i < VQ_SIZE - 1; i++) vq->desc[i].next = (uint16_t)(i + 1);
-    vq->desc[VQ_SIZE - 1].next = 0xFFFF;
+    // Build a free list: every descriptor's `next` points at i+1. v5.6:
+    // only the first VQ_BUFS, one per buffer (descriptor d <-> buffer d);
+    // the ring itself keeps the device's VQ_SIZE entries.
+    for (int i = 0; i < VQ_BUFS - 1; i++) vq->desc[i].next = (uint16_t)(i + 1);
+    vq->desc[VQ_BUFS - 1].next = 0xFFFF;
     vq->free_head  = 0;
-    vq->free_count = VQ_SIZE;
+    vq->free_count = VQ_BUFS;
     vq->last_used  = 0;
 }
 
@@ -220,6 +225,7 @@ static void rx_refill_all(void) {
 
 // ----- Public API -----
 int net_present(void)         { return g_present; }
+int net_irq(void)             { return g_present ? g_irq : -1; }
 const uint8_t *net_mac(void)  { return g_mac; }
 const char *net_chipset(void) { return g_present ? "virtio-net (legacy PCI)" : "(none)"; }
 uint32_t net_rx_packets(void) { return g_rx_pkts; }
@@ -320,24 +326,26 @@ int net_init(void) {
 static void tx_reap(void);
 
 // ----- TX -----
+// v5.6: the whole send with interrupts off. TCP sends with them off, but
+// ARP, UDP and ICMP send with them on, from the net task and from other
+// tasks: a switch in the middle let a second sender take the same
+// descriptor or change the free list under the first.
 int net_send_frame(const void *data, uint32_t len) {
     if (!g_present) return -1;
     if (len == 0 || len > VQ_BUF_BYTES - sizeof(vnet_hdr_t)) return -1;
 
-    // Reclaim finished transmits first so the round-robin buffer we are
-    // about to reuse isn't one the device is still reading.
+    uint64_t fl = irq_save_cli();
+    // Reclaim finished transmits first. All buffers still on their way:
+    // the frame is dropped (TCP sends it again, UDP callers retry).
     tx_reap();
-    if (g_tx.free_count == 0) return -1;
-    int slot = g_tx_next;
-    g_tx_next = (uint16_t)((g_tx_next + 1) % VQ_BUFS);
+    int d = vq_alloc_desc(&g_tx);
+    if (d < 0) { irq_restore(fl); return -1; }
 
-    uint8_t *buf = g_tx_bufs[slot];
+    uint8_t *buf = g_tx_bufs[d];
     vnet_hdr_t *h = (vnet_hdr_t *)buf;
     for (size_t i = 0; i < sizeof(*h); i++) ((uint8_t *)h)[i] = 0;
     memcpy(buf + sizeof(*h), data, len);
 
-    int d = vq_alloc_desc(&g_tx);
-    if (d < 0) return -1;
     g_tx.desc[d].addr  = (uint64_t)(uintptr_t)buf;
     g_tx.desc[d].len   = (uint32_t)(sizeof(*h) + len);
     g_tx.desc[d].flags = 0;             // device READS this buffer
@@ -348,6 +356,7 @@ int net_send_frame(const void *data, uint32_t len) {
 
     g_tx_pkts++;
     g_tx_bytes += len;
+    irq_restore(fl);
     return (int)len;
 }
 
@@ -390,7 +399,8 @@ static void rx_drain(void) {
     vio_outw(VIO_QNOTIFY, 0);
 }
 
-// Reclaim TX descriptors the device has signalled done.
+// Reclaim TX descriptors the device has signalled done (interrupts off:
+// the free list is shared with net_send_frame).
 static void tx_reap(void) {
     int budget = VQ_SIZE;
     while (g_tx.last_used != g_tx.used->idx && budget-- > 0) {
@@ -400,7 +410,7 @@ static void tx_reap(void) {
         // Only free descriptors we actually handed out: a repeated or
         // bogus id from the device would otherwise double-link the free
         // list and hand two future frames the same descriptor.
-        if (id < VQ_SIZE && g_tx_inflight[id]) {
+        if (id < VQ_BUFS && g_tx_inflight[id]) {
             g_tx_inflight[id] = 0;
             vq_free_desc(&g_tx, (int)id);
         }
@@ -422,7 +432,9 @@ void net_poll(void) {
     }
     // Always drain — RX may have queued without an IRQ if we missed it.
     rx_drain();
+    uint64_t fl = irq_save_cli();
     tx_reap();
+    irq_restore(fl);
     if (g_have_status_feat) {
         g_link_status = vio_inw(VIO_DEV_CFG + 6);
     }

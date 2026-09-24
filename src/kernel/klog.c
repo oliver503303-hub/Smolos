@@ -14,8 +14,15 @@
 // "[app <name>]" in front of each of its lines, and no line is longer
 // than KLOG_LINE bytes (a reader takes whole lines). tools/test_klog.c
 // checks all of that on the host.
+//
+// v5.6: any core may write to it: a spinlock (interrupts off while held)
+// guards the ring. After a panic it is written without the lock (the
+// panic may have come from inside it), and so is a line from an
+// exception that came while this core held the lock (it would wait for
+// itself forever): best effort, as before v5.6.
 #include "kernel.h"
 #include "io.h"
+#include "spinlock.h"
 
 #define KLOG_SIZE (64 * 1024)
 #define KLOG_LINE 1000                       // a longer line goes on in a new one (readers take whole lines)
@@ -24,6 +31,14 @@ static uint64_t g_klog_head;                 // bytes ever written; the next byt
 static int      g_klog_bol = 1;              // the next byte starts a line
 static int      g_klog_owner;                // v5.5: who writes the line in progress (0 the kernel, else a pid)
 static uint32_t g_klog_col;                  // its length so far
+static spinlock_t g_klog_lock = SPINLOCK_INIT("klog");
+extern volatile int g_panicking;             // panic.c
+
+// write without the lock: a panic, or this core holds it already (an
+// exception inside the locked part)
+static int klog_unlocked(void) {
+    return g_panicking || __atomic_load_n(&g_klog_lock.cpu, __ATOMIC_RELAXED) == SPIN_CPU();
+}
 
 static void klog_put(char c) { g_klog[g_klog_head % KLOG_SIZE] = c; g_klog_head++; }
 
@@ -56,24 +71,34 @@ static void klog_byte(int owner, const char *tag, char c) {
 }
 
 void klog_putc(char c) {
-    uint64_t fl = irq_save_cli();
+    if (klog_unlocked()) { klog_byte(0, 0, c); return; }
+    uint64_t fl = spin_lock_irqsave(&g_klog_lock);
     klog_byte(0, 0, c);
-    irq_restore(fl);
+    spin_unlock_irqrestore(&g_klog_lock, fl);
+}
+
+// v5.6: a piece of the kernel's own text (kprintf) in one go: what
+// another core writes at the same time goes before or after it
+void klog_write(const char *s, int n) {
+    if (klog_unlocked()) { for (int i = 0; i < n; i++) klog_byte(0, 0, s[i]); return; }
+    uint64_t fl = spin_lock_irqsave(&g_klog_lock);
+    for (int i = 0; i < n; i++) klog_byte(0, 0, s[i]);
+    spin_unlock_irqrestore(&g_klog_lock, fl);
 }
 
 // v5.5: a program's SYS_WRITE (tag: its name when an account started it,
 // 0 for the system's own services, whose lines carry their own [name])
 void klog_prog(int pid, const char *tag, const char *s, uint64_t n) {
-    uint64_t fl = irq_save_cli();
+    uint64_t fl = spin_lock_irqsave(&g_klog_lock);
     for (uint64_t i = 0; i < n; i++) klog_byte(pid, tag, s[i]);
-    irq_restore(fl);
+    spin_unlock_irqrestore(&g_klog_lock, fl);
 }
 
 // Whole lines from *pos on (at most cap bytes); *pos moves past them.
 // A position older than the ring starts at the oldest whole line.
 int64_t klog_read(uint64_t *pos, char *out, uint64_t cap) {
     if (!cap) return 0;
-    uint64_t fl = irq_save_cli();
+    uint64_t fl = spin_lock_irqsave(&g_klog_lock);
     uint64_t head = g_klog_head, p = *pos;
     uint64_t oldest = head > KLOG_SIZE ? head - KLOG_SIZE : 0;
     if (p > head) p = head;                               // a position from before a restart
@@ -92,6 +117,6 @@ int64_t klog_read(uint64_t *pos, char *out, uint64_t cap) {
     }
     if (!whole && n == cap) whole = n;                    // a line longer than the reader's buffer: move on anyway
     *pos = p + whole;
-    irq_restore(fl);
+    spin_unlock_irqrestore(&g_klog_lock, fl);
     return (int64_t)whole;
 }
