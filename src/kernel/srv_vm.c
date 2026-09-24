@@ -1105,13 +1105,24 @@ static void containers(cmd_ctx_t *c, int argc, char **argv) {
     vfs_mkdir_p(dir);                                    // (fetch writes into it)
     cred_leave(old);
     int good = 0;
+    // (the web admin asks every few seconds: a file is hashed again only
+    // when its size or time changed)
+    static struct { uint64_t size; uint32_t mtime; int ok; } seen[2];
     for (int i = 0; i < 2; i++) {
         char hex[65];
+        vfs_stat_t fst;
         vm_dir(CT_NAME, g_ct_files[i].file, p, sizeof(p));
         old = cred_enter_system();
-        int r = file_sha256(p, hex);
+        int r = vfs_stat(p, &fst);
+        if (r == 0 && seen[i].ok && seen[i].size == fst.size && seen[i].mtime == fst.mtime) r = 1;   // known good
+        else if (r == 0) {
+            r = file_sha256(p, hex);
+            seen[i].ok = r == 0 && !strcmp(hex, g_ct_files[i].sha);
+            seen[i].size = fst.size; seen[i].mtime = fst.mtime;
+            if (seen[i].ok) r = 1;
+        }
         cred_leave(old);
-        const char *st = r < 0 ? "missing" : strcmp(hex, g_ct_files[i].sha) ? "bad" : "ok";
+        const char *st = r < 0 ? "missing" : r == 1 ? "ok" : "bad";
         good += st[0] == 'o';
         ksnprintf(b, sizeof(b), "%s=%s", g_ct_files[i].key, st); cmd_out(c, b);
         ksnprintf(b, sizeof(b), "%s_url=" CT_URL "%s", g_ct_files[i].key, g_ct_files[i].file); cmd_out(c, b);
