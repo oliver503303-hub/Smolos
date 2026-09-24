@@ -28,7 +28,7 @@ for f in src/kernel/update_fmt.c lib/crypto/openssh/openbsd-compat/sha2.c; do
        -I"$top/lib/crypto/compat" -I"$top/lib/crypto/openssh" -I"$top/src/kernel" -c "$top/$f" -o "$H/upd_$(basename "$f" .c).o" || exit 1
 done
 cc -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer -Wall -Wextra -Wno-unused-parameter \
-   -DSMOL_HOST_TEST -I"$B/inc" -I"$top/include" -I"$top/user/daemons/common" -I"$top/user/daemons/webadmind" \
+   -DSMOL_HOST_TEST -DSMOL_HOST_UPDATE -I"$B/inc" -I"$top/include" -I"$top/user/daemons/common" -I"$top/user/daemons/webadmind" \
    "$top"/user/daemons/webadmind/*.c "$top/tools/daemon_host.c" "$H/upd_update_fmt.o" "$H/upd_sha2.o" "$LIB" -o "$H/host_webadmind" || exit 1
 echo "built $H/host_webadmind"
 [ "${1:-}" = build ] && exit 0

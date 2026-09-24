@@ -54,7 +54,7 @@ static int si_event(window_t *w, wm_msg_t *m) {
                               (unsigned long)(pit_ticks() / 100));
                     gfx_text(cx + 24, yy, buf, COL_BLACK, COL_LIGHT_GRAY, 1); yy += 14;
                     gfx_text(cx + 24, yy, "Subsystems:       PMM Heap Tasks VMM Syscalls", COL_BLACK, COL_LIGHT_GRAY, 1); yy += 14;
-                    gfx_text(cx + 24, yy, "                  WM SmolFS ATA PCI RTC PCSpk RNG Power", COL_BLACK, COL_LIGHT_GRAY, 1); yy += 14;
+                    gfx_text(cx + 24, yy, "                  WM FAT32 ATA PCI RTC PCSpk RNG Power", COL_BLACK, COL_LIGHT_GRAY, 1); yy += 14;
                     gfx_text(cx + 24, yy, "License:          MIT", COL_BLACK, COL_LIGHT_GRAY, 1); yy += 14;
                     break;
                 }

@@ -2,6 +2,7 @@
 """VM integration test for the Server edition (tools/test_vm.py, v5.5).
 
     python3 tools/test_vm.py IMG OUTDIR
+    python3 tools/test_vm.py DESKTOP-IMG OUTDIR desktop
 
 Boots IMG the way Proxmox does (virtio-serial with the QEMU guest agent
 port "org.qemu.guest_agent.0", an ACPI machine) and checks, as the
@@ -22,8 +23,14 @@ A third signs in on the serial console (COM1 on a socket, as Proxmox's
 serial terminal): who may sign in, commands, history, line editing, the
 kernel log kept off the port, signing out. A fourth boots without any
 serial port (Proxmox's default) and checks the web admin answers. The
-last two install an update file through the web admin (with a kernel
-whose boot banner says "BUILD") and start it.
+next two install an update file through the web admin (with a kernel
+whose boot banner says "BUILD") and start it. The last two install the
+server from its CD onto an empty disk and start it.
+
+With "desktop" the image is the Desktop Edition's (build/smolos.img):
+the guest agent (on and off) and the power button as above, then an
+update file installed with the Terminal's "update" command (over SSH)
+and started with "restart".
 
 Writes OUTDIR/checks.txt; the last line reads
 "test_vm: N passed, 0 failed" when everything worked.
@@ -35,6 +42,8 @@ from qemu_drive import VM  # noqa: E402
 
 passed = failed = 0
 lines = []
+DESKTOP = False                           # the Desktop Edition's image (argument 3)
+READY = 'listening on port 5000'          # the boot has finished (desktop: the Welcome screen)
 
 
 def ok(cond, what, detail=''):
@@ -142,6 +151,8 @@ def agent_boot(img, out):
         oi = r.get('return', {})
         ok(oi.get('id') == 'smolos' and 'SmolOS' in oi.get('pretty-name', '')
            and oi.get('machine') == 'x86_64', 'guest-get-osinfo', r)
+        ok(('Desktop Edition' in oi.get('pretty-name', '')) == DESKTOP
+           and ('Server' in oi.get('pretty-name', '')) != DESKTOP, 'guest-get-osinfo names this edition', r)
         r = a.call('guest-get-host-name')
         ok(isinstance(r.get('return', {}).get('host-name'), str)
            and r['return']['host-name'] != '', 'guest-get-host-name', r)
@@ -237,7 +248,8 @@ def agent_off_boot(img, out):
     oimg = os.path.join(out, 'agent-off.img')
     shutil.copy(img, oimg)
     subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fatput.py'), oimg, 'system/',
-                    'system/services.cfg:"icmp=1\\nwebadmin=1\\nqga=0\\n"'], check=True, stdout=subprocess.DEVNULL)
+                    'system/services.cfg:"icmp=1\\nwebadmin=1\\nqga=0\\n"' if not DESKTOP else
+                    'system/services.cfg:"icmp=1\\nqga=0\\n"'], check=True, stdout=subprocess.DEVNULL)
     d = tempfile.mkdtemp(prefix='sg')
     sock = os.path.join(d, 'qga.sock')
     vm = VM(oimg, os.path.join(out, 'agent-off'), extra=[
@@ -268,7 +280,7 @@ def button_boot(img, out):
     try:
         vm.wait_serial('[acpi] power button ready', 90)
         ok(True, 'the ACPI power button is ready')
-        vm.wait_serial('listening on port 5000', 60)
+        vm.wait_serial(READY, 60)
         time.sleep(2)
         vm.cmd('system_powerdown')
         t0 = time.time()
@@ -642,10 +654,169 @@ def update_boot(img, out):
         vm.stop()
 
 
+def iso_install_boot(img, out):
+    """Setup from the Server edition's CD onto an empty IDE disk (as for
+    a Proxmox VM made from the ISO); the installed server starts and
+    waits to be set up in a web browser"""
+    import glob, struct, urllib.request
+    import qemu_drive
+    top = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    iso = sorted(glob.glob(os.path.join(top, 'build-server', 'smolos-*-server.iso')))[-1]
+    disk = os.path.join(out, 'iso-install.img')
+    with open(disk, 'wb') as f:
+        f.truncate(96 * 1024 * 1024)
+    vm = VM(disk, os.path.join(out, 'install1'), extra=['-cdrom', iso, '-boot', 'd'])
+    vm.start()
+    try:
+        with open(os.path.join(top, 'tools', 'qemu_install.txt')) as f:
+            qemu_drive.run_script(vm, f.read().splitlines())
+        ok('[setup] complete' in vm.serial(), 'Setup from the Server CD installs onto an empty disk', vm.serial()[-400:])
+    finally:
+        with open(os.path.join(out, 'install1-serial.log'), 'w') as f:
+            f.write(vm.serial())
+        vm.stop()
+    with open(disk, 'rb') as f:
+        mbr = f.read(512)
+    start, count = struct.unpack_from('<II', mbr, 454)
+    ok(mbr[450] == 0x0C and start == 6144 and start + count == 96 * 2048,
+       'C: is FAT32 from LBA 6144 to the end of the disk', (hex(mbr[450]), start, count))
+    port = 15540
+    vm = VM(disk, os.path.join(out, 'install2'), nic_spec='user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:%d-:5000' % port)
+    vm.start()
+    try:
+        vm.wait_serial('listening on port 5000', 120)
+        sl = vm.serial()
+        ok('first start: set this server up in a web browser' in sl and '[storage] growing' not in sl,
+           'the installed server starts and waits to be set up', sl[-600:])
+        body = ''
+        t0 = time.time()
+        while time.time() - t0 < 60 and not body:
+            try:
+                body = urllib.request.urlopen('http://127.0.0.1:%d/webapi/state' % port, timeout=3).read().decode()
+            except Exception:
+                time.sleep(1)
+        j = json.loads(body or '{}')
+        ok(j.get('setup') == 0 and j.get('name', '').lower() == 'smolos',
+           'the web admin offers the setup wizard, as smolos(.local)', body[:300])
+    finally:
+        with open(os.path.join(out, 'install2-serial.log'), 'w') as f:
+            f.write(vm.serial())
+        vm.stop()
+    # the CD left in and first in the boot order: Setup sees the installed
+    # server and starts it after 10 s (before v5.5 it never saw it)
+    vm = VM(disk, os.path.join(out, 'install3'), extra=['-cdrom', iso, '-boot', 'd'])
+    vm.start()
+    try:
+        vm.wait_serial('listening on port 5000', 150)
+        ok('[setup] skipped (booting the installed system)' in vm.serial(),
+           'with the CD left in, the installed server starts after 10 s', vm.serial()[-600:])
+    finally:
+        with open(os.path.join(out, 'install3-serial.log'), 'w') as f:
+            f.write(vm.serial())
+        vm.stop()
+
+
+def ssh(port, user, pw, command, timeout=90):
+    """one command in the Remote Shell (the Terminal's commands)"""
+    import subprocess
+    r = subprocess.run(['timeout', str(timeout), 'sshpass', '-p', pw, 'ssh', '-o', 'StrictHostKeyChecking=no',
+                        '-o', 'UserKnownHostsFile=/dev/null', '-o', 'PubkeyAuthentication=no', '-o', 'LogLevel=ERROR',
+                        '-p', str(port), user + '@127.0.0.1', command],
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    return r.stdout.decode('utf-8', 'replace').replace('\r', '')
+
+
+def desktop_update_boot(img, out):
+    """the Desktop Edition: an update file installed with the Terminal's
+    "update" command (over SSH, as an Administrator) and started with
+    "restart" """
+    import shutil, subprocess
+    top = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    sys.path.insert(0, os.path.join(top, 'tools'))
+    import mkupdate
+    rd = lambda d, n: open(os.path.join(top, d, n), 'rb').read()
+    sup = mkupdate.build('xp', '5.5', 'test', rd('build', 'boot.bin'), rd('build', 'stage2.bin'),
+                         patched_kernel(os.path.join(top, 'build', 'kernel.bin')), rd('build', 'apps.pak'))
+    bad = bytearray(sup)
+    bad[len(bad) // 3] ^= 0x10
+    tmp = tempfile.mkdtemp(prefix='du')
+    files = {'update.sup': sup, 'bad.sup': bytes(bad)}
+    srv = os.path.join(top, 'build-server')
+    if os.path.exists(os.path.join(srv, 'kernel.bin')):
+        files['server.sup'] = mkupdate.build('server', '5.5', 'test', rd('build-server', 'boot.bin'), rd('build-server', 'stage2.bin'),
+                                             rd('build-server', 'kernel.bin'), rd('build-server', 'apps.pak'))
+    for n, data in files.items():
+        with open(os.path.join(tmp, n), 'wb') as f:
+            f.write(data)
+    uimg = os.path.join(out, 'update-desktop.img')
+    shutil.copy(img, uimg)
+    subprocess.run([sys.executable, os.path.join(top, 'tools', 'fatput.py'), uimg,
+                    '--users', 'Oliver:secret:admin,Bob:bobpw:standard',
+                    'system/services.cfg:"icmp=1\\nssh=1\\n"'] +
+                   ['system/%s=%s' % (n, os.path.join(tmp, n)) for n in files],
+                   check=True, stdout=subprocess.DEVNULL)
+    port = 15530
+    nic = 'user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:%d-:22' % port
+    vm = VM(uimg, os.path.join(out, 'dupdate1'), nic_spec=nic)
+    vm.start()
+    try:
+        vm.wait_serial(READY, 90)
+        t0 = time.time()
+        got = ''
+        while time.time() - t0 < 120 and 'installed=' not in got:
+            got = ssh(port, 'Oliver', 'secret', 'update check', 30)
+            if 'installed=' not in got:
+                time.sleep(2)
+        ok('ok=1' in got and 'edition=xp' in got and 'build=test' in got and 'version=5.5' in got,
+           'update check: the file is whole and for this edition', got)
+        got = ssh(port, 'Bob', 'bobpw', 'update apply')
+        ok('ok=0' in got and 'Administrator' in got, 'a Standard user cannot install an update', got)
+        got = ssh(port, 'Oliver', 'secret', 'update check \\system\\bad.sup')
+        ok('ok=0' in got and 'damaged' in got, 'a damaged update file is refused', got)
+        if 'server.sup' in files:
+            got = ssh(port, 'Oliver', 'secret', 'update apply \\system\\server.sup')
+            ok('ok=0' in got and 'another edition' in got and '[update] installing' not in vm.serial(),
+               "the Server edition's update file is refused (nothing written)", got)
+        got = ssh(port, 'Oliver', 'secret', 'update apply')
+        ok('ok=1' in got and 'The update is installed' in got, 'update apply installs it', got)
+        ok('[update] installed SmolOS xp 5.5' in vm.serial(), 'the kernel log says so', vm.serial()[-400:])
+        got = ssh(port, 'Oliver', 'secret', 'update check')
+        ok('ok=0' in got, 'the installed file was removed', got)
+        ssh(port, 'Oliver', 'secret', 'restart', 20)
+        t0 = time.time()
+        while vm.proc.poll() is None and time.time() - t0 < 90:
+            time.sleep(0.3)
+        ok(vm.proc.poll() is not None and '[power] the disk is idle: restarting' in vm.serial(),
+           'restart: a clean restart', vm.serial()[-600:])
+    finally:
+        with open(os.path.join(out, 'dupdate1-serial.log'), 'w') as f:
+            f.write(vm.serial())
+        vm.stop()
+    vm = VM(uimg, os.path.join(out, 'dupdate2'), nic_spec=nic)
+    vm.start()
+    try:
+        vm.wait_serial(READY, 90)
+        sl = vm.serial()
+        ok('booting (BUILD ' in sl, 'the new kernel starts', sl[:300])
+        ok('[pak] ' in sl and 'programs' in sl and 'corrupt' not in sl, 'the programs load', sl[:1500])
+        ok('[users] 2 account' in sl, 'the accounts and files are still there', sl[:1500])
+        got = ssh(port, 'Oliver', 'secret', 'ver', 60)
+        ok('SmolOS' in got, 'the Terminal works after the update', got)
+    finally:
+        with open(os.path.join(out, 'dupdate2-serial.log'), 'w') as f:
+            f.write(vm.serial())
+        vm.stop()
+
+
 def main():
+    global DESKTOP, READY
     img, out = sys.argv[1], sys.argv[2]
     os.makedirs(out, exist_ok=True)
-    for step in (agent_boot, agent_off_boot, button_boot, serial_boot, noserial_boot, update_boot):
+    steps = (agent_boot, agent_off_boot, button_boot, serial_boot, noserial_boot, update_boot, iso_install_boot)
+    if len(sys.argv) > 3 and sys.argv[3] == 'desktop':
+        DESKTOP, READY = True, '[logon] Welcome screen'
+        steps = (agent_boot, agent_off_boot, button_boot, desktop_update_boot)
+    for step in steps:
         try:
             step(img, out)
         except Exception as e:  # a wait that never matched, a dead socket...

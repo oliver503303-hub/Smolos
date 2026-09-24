@@ -1,6 +1,40 @@
                        SmolOS — changelog
                        ==================
 
+v5.5 — the Server Edition: set up and run from a web browser
+------------------------------------------------------------
+  * A new edition for virtual machines (make BUILD=build-server
+    SERVER=1). Start it: the screen shows the address to open, also as
+    http://<name>.local:5000 (mDNS). Without a DHCP server it takes
+    192.168.1.250 after a minute. The first visitor sets it up in a
+    wizard (the Administrator account, updates, recommended packages);
+    after that the web admin answers on HTTPS (port 5001) only, for
+    Administrators, with a certificate the server makes itself.
+  * The web admin is a desktop in the browser: a top bar, a main menu,
+    windows and widgets, and Control Panel (accounts, file sharing,
+    SSH, the network, security, the sign-in page, time and time zone,
+    the screen and power, updates and a copy of the settings, the web
+    site, Info Center), File Station, Terminal, Resource Monitor, Log
+    Center, Package Center, Storage Manager and Help.
+  * As a VM: the hypervisor's Shutdown (ACPI power button) shuts down
+    cleanly; the QEMU guest agent tells Proxmox the address, shuts down
+    and freezes the disk for backups (it never runs programs or changes
+    files); Administrators can sign in on the serial console. Both can
+    be switched off.
+  * Updates: an update file (smolos-5.5-server.sup) uploaded in Control
+    Panel > Update & Restore is checked completely, written with
+    read-back, and the server restarts. The Terminal has "update check"
+    and "update apply" for the same (also in the desktop edition).
+  * A disk made bigger in the hypervisor: a new server grows C: over it
+    at its first start; a set-up one when an Administrator presses
+    Expand C: in Storage Manager (at the next restart). The files are
+    copied to the end of the disk first, so a power cut in the middle
+    is finished at the next start.
+  * Fixed: formatting text that did not fit its buffer could freeze the
+    task doing it for minutes (since v1.2) — a long unknown command in
+    the Terminal, the web terminal or SSH stopped every shell. Found by
+    the new serial console's tests.
+
 v5.4 — user accounts; web pages that work in every browser
 ----------------------------------------------------------
   * Several accounts. Control Panel > User Accounts adds, removes and

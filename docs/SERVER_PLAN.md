@@ -10,6 +10,42 @@ This plan follows the owner's 20 answers (listed in `HANDOFF.md`). It
 comes first (answer 20); the build follows it in stages, each one tested
 and shown with screenshots.
 
+## Status (v5.5)
+
+Built and tested (each with QEMU suites, host ASan/UBSan tests and
+screenshots; see `STABILITY.md`, "v5.5"):
+
+| Stage | State |
+| ----- | ----- |
+| 1. Server flavour, VM-screen status page, fallback address, mDNS | done (suite `lan`: no DHCP → 192.168.1.250, mDNS name conflict → `-2`, a DHCP server appearing later) |
+| 2. webadmind, setup wizard, sign-in, sessions | done |
+| 3. Web desktop | done |
+| 4. Control Panel pages | done (every setting of the machine has a page; see the table in section 2 for the few exceptions below) |
+| 5.–6. Resource Monitor, Log Center, Info Center, File Station, Terminal, Package Center | done |
+| 7. Update & Restore | done: update files (`build*/smolos-5.5-<flavour>.sup`), settings export/import |
+| 8. VM support | done: ACPI power button, QEMU guest agent, serial console (suite `vm`) |
+| 9. Storage | **partly**: C: grows over a disk that was made bigger (suite `grow`); extra disks are **not** used yet |
+
+Where the result differs from the plan below:
+
+- **The serial console** does not show the status page: it carries the
+  kernel log as before, and Enter gives a sign-in prompt for
+  Administrators (the log then stays off the port during the session).
+  It can be switched off in Terminal & SSH.
+- **Grow C:** FAT32 cannot grow in place (its tables and cluster size
+  fit the old size), so C: is made again over the whole disk: every
+  file is copied to the end of the disk first (SHA-256, read back), a
+  power cut in the middle is finished at the next start. A new server
+  does this by itself at its first start; a set-up one when an
+  Administrator presses Expand C: (applied at the next restart). Up to
+  256 MiB of files.
+- **Extra virtual disks** (`C:\Volumes\<name>`) and the other three IDE
+  positions are not done: the FAT32 driver serves one volume. Storage
+  Manager says so.
+- **Your own certificate** is put in `C:\system\webadmin` with File
+  Station (Security explains how); there is no upload button.
+- **The power button** always shuts down cleanly (no setting).
+
 ## 1. What you will see
 
 1. **Create the VM** (Proxmox or plain QEMU) from `smolos-server-v5.x.img`
@@ -151,9 +187,13 @@ and the existing 19 suites still passing.
 
 - TLS 1.2 only (BearSSL); the first certificate is self-signed.
 - One CPU; the admin UI is meant for one or a few people at a time.
-- FAT32 cannot always grow in place; when it cannot, the new space
-  becomes an extra volume instead.
-- Updates are not signed yet: whoever may sign in as an Administrator
-  may install anything (as on any server they run).
+- One IDE disk (Proxmox: choose IDE for the disk; SATA/SCSI/VirtIO
+  block are not supported). C: can grow over it (up to 128 GiB, up to
+  256 MiB of files at the time of growing); extra disks are not used.
+- Updates are not signed: the SHA-256 in an update file finds damage,
+  not authorship. Whoever may sign in as an Administrator may install
+  anything (as on any server they run). The boot area is written in
+  place: take a VM snapshot before updating.
+- Tested in Chromium only (the build machine has no other browser).
 - "Your own programs" in Package Center and scheduled backups come
   later (answers 13 and 15).

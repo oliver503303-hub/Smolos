@@ -173,8 +173,10 @@ int plat_auth(const char *user, const char *pw) {
     return strcmp(pw, g_acct[i].pw) == 0 ? 1000 + i : -1;
 }
 // v5.5: the kernel's "update check|apply FILE" with the kernel's own
-// checker (src/kernel/update_fmt.c, linked in by tools/test_webadmin.sh);
+// checker (src/kernel/update_fmt.c, linked in by tools/test_webadmin.sh,
+// which defines SMOL_HOST_UPDATE; the sshd and smbd tests do without);
 // "apply" removes the file instead of writing a disk
+#ifdef SMOL_HOST_UPDATE
 #include "../src/kernel/update_fmt.h"
 static long host_update(const char *line, char *out, size_t cap) {
     int apply = !strncmp(line, "update apply ", 13);
@@ -196,6 +198,12 @@ static long host_update(const char *line, char *out, size_t cap) {
     return snprintf(out, cap, "edition=%s\nversion=%s\nbuild=%s\nkernel=%u\nprograms=%u\ninstalled=5.5\nok=1\n%s",
                     u.edition, u.version, u.build, u.kernel_bytes, u.pack_bytes, apply ? "The update is installed. Restart to start the new version.\n" : "");
 }
+#else
+static long host_update(const char *line, char *out, size_t cap) {
+    (void)line;
+    return snprintf(out, cap, "ok=0\nerror=This test build has no update checker.\n");
+}
+#endif
 
 static int g_grow;                         // v5.5: "disk grow" asked (host stand-in)
 static const char *const g_svc_names[] = { "icmp", "http", "https", "ntp", "smb", "ssh", "webadmin", "serial", "qga", 0 };

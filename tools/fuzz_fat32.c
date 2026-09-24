@@ -240,7 +240,10 @@ int main(int argc, char **argv) {
             uint8_t *d = g_img + data_off + k * 32;
             memset(d, 0, 32); memset(d, 'A' + (int)(k % 26), 8); memcpy(d + 8, "TXT", 3); d[11] = 0x20;
         }
-        struct itimerval tv = { {0, 0}, {5, 0} };
+        // (65 536 entries looked up and listed: about 1 s at -O2, 6.6 s under
+        // ASan on a busy machine, v5.4's code as well; an endless loop never
+        // ends, so the limit only has to be far above that)
+        struct itimerval tv = { {0, 0}, {30, 0} };
         if (sigsetjmp(g_hang, 1)) {
             g_in_round = 0; fat_unmount();
             printf("FAIL: a folder whose clusters loop hangs the lookup\n");

@@ -266,7 +266,11 @@ void vfs_grow_at_boot(int new_server) {
         return;
     }
     if (!new_server && !asked) {
+#ifdef SERVER_BUILD
         kprintf("[storage] the disk has %u MiB after C: (Storage Manager can expand C:)\n", (plen - len) / 2048);
+#else
+        kprintf("[storage] the disk has %u MiB after C: (disk grow in a Terminal expands C:)\n", (plen - len) / 2048);
+#endif
         return;
     }
     uint64_t used = vfs_total_bytes() - vfs_free_bytes();
