@@ -619,6 +619,24 @@ def part_smp(img, out):
             if run > 1:
                 got = sh.run('cpu ping', 90)
                 ok(got.count('woke up and answered') == run - 1, 'cpu ping again', got)
+            # v5.6 Phase 2: the scheduler across the cores (moves, sleep,
+            # block and wake from core 0, a spinning task ended from core
+            # 0, the log from every core)
+            got = sh.run('cpu selftest', 300)
+            ok('selftest passed' in got and 'WRONG' not in got, '%d cores: cpu selftest' % run, got)
+            m = re.search(r'(\d+) moves by \d+ tasks between \d+ cores? in (\d+) ms', got)
+            if m:
+                lines.append('INFO %d cores: %s moves in %s ms' % (run, m.group(1), m.group(2)))
+                print(lines[-1], flush=True)
+            # (signed in on the serial console, the log stays in memory: `log`)
+            logged = [l for l in sh.log(200).splitlines() if 'selftest: mover' in l]
+            ok(len(logged) == 18 and all(re.search(r'^\[smp\] selftest: mover \d, round \d000, on core \d$', l.strip('\r ')) for l in logged),
+               'the log from every core: 18 whole lines', logged[:20])
+            ok(sh.run('cpu selftest', 300).count('selftest passed') == 1, '%d cores: cpu selftest again' % run)
+            got = sh.run('cpu')
+            per = re.findall(r'core (\d+)\s+APIC id \d+.*busy (\d+)\.\d% since the start, (\d+) switches', got)
+            ok(len(per) == run and all(int(sw) > 0 for _, _, sw in per),
+               'cpu: every core counts its switches and busy time (%s)' % ', '.join('core %s %s%%' % (c, b) for c, b, _ in per), got)
             # the sleeping cores cost the host little: QEMU's CPU time while idle
             time.sleep(5)
             a = qemu_cpu_s(vm)

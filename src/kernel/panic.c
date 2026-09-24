@@ -49,6 +49,20 @@ static void panic_serial_str(const char *s) {
     while (*s) panic_serial_putc(*s++);
 }
 
+// v5.6: one line straight to the serial port, past the kernel log (whose
+// lock may be what is stuck): a spinlock held too long (spinlock.c)
+void panic_note(const char *line) {
+    panic_serial_str(line);
+    panic_serial_putc('\n');
+}
+
+// v5.6: set when a panic starts (its core + 1). The first core to panic
+// reports; the other cores are stopped (srv_smp.c sends them an NMI, and
+// isr.c halts a core whose NMI finds a panic under way); a panic inside
+// the report only says so. From then on the kernel log is written
+// without its lock (klog.c): the panic may have come from inside it.
+volatile int g_panicking;
+
 // ----------------------------------------------------------------------
 // CR register accessors (cr2 is in io.h; the others aren't).
 // ----------------------------------------------------------------------
@@ -225,6 +239,19 @@ typedef struct {
 static void render_dump(const panic_regs_t *r,
                         const char *file, int line, const char *msg) {
     cli();
+    int me = cpu_id() + 1, first = 0;
+    if (!__atomic_compare_exchange_n(&g_panicking, &first, me, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+        if (first == me) {
+            panic_serial_str("\n*** and a second panic while reporting it: ");
+            panic_serial_str(msg ? msg : "(no message)");
+            panic_serial_str(" ***\n");
+        }
+        for (;;) hlt();                 // another core reports (interrupts are off)
+    }
+#ifdef SERVER_BUILD
+    extern void smp_stop_others(void);
+    smp_stop_others();
+#endif
     panic_serial_str("\n*** KERNEL PANIC: ");
     panic_serial_str(msg ? msg : "(no message)");
     panic_serial_str(" ***\n");

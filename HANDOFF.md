@@ -50,8 +50,18 @@ in the Terminal; the `srvsmp` suite. The full run passed at 1, 2, 4 and
 8 cores; at 2 it found an old bug in `fetch` (a download lost its first
 KBs when the first read returned more than 4 KB), fixed.
 
-Next: Phase 2 (the scheduler on every core, spinlocks, the log from any
-core), then Phase 3 (programs on the other cores).
+Phase 2 (done): the scheduler on every core (`task.c`, `spinlock.h`):
+ticket spinlocks, an idle task per core, wake-ups between cores, tasks
+that move between cores (`task_hop`), ending a task another core runs, a
+timer on each core only while it has work, the kernel log from any core,
+a panic that stops the other cores; `cpu selftest`; host tests under
+ThreadSanitizer. Read `STABILITY.md`, "v5.6", before touching any of it:
+what may run on which core, the lock order, the lock that crosses a
+switch.
+
+Next: Phase 3 (programs on the other cores: a system call or a fault
+moves the program to core 0 and back, `docs/SERVER_V56_PLAN.md`, "the
+hop").
 
 ## Where things stood (2026-09-24, v5.5)
 
@@ -178,6 +188,8 @@ bash tools/test_webadmin.sh                # v5.5: the web admin on Linux, ASan:
 #   tools/test_access.c tools/test_users.c tools/fuzz_xfer.c tools/fuzz_fat32.c tools/fuzz_netproto.c
 #   v5.5: tools/test_printf.c (ksnprintf) tools/test_update.c (update files; argument: build-server/*.sup server)
 #         tools/fuzz_mdns.c (the mDNS responder) tools/test_klog.c (the kernel log ring)
+#   v5.6: tools/test_spinlock.c, tools/test_klog_mt.c (ThreadSanitizer: the spinlock and the
+#         kernel log from 8 threads at once); tools/test_printf.c also checks kprintf's pieces
 ```
 
 - QEMU scripts are `tools/qemu_*.txt`, run by `tools/qemu_drive.py`

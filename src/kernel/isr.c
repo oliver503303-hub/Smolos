@@ -52,6 +52,9 @@ void isr_dispatch(isr_frame_t *f) {
         return;
     }
 #ifdef SERVER_BUILD
+    // v5.6: another core panicked and stops this one (panic.c)
+    extern volatile int g_panicking;
+    if (f->vector == 2 && g_panicking) for (;;) { cli(); hlt(); }
     // v5.6: an inter-core interrupt (srv_smp.c)
     if (f->vector >= 0xF0) {
         extern void smp_ipi(uint64_t vector);
@@ -64,6 +67,16 @@ void isr_dispatch(isr_frame_t *f) {
                        ? exc_name[f->vector] : "Unknown";
 
     uint64_t cr2 = (f->vector == 14) ? read_cr2() : 0;
+
+#ifdef SERVER_BUILD
+    // v5.6: an NMI, or a fault on another core (they run only the
+    // scheduler and the idle loop in this phase: a kernel bug with no task
+    // to blame), goes straight to the panic report, before anything is
+    // printed: the core may hold the kernel log's lock at that moment (the
+    // report writes without it) and would otherwise panic with the wrong
+    // reason. The report shows the same registers.
+    if (f->vector == 2 || cpu_id() != 0) panic_from_exception(f, __FILE__, __LINE__, name);
+#endif
 
     kprintf("\n[exception] vec=%lu (%s) err=0x%lx\n",
             f->vector, name, f->error);
@@ -79,12 +92,6 @@ void isr_dispatch(isr_frame_t *f) {
     }
 
     int from_user = ((f->cs & 3) == 3);
-
-#ifdef SERVER_BUILD
-    // v5.6: the other cores only sleep in this phase: a fault there is a
-    // kernel bug with no task to blame
-    if (cpu_id() != 0) panic_from_exception(f, __FILE__, __LINE__, name);
-#endif
 
     // From user mode: the process dies, the system does not. Always
     // recoverable (v4.0: proc_fault_current tears the process down).

@@ -283,6 +283,13 @@ void   task_kill_other(task_t *t);
 void   sched_yield(void);
 void   sched_tick(void);
 void   sched_start(void) __attribute__((noreturn));
+// v5.6: cores (task.c, srv_smp.c)
+task_t *task_spawn_idle(int core, void (*entry)(void *));   // a core's idle task
+void   sched_preempt(void);           // this core's tick, or a wake-up from another core (interrupt handler)
+void   sched_start_core(int core) __attribute__((noreturn));
+void   task_hop(int core);            // move the running task to that core; it continues there
+void   fpu_enable(void);              // SSE/x87 on for programs, on each core
+void   sched_core_stats(int core, uint64_t *switches, uint64_t *busy, uint64_t *idle);
 task_t *task_current(void);
 const char *task_name(task_t *t);
 int    task_id(task_t *t);

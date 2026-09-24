@@ -1408,3 +1408,96 @@ Tested under QEMU with the devices `versions/server-v5.5/proxmox.md` sets up
 virtio-serial), not on a Proxmox host; the web admin is tested in
 Chromium only. SSH serves one command at a time in one process: a long
 command from one user delays the other SSH sessions.
+
+## v5.6 — more than one core (Server Edition)
+
+server-v5.6 runs on up to 8 cores (docs/SERVER_V56_PLAN.md). The rules
+below are what keeps that correct; read them before touching the
+scheduler, an interrupt path or anything a core other than core 0 runs.
+
+**Which code runs where.** The kernel runs on core 0 only: files, the
+disk, the network, processes, the page allocator, the kernel heap, the
+window manager, every system call. Its `irq_save_cli()` sections are
+correct only because of that: they keep out the interrupts of the one
+core that runs that code, not other cores. The other cores run their
+idle task and, from Phase 3, programs in user mode; a program that needs
+the kernel moves to core 0 for it ("the hop", `task_hop`) and back.
+What may run on any core: the scheduler (`task.c`: pick, switch, hop,
+sleep, block, wake, kill, exit), the interrupt entry and exit paths, the
+inter-core interrupts (`srv_smp.c`: `smp_ipi`, `smp_kick`), `kprintf`
+and the kernel log, spinlocks and atomics, `panic`. Code that is not on
+this list and is called on another core is a bug even when it seems to
+work.
+
+**Locks.** `spinlock.h`: ticket locks (waiters are served in turn), taken
+with `spin_lock_irqsave` (interrupts off on this core while held: an
+interrupt handler on the same core may want the same lock). Taking a
+lock twice on one core, or releasing one the core does not hold,
+panics; one held more than 5 s is reported on the serial port. The
+order, outer first: `g_sched` (task.c) → `klog` (klog.c). Nothing may be
+called with a spinlock held that can switch tasks, except as below.
+The serial port has an owner flag, not a lock (a core waits a while for
+another core's line, then writes anyway): a slow or missing UART must
+not stop the other cores.
+
+**The scheduler's lock crosses a switch.** `g_sched` is held from the
+pick through `task_switch`; the task switched to lets go of it
+(`sched_finish` and unlock in `switch_to`'s caller, or `sched_new_task`
+in the trampolines of a new task). So no core ever sees a task half
+switched, and a task that runs again after `switch_to` returns holds
+`g_sched` on the core it now runs on. A task's `cpu` (the core running
+it) and `on_cpu` only change under the lock.
+
+**A task can change cores.** `cpu_id()` is read from the task register
+and changes when the task moves: never keep it across anything that may
+switch (`task_hop`, sleeping, yielding, blocking). `task_current()`
+reads the core's slot with interrupts off, so a move cannot fall between
+the two reads.
+
+**Ending a task another core runs.** It is not ended in place, whatever
+its state says (it may have just marked itself blocked or asleep and not
+switched away yet): it is marked (`kill`) and its core gets an interrupt
+(`smp_kick`). It ends at that interrupt, where it holds no lock, or when
+it switches away first (`sched_finish`), whatever state it left in. A
+task that runs nowhere becomes a zombie at once. Stacks are given back on
+core 0 only, and only once no core is on the task. Kills come from core 0
+(the process layer), and a task running kernel code is on core 0, so a
+task ended this way is never in the middle of a kernel call.
+
+**Sleeping cores, and the timers.** An idle task looks for work with
+interrupts off and then runs `sti; hlt`: `sti` takes effect after the
+next instruction, so an inter-core interrupt that arrives between the
+look and the `hlt` ends the `hlt` at once instead of being lost. Core 0
+keeps the PIT's tick. Every other core runs its local APIC timer at 100
+Hz only while it runs a task other than its idle task (`smp_timer`,
+switched in `switch_to`): without it a task that computes without
+pausing kept its core until another core sent a wake-up, and a task
+woken for that core waited behind it (the first `cpu selftest` at 2
+cores found this). A sleeping core has no timer, so it costs its host
+nothing. Tasks that sleep (`task_sleep_ms`, `task_nap_ms`) are woken by
+core 0's tick; one that slept on another core goes on on core 0, then
+back to the core it was on.
+
+**Panic.** The first core to panic reports; it sends the other cores an
+NMI, and a core whose NMI finds a panic under way halts. From then on
+the kernel log is written without its lock (the panic may have come from
+inside it) and lock misuse is not reported again.
+
+**One core.** With one core (or `cores=1` in `C:\system\cpu.cfg`) no
+local APIC is switched on and no other core starts; the locks are taken
+by nobody else. The machine then works as v5.5 did.
+
+**Starting a core.** A core that answers late races core 0 giving up on
+it: both sides settle it with one compare-and-swap (`g_up`), so a core
+never runs on stacks given back, or is held in INIT while it holds a
+lock.
+
+**Tests.** `cpu selftest` (Administrators): kernel tasks move between
+the cores thousands of times in random order and check where they land,
+sleep, block on one core and are woken from core 0, one is ended from
+core 0 while it spins on another core, 20 are ended while they run with
+interrupts off and then block (the kill must not be lost), and every
+core writes to the log (the `smp` suite runs it at 1, 2, 4, 8 and 12
+cores).
+`tools/test_spinlock.c` and `tools/test_klog_mt.c` run the lock and the
+log with real threads under ThreadSanitizer.

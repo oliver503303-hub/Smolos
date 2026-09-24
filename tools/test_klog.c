@@ -33,6 +33,17 @@ static inline uint64_t irq_save_cli(void) { return 0; }
 static inline void irq_restore(uint64_t flags) { (void)flags; }
 static uint64_t g_ticks = 4242;
 uint64_t pit_ticks(void) { return g_ticks; }
+// v5.6: the ring's spinlock, in its host mode (one "core")
+#define SPINLOCK_HOST
+#define SPIN_CPU() 0
+#define SPIN_NOW() pit_ticks()
+#define SPIN_HZ    100u
+static void spin_report(const char *what, const char *name, int cpu, const char *where, uint64_t since) {
+    (void)since;
+    fprintf(stderr, "FAIL spinlock %s: %s (core %d, taken at %s)\n", name, what, cpu, where ? where : "?");
+    exit(1);
+}
+volatile int g_panicking;
 
 #include "../src/kernel/klog.c"
 
