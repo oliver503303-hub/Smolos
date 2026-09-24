@@ -205,6 +205,13 @@ function strengthBar(input) {
   return wrap;
 }
 
+// v5.5: no IDE disk (SCSI, VirtIO or SATA, or a q35 machine): C: is in memory
+function noDiskNotice() {
+  return h('div.notice.bad', { role: 'alert' }, h('b', 'No disk found'),
+    'This server runs from memory: everything set up here is lost when it restarts. ' +
+    'Shut it down, attach the virtual disk as IDE (not SCSI, VirtIO or SATA) on an i440fx (pc) machine, and start it again.');
+}
+
 function showWizard() {
   const data = { name: (S.state.name && S.state.name !== 'SmolOS') ? S.state.name : 'SmolServer', user: '', password: '', confirm: '',
     ssh: false, smb: false, web: false, ntp: true };
@@ -226,7 +233,8 @@ function showWizard() {
     card.appendChild(h('div.wz-body.wz-welcome',
       h('div.wz-hero', svg(icon('logo', 'logo')), h('h1', 'Welcome to SmolOS Server'),
         h('p.sub', 'Let\'s set up your server. It only takes a minute: you create the administrator account, choose how updates are installed and which services start.'),
-        h('button.btn.primary.big', { type: 'button', onclick: () => { step = 1; show(); } }, 'Set up'),
+        S.state.ramdisk ? noDiskNotice() : null,
+        h('button.btn.primary.big', { type: 'button', onclick: () => { step = 1; show(); } }, S.state.ramdisk ? 'Set up anyway' : 'Set up'),
         h('p.hint', { style: 'margin-top:18px' }, `Server address: ${location.host}  ·  SmolOS ${S.state.version}`))));
   }
   function account() {
@@ -462,6 +470,7 @@ async function refreshInfo() {
   if (!hb) return;
   const svc = i.services || {}, net = i.net || {};
   const warn = [];
+  if (i.ramdisk) warn.push('No disk: C: is in memory and lost at the next restart');
   if (!net.ip) warn.push('No network address');
   if (i.vol_total && i.vol_free / i.vol_total < 0.1) warn.push('The disk is almost full');
   if (net.source === 'fallback') warn.push('No DHCP server: using the fallback address');
@@ -476,7 +485,7 @@ async function refreshInfo() {
     h('div.kv', h('span', 'Connections'), h('span', String(i.tcp_conns)), h('span', 'Programs'), h('span', String(i.procs))));
   sb.innerHTML = '';
   const used = i.vol_total - i.vol_free, sp = i.vol_total ? Math.round(used * 100 / i.vol_total) : 0;
-  sb.append(h('div.vol', svg(icon('storage', 'icon')), h('div', h('b', 'Volume C:'), h('div.hint', 'Healthy · FAT32'))),
+  sb.append(h('div.vol', svg(icon('storage', 'icon')), h('div', h('b', 'Volume C:'), h('div.hint' + (i.ramdisk ? '.warn' : ''), i.ramdisk ? 'In memory · lost at restart' : 'Healthy · FAT32'))),
     meter('Used', sp, `${fmtBytes(used)} of ${fmtBytes(i.vol_total)}`));
   // the Package Center / Control Panel pages that show live state
   WM.wins.forEach(w => { if (w.onInfo) try { w.onInfo(i); } catch (e) { /* a closed page */ } });

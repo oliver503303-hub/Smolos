@@ -103,6 +103,7 @@ typedef struct {
     uint64_t mem_total, mem_free, heap_used, heap_total, vol_total, vol_free;
     uint32_t procs, tasks, tcp_conns, tcp_listen;
     uint32_t ip, mask, gateway, dns, addr_source, link_up, desktop, edition;
+    uint32_t vol_on_disk;                   // 0: C: is a RAM disk (no IDE disk found)
     uint64_t boot_unix;
     char     cpu[48];
 } plat_stats_t;

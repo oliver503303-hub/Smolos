@@ -268,6 +268,8 @@ typedef struct {
     uint32_t link_up;
     uint32_t desktop;                   // 1: the desktop runs on the computer's own screen
     uint32_t edition;                   // 0 desktop, 1 server
+    uint32_t vol_on_disk;               // 1: C: is on the IDE disk; 0: a RAM disk (lost at power off)
+    uint32_t reserved0;
     uint64_t boot_unix;                 // RTC time (local) at boot
     char     cpu[48];                   // CPU brand string
 } smol_stats_t;

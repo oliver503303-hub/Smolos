@@ -10,7 +10,15 @@
 //
 // Also works in the text-only fallback (no graphics mode): the same
 // lines in 80x25 text.
+//
+// Without an IDE disk (a SCSI, VirtIO or SATA disk, or a q35 machine,
+// whose disks sit on AHCI) C: is a RAM disk and there are no programs
+// (they come from the disk), so no web admin either: this screen says
+// what to change, in place of the desktop hint. (Started from the CD
+// without installing, the programs come from the CD and the web admin
+// warns too.)
 #include "kernel.h"
+#include "vfs.h"
 #include "net.h"
 #include "users.h"
 #include "services.h"
@@ -98,7 +106,14 @@ static void compose(char lines[NLINES][96], uint32_t colors[NLINES]) {
     int ready = !users_demo() && !users_damaged();
     char ip[20]; fmt_ip(st.ip, ip, sizeof(ip));
     const char *local = netcfg_mdns() ? mdns_name() : 0;
-    if (users_damaged()) {
+    const uint8_t *img; uint32_t isz;
+    int no_programs = !st.vol_on_disk && pak_find("webadmind", &img, &isz) != 0;
+    if (no_programs) {
+        // no IDE disk and so no programs: there is no web admin to open
+        ksnprintf(lines[0], 96, "No disk found: this server cannot start");
+        colors[0] = WARN;
+        ksnprintf(lines[1], 96, "Its programs and C: are on a disk it cannot see. See below.");
+    } else if (users_damaged()) {
         ksnprintf(lines[0], 96, "The account list is damaged");
         colors[0] = WARN;
         ksnprintf(lines[1], 96, "C:\\system\\users.cfg could not be read. See the serial log.");
@@ -109,7 +124,9 @@ static void compose(char lines[NLINES][96], uint32_t colors[NLINES]) {
         ksnprintf(lines[0], 96, "Set up this server in a web browser:");
         ksnprintf(lines[1], 96, "Open one of these addresses on a computer in the same network.");
     }
-    if (!st.ip) {
+    if (no_programs) {
+        // (no addresses: nothing answers there)
+    } else if (!st.ip) {
         ksnprintf(lines[2], 96, "waiting for a network address...");
         colors[2] = WARN;
     } else {
@@ -125,32 +142,45 @@ static void compose(char lines[NLINES][96], uint32_t colors[NLINES]) {
     else ksnprintf(lines[6], 96, "Gateway       -");
     int wa = services_get("webadmin");
     const char *ws = services_status("webadmin");
-    ksnprintf(lines[7], 96, "Web admin     %s", wa == 1 ? (ws[0] == 'o' && ws[1] == 'n' && ws[2] == ':' ? ws + 4 : ws) : "off (the Terminal: services webadmin on)");
-    if (wa != 1) colors[7] = WARN;
+    ksnprintf(lines[7], 96, "Web admin     %s", no_programs ? "cannot start: its program is on the disk" :
+              wa == 1 ? (ws[0] == 'o' && ws[1] == 'n' && ws[2] == ':' ? ws + 4 : ws) : "off (the Terminal: services webadmin on)");
+    if (wa != 1 || no_programs) colors[7] = WARN;
     ksnprintf(lines[8], 96, "Setup         %s", users_damaged() ? "the account list is damaged" : ready ? "done" : "not done yet: the first visitor sets it up");
     if (!ready) colors[8] = WARN;
+    if (st.vol_on_disk)
+        ksnprintf(lines[9], 96, "Storage       C: %lu MiB free of %lu MiB (IDE disk)", (unsigned long)(st.vol_free >> 20), (unsigned long)(st.vol_total >> 20));
+    else {
+        ksnprintf(lines[9], 96, "Storage       NO DISK: C: is in memory and lost at power off");
+        colors[9] = WARN;
+    }
     char up[40]; uptime_str(st.ticks / 100, up, sizeof(up));
-    ksnprintf(lines[9], 96, "Uptime        %s", up);
+    ksnprintf(lines[10], 96, "Uptime        %s", up);
     uint64_t used = st.mem_total > st.mem_free ? st.mem_total - st.mem_free : 0;
-    ksnprintf(lines[10], 96, "CPU %3d%%      Memory %lu MiB used of %lu MiB", g_cpu, (unsigned long)(used >> 20), (unsigned long)(st.mem_total >> 20));
-    ksnprintf(lines[11], 96, "The desktop is off on this screen. An Administrator can turn it on");
-    ksnprintf(lines[12], 96, "in the web admin: Control Panel > Hardware & Power.");
-    colors[11] = colors[12] = INK_2;
+    ksnprintf(lines[11], 96, "CPU %3d%%      Memory %lu MiB used of %lu MiB", g_cpu, (unsigned long)(used >> 20), (unsigned long)(st.mem_total >> 20));
+    if (st.vol_on_disk) {
+        ksnprintf(lines[12], 96, "The desktop is off on this screen. An Administrator can turn it on");
+        ksnprintf(lines[13], 96, "in the web admin: Control Panel > Hardware & Power.");
+        colors[12] = colors[13] = INK_2;
+    } else {
+        ksnprintf(lines[12], 96, "Attach the virtual disk as IDE (not SCSI, VirtIO or SATA) on an");
+        ksnprintf(lines[13], 96, "i440fx (pc) machine, then restart. Until then nothing is kept.");
+        colors[12] = colors[13] = WARN;
+    }
 }
 
 static void draw_gfx(int force) {
     char l[NLINES][96]; uint32_t col[NLINES];
     compose(l, col);
     int y = g_y0 + 30;
-    line(0, y, l[0], INK, 2, force);            y += 30;
+    line(0, y, l[0], col[0], 2, force);         y += 30;
     line(1, y, l[1], INK_2, 1, force);          y += 30;
     line(2, y, l[2], col[2], 3, force);         y += 40;
     line(3, y, l[3], col[3], 3, force);
     y = g_y0 + 256;
-    for (int i = 4; i <= 10; i++) { line(i, y, l[i], col[i], 1, force); y += 20; }
-    y += 14;
-    line(11, y, l[11], col[11], 1, force); y += 16;
-    line(12, y, l[12], col[12], 1, force);
+    for (int i = 4; i <= 11; i++) { line(i, y, l[i], col[i], 1, force); y += 20; }
+    y += 10;
+    line(12, y, l[12], col[12], 1, force); y += 16;
+    line(13, y, l[13], col[13], 1, force);
 }
 
 static void draw_text(void) {
@@ -158,11 +188,13 @@ static void draw_text(void) {
     compose(l, col);
     tcon_clear();
     tcon_puts("  " SMOLOS_NAME " Server " SMOLOS_VERSION_TAG "\n\n");
-    for (int i = 0; i < 13; i++) { if (!l[i][0]) continue; tcon_puts("  "); tcon_puts(l[i]); tcon_puts("\n"); if (i == 1 || i == 3 || i == 10) tcon_puts("\n"); }
+    for (int i = 0; i < 14; i++) { if (!l[i][0]) continue; tcon_puts("  "); tcon_puts(l[i]); tcon_puts("\n"); if (i == 1 || i == 3 || i == 11) tcon_puts("\n"); }
 }
 
 void srv_console_task(void *arg) {
     (void)arg;
+    if (!vfs_uses_disk())
+        kprintf("[console] no IDE disk: C: is in memory and lost at power off (the screen says so)\n");
     int text = boot_text_only();
     if (!text) draw_frame();
     int n = 0;                            // seconds

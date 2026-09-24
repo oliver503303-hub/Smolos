@@ -84,8 +84,8 @@ class VM:
         for p in (self.qmp_path,):
             if os.path.exists(p):
                 os.unlink(p)
-        cmd = ['qemu-system-x86_64',
-               '-drive', f'format=raw,file={self.img},if=ide',
+        cmd = ['qemu-system-x86_64'] + ([] if self.img is None else    # v5.5: None = no hard disk
+               ['-drive', f'format=raw,file={self.img},if=ide']) + [
                '-m', str(self.mem),
                '-display', 'none', '-vga', 'std',
                ] + (['-serial', 'none'] if self.serial_none else

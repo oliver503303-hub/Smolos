@@ -880,6 +880,15 @@ APPS.storage = {
       const used = i.vol_total - i.vol_free, pct = i.vol_total ? Math.round(used * 100 / i.vol_total) : 0;
       const d = disk || {};
       main.innerHTML = '';
+      if (i.ramdisk) {             // v5.5: no IDE disk: C: is in memory
+        main.append(h('h2', 'Storage Manager'), h('p.desc', 'The disks and volumes of this server.'),
+          section('Volume C:', h('div.vol-big', svg(icon('storage', 'icon')), h('div', h('b', 'Volume C:  ·  in memory'),
+              h('div.hint', h('span.pill.orange', 'Not kept'), '  Lost when the server restarts.'))),
+            meter('Used', pct, `${fmtBytes(used)} of ${fmtBytes(i.vol_total)} (${pct} %)`), noDiskNotice()),
+          section('Disks', h('p', 'No IDE disk was found.'),
+            h('p.hint', 'SmolOS Server uses one IDE disk (primary master) on an i440fx (pc) machine. Disks on SCSI, VirtIO Block or SATA controllers, and every disk of a q35 machine, are not seen.')));
+        return;
+      }
       let growBox = '';
       if (d.grow_pending === '1') {
         growBox = h('div.notice', h('b', 'C: grows at the next restart'), h('div.hint', `It will use the whole disk (${fmtBytes(+d.grow_to)}).`),

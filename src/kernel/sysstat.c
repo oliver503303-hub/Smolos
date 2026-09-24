@@ -91,6 +91,7 @@ void sysstat_fill(smol_stats_t *s) {
     s->mem_free = (uint64_t)pmm_free_count_frames() * 4096;
     s->heap_used = kheap_used_bytes(); s->heap_total = kheap_total_bytes();
     s->vol_total = vfs_total_bytes(); s->vol_free = vfs_free_bytes();
+    s->vol_on_disk = (uint32_t)vfs_uses_disk();
     s->procs = (uint32_t)proc_count();
     int ids[16]; const char *names[16];
     task_list_snapshot(ids, names, 16);

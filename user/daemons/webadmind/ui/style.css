@@ -492,3 +492,7 @@ a.btn.disabled { opacity: 0.5; pointer-events: none; }
 .notice { margin-top: 14px; padding: 12px 14px; border: 1px solid #b9d4f1; background: #eef5fd; border-radius: 8px; }
 .notice b { display: block; margin-bottom: 2px; }
 .notice .bar-actions { margin-top: 10px; }
+.notice.bad { border-color: #f0c08a; background: #fff5e8; text-align: left; }
+.notice.bad b { color: #a55d06; }
+.wz-welcome .notice.bad { margin: 6px 0 20px; }
+.vol .hint.warn { margin-top: 0; }
