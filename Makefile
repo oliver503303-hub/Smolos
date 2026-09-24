@@ -63,6 +63,10 @@ else ifeq ($(SERVER),1)
 # desktop edition's code, set up and managed from a web browser (the
 # webadmind program), the screen shows the web admin's address.
 CFLAGS    += -DSERVER_BUILD
+# v5.6: a changed header rebuilds what includes it (the .d files are read
+# at the end of this file); without it a struct that grew in a header
+# left stale objects that disagreed about its size
+CFLAGS    += -MMD -MP
 FLAVOUR   := server
 else
 # v3.0: the desktop flavour is the classic-XP-style ("xp") desktop.
@@ -184,6 +188,7 @@ USER_CFLAGS := -ffreestanding -fno-stack-protector -fno-pic -fno-pie -mno-red-zo
                -std=gnu11 -I$(USER_DIR)/include -I$(USER_DIR)/lib -Iinclude -I$(SRC)/kernel
 ifeq ($(SERVER),1)
 USER_CFLAGS += -DSERVER_BUILD       # v5.6 Phase 6: the Server Edition's libc gives freed memory back (SYS_MDISCARD)
+USER_CFLAGS += -MMD -MP             # v5.6: header changes rebuild programs too
 endif
 USER_LDFLAGS := -nostdlib -static --gc-sections -T $(USER_DIR)/user.ld
 USER_LIB_SRCS := $(filter-out $(USER_DIR)/lib/appmain.c,$(wildcard $(USER_DIR)/lib/*.c))
@@ -588,3 +593,7 @@ run-pihole: pihole
 
 clean:
 	rm -rf $(BUILD)
+
+ifeq ($(SERVER),1)
+-include $(shell find $(BUILD) -name '*.d' 2>/dev/null)
+endif
