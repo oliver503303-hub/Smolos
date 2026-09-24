@@ -12,7 +12,11 @@
 //
 // Only questions for our own name are answered: nothing is ever sent for
 // other names, and answers other computers send are only read for our
-// name (to notice a conflict).
+// name (to notice a conflict). Only packets from this link count (RFC
+// 6762 §11: our subnet, or 169.254/16): a unicast packet routed here from
+// another network could otherwise read the name or force a rename.
+// Unicast answers are limited to 5 a second, so spoofed questions cannot
+// make this server flood someone else.
 #include "kernel.h"
 #include "net.h"
 #include "socket.h"
@@ -33,6 +37,15 @@ static uint64_t g_next;
 static volatile int g_conflict;
 static uint32_t g_announced_ip;
 static uint64_t g_last_answer;
+static uint64_t g_uni_sec;
+static int g_uni_n;
+
+#define UNICAST_PER_SEC 5
+static int unicast_ok(void) {
+    uint64_t sec = pit_ticks() / 100;
+    if (sec != g_uni_sec) { g_uni_sec = sec; g_uni_n = 0; }
+    return g_uni_n++ < UNICAST_PER_SEC;
+}
 
 extern const char *setup_computer_name(void);
 extern int net_send_udp_mcast(uint32_t group, uint16_t sport, uint16_t dport, const void *data, uint16_t len);
@@ -160,7 +173,10 @@ static int name_is_ours(const uint8_t *p, uint32_t len, uint32_t *off) {
 static void rx(uint32_t src_ip, uint16_t sport, const uint8_t *p, uint32_t len, void *user) {
     (void)user;
     if (!g_on || len < 12 || !g_name[0]) return;
-    if (src_ip == net_local_ip()) return;                    // our own multicast, looped back
+    uint32_t mine = net_local_ip(), mask = net_subnet();
+    if (src_ip == mine) return;                              // our own multicast, looped back
+    int link_local = (src_ip & 0xFFFF0000u) == 0xA9FE0000u;  // 169.254/16
+    if (!link_local && (!mask || (src_ip & mask) != (mine & mask))) return;   // not from this link
     uint16_t id = (uint16_t)((p[0] << 8) | p[1]);
     int response = p[2] & 0x80;
     uint32_t qd = (uint32_t)((p[4] << 8) | p[5]), an = (uint32_t)((p[6] << 8) | p[7]);
@@ -204,8 +220,8 @@ static void rx(uint32_t src_ip, uint16_t sport, const uint8_t *p, uint32_t len, 
     // have it first (simplified tie-break: the lower address keeps probing)
     if (want && ns && g_state == M_PROBE && src_ip < net_local_ip()) g_conflict = 1;
     if (!want || g_state != M_RUN) return;
-    if (sport != MDNS_PORT) { send_answer(src_ip, sport, id, 1); return; }    // legacy unicast resolver
-    if (unicast) { send_answer(src_ip, MDNS_PORT, 0, 0); return; }
+    if (sport != MDNS_PORT) { if (unicast_ok()) send_answer(src_ip, sport, id, 1); return; }   // legacy unicast resolver
+    if (unicast) { if (unicast_ok()) send_answer(src_ip, MDNS_PORT, 0, 0); return; }
     uint64_t now = pit_ticks();
     if (g_last_answer && now - g_last_answer < 100) return;  // once a second per record
     g_last_answer = now;
