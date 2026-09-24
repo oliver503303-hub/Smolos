@@ -936,7 +936,7 @@ static int svm_check(char *why, int cap) {
         return 0;
     }
     __asm__ __volatile__("cpuid" : "=a"(a), "=b"(bx), "=c"(cx), "=d"(d) : "a"(0x8000000Au), "c"(0));
-    if (!(d & 1)) { ksnprintf(why, cap, "the processor has no nested paging (NPT)"); return 0; }
+    if (!(d & 1)) { ksnprintf(why, cap, "the processor has AMD-V but no nested paging (NPT): in Proxmox, set the CPU type to host"); return 0; }
     if (rdmsr(MSR_VM_CR) & (1u << 4)) { ksnprintf(why, cap, "AMD-V is turned off in the firmware (VM_CR.SVMDIS)"); return 0; }
     ksnprintf(why, cap, "AMD-V with nested paging");
     return 1;
