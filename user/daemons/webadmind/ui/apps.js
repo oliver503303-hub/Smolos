@@ -262,6 +262,10 @@ CP_PAGES.terminal = (m, st) => {
       applyBar(async () => { await saveSection({ section: 'services', serial: swVal(serial) }); CP_reload(); })));
 };
 
+function coresText(i) {
+  const c = i.cores_cfg || {}, running = +c.running || i.cores || 1, machine = +c.machine || running, res = +c.reserved || 0;
+  return `${running} running of ${machine}` + (res ? `, ${res} kept free for virtual machines` : '');
+}
 CP_PAGES.info = async (m) => {
   m.append(h('h2', 'Info Center'));
   const tabs = h('div.tabs');
@@ -270,12 +274,19 @@ CP_PAGES.info = async (m) => {
   const i = await api('info');
   const net = i.net || {}, svc = i.services || {};
   const pages = {
-    General: () => kvTable([['Server name', i.name], ['Product', 'SmolOS Server ' + i.version], ['CPU', i.cpu], ['Cores in use', i.cores || 1], ['Memory', fmtBytes(i.mem_total)],
+    General: () => kvTable([['Server name', i.name], ['Product', 'SmolOS Server ' + i.version], ['CPU', i.cpu], ['Cores', coresText(i)], ['Memory', fmtBytes(i.mem_total)],
       ['Used memory', fmtBytes(i.mem_used)], ['Time', i.time], ['Up for', fmtUptime(i.uptime)], ['Programs running', i.procs], ['Kernel tasks', i.tasks],
       ['Accounts', i.accounts], ['Signed-in web sessions', i.sessions], ['Desktop on the server\'s screen', i.desktop ? 'On' : 'Off']]),
     Network: () => kvTable([['Status', net.status], ['Address', net.ip], ['Subnet mask', net.mask], ['Gateway', net.gateway], ['DNS server', net.dns],
       ['MAC address', net.mac], ['Settings', net.mode === 'fixed' ? 'Fixed address' : 'DHCP'], ['Fallback address', net.fallback], ['mDNS name', net.mdns === '1' ? net.mdns_name : 'Off'],
       ['Web admin', `http://${net.ip || 'address'}:${i.http_port}  ·  https://${net.ip || 'address'}:${i.https_port}`]]),
+    Processor: () => {        // v5.6 Phase 5
+      const c = i.cores_cfg || {}, n = +c.running || i.cores || 1, rows = [];
+      for (let k = 0; k < n; k++) rows.push(h('tr', h('td', 'Core ' + k), h('td', CORE_MODE[c['core' + k + '_mode']] || '-'), h('td', c['core' + k + '_roles'] || 'helps the busy cores')));
+      return h('div', kvTable([['CPU', i.cpu], ['Cores', coresText(i)], ['The network', +c.net_core ? 'on core ' + c.net_core : 'on core 0'],
+        ['Device interrupts', c.ioapic === '1' ? 'I/O APIC' : '8259 PIC (to core 0)']]),
+        h('table.grid.cores', h('thead', h('tr', h('th', 'Core'), h('th', 'Mode'), h('th', 'What it does'))), h('tbody', rows)));
+    },
     Storage: () => kvTable([['Volume', 'C: (FAT32)'], ['Capacity', fmtBytes(i.vol_total)], ['Used', fmtBytes(i.vol_total - i.vol_free)], ['Free', fmtBytes(i.vol_free)], ['Status', 'Healthy']]),
     Services: () => h('table.grid', h('thead', h('tr', h('th', 'Service'), h('th', 'State'), h('th', 'Details'))),
       h('tbody', [['webadmin', 'Web admin (this page)'], ['ssh', 'Terminal & SSH'], ['smb', 'File Services (SMB)'], ['http', 'Web Station (HTTP)'],
@@ -338,10 +349,51 @@ CP_PAGES.regional = (m, st) => {
       applyBar(async () => { if (!dt.value) return; await saveSection({ section: 'time', date: dt.value.replace('T', ' ') }); CP_reload(); })));
 };
 
+// v5.6 Phase 5: the cores (the Terminal's `cpu` does the same)
+const CORE_MODE = { kernel: 'Kernel', shared: 'Shared', reserved: 'Kept free for VMs' };
+function processorSection(cpu) {
+  const running = +cpu.running || 1, machine = +cpu.machine || running, usable = +cpu.usable || running;
+  const rows = [];
+  for (let k = 0; k < running; k++)
+    rows.push(h('tr', h('td', 'Core ' + k), h('td', CORE_MODE[cpu['core' + k + '_mode']] || '-'), h('td', cpu['core' + k + '_roles'] || (cpu['core' + k + '_mode'] === 'shared' ? 'helps the busy cores' : ''))));
+  const table = h('table.grid.cores', h('thead', h('tr', h('th', 'Core'), h('th', 'Mode'), h('th', 'What it does'))), h('tbody', rows));
+  if (machine <= 1) return section('Processor', table, h('p.hint', 'This server has one core: it does everything, as SmolOS 5.5 did. Give the virtual machine more cores (Proxmox: Hardware > Processors) to use this page.'));
+  const cores = select(cpu.cfg_cores || 'all', [['all', 'All (' + Math.min(machine, 8) + ')']].concat(
+    Array.from({ length: Math.min(machine, 8) }, (_, i) => [String(i + 1), i === 0 ? '1 (one core, as SmolOS 5.5)' : String(i + 1)])), { id: 'cpu-cores' });
+  const reserve = select(cpu.cfg_reserve || '0', Array.from({ length: Math.max(0, running - 2) + 1 }, (_, i) => [String(i), i ? String(i) + (i === 1 ? ' core' : ' cores') : 'None']), { id: 'cpu-reserve' });
+  const net = sw(cpu.cfg_net !== '0', null, 'The network on its own core');
+  const io = sw(cpu.cfg_ioapic !== 'off', null, 'Device interrupts through the I/O APIC');
+  // the service homes: Automatic (by the table) or a core that runs programs
+  const pinned = {};
+  String(cpu.pins || '').split(',').filter(Boolean).forEach(p => { const [n, c] = p.split(':'); pinned[n] = c; });
+  const targets = [];
+  for (let k = 1; k < running; k++) if (cpu['core' + k + '_mode'] === 'shared' || (usable === 2 && k === 1)) targets.push(k);
+  const svc = [['webadmind', 'Web admin'], ['httpsd', 'HTTPS hosting'], ['sshd', 'SSH'], ['smbd', 'File sharing']];
+  const pins = {};
+  const pinRows = svc.map(([name, label]) => {
+    pins[name] = select(pinned[name] || '', [['', 'Automatic (core ' + (cpu['role_' + name] || 0) + ')']].concat(targets.map(k => [String(k), 'Core ' + k])), { id: 'cpu-pin-' + name });
+    return setrow(label, null, pins[name]);
+  });
+  const warn = cpu.restart_needed === '1'
+    ? h('p.hint.warn', 'Restart the server to use the new settings. ', h('button.btn.small', { type: 'button', onclick: () => power('restart') }, 'Restart now')) : null;
+  return section('Processor', table, warn,
+    setrow('Cores to use', 'From the next restart. One core makes the server work as SmolOS 5.5.', cores),
+    setrow('Kept free for virtual machines', 'The last cores run nothing until VM Station uses them (from the next restart).', reserve),
+    setrow('The network on its own core', 'Core 1 handles the network: its card, TCP/IP, and the programs\' network calls (from the next restart).', net),
+    setrow('Device interrupts through the I/O APIC', 'Each device\'s interrupt goes to the core that handles it; off: all to core 0, as SmolOS 5.5 (from the next restart).', io),
+    h('p.hint', 'Where the services run (at once):'), ...pinRows,
+    applyBar(async () => {
+      const f = { section: 'cpu', cores: cores.value, reserve: reserve.value, net: swVal(net) ? 'on' : 'off', ioapic: swVal(io) ? 'on' : 'off' };
+      svc.forEach(([name]) => { f['pin_' + name] = pins[name].value; });
+      if (await saveSection(f)) CP_reload();
+    }));
+}
+
 CP_PAGES.power = (m, st) => {
   const desk = sw(st.services.desktop === '1');
   const qga = sw(st.services.qga !== '0');
-  m.append(h('h2', 'Hardware & Power'), h('p.desc', 'The server\'s own screen and turning it off.'),
+  m.append(h('h2', 'Hardware & Power'), h('p.desc', 'The processor\'s cores, the server\'s own screen and turning it off.'),
+    processorSection(st.cpu || {}),
     section('Screen', setrow('Show the desktop on the server\'s screen', 'Off: the screen shows the address of this web admin. On: the SmolOS desktop with its Welcome screen (starts at once; turning it off takes effect after a restart).', desk),
       applyBar(async () => { await saveSection({ section: 'desktop', on: swVal(desk) }); })),
     section('Power',
@@ -709,13 +761,13 @@ function drawGraph(cv, series, opts) {
 APPS.resmon = {
   title: 'Resource Monitor', icon: 'resmon', w: 960, h: 620, help: true, keywords: 'cpu memory network disk performance',
   open(w) {
-    const hist = { cpu: [], mem: [], rx: [], tx: [], dr: [], dw: [] };
+    const hist = { cpu: [], mem: [], rx: [], tx: [], dr: [], dw: [] }, coreHist = [];
     let since = 0, memTotal = 0, tab = 'Performance';
     const side = h('div.side');
     const main = h('div.main');
     w.body.append(side, main);
-    const tabs = ['Performance', 'Processes', 'Connections'];
-    tabs.forEach(t => side.appendChild(h('button', { type: 'button', onclick: () => { tab = t; show(); } }, svg(icon(t === 'Performance' ? 'resmon' : t === 'Processes' ? 'terminal' : 'network', 'icon')), t)));
+    const tabs = ['Performance', 'Cores', 'Processes', 'Connections'];
+    tabs.forEach(t => side.appendChild(h('button', { type: 'button', onclick: () => { tab = t; show(); } }, svg(icon(t === 'Performance' || t === 'Cores' ? 'resmon' : t === 'Processes' ? 'terminal' : 'network', 'icon')), t)));
     const cards = {};
     const mk = (k, title, fmt) => {
       const val = h('span'), sub = h('div.hint');
@@ -723,8 +775,12 @@ APPS.resmon = {
       cards[k] = { val, sub, cv, fmt };
       return h('div.graph', h('div.gh', h('b', title), val), cv, sub);
     };
+    // v5.6 Phase 5: a graph per core (with 2 or more)
+    const coreBox = h('div.graphs.cores'), coreHead = h('h3', 'Cores');
+    coreHead.style.display = 'none';
+    const coreCards = [];
     const perf = h('div', h('h2', 'Performance'), h('p.desc', 'The last ten minutes, every two seconds.'),
-      h('div.graphs', mk('cpu', 'CPU'), mk('mem', 'Memory'), mk('net', 'Network'), mk('disk', 'Disk')));
+      h('div.graphs', mk('cpu', 'CPU'), mk('mem', 'Memory'), mk('net', 'Network'), mk('disk', 'Disk')), coreHead, coreBox);
     async function pull() {
       try {
         const r = await api('stats?since=' + since);
@@ -732,8 +788,10 @@ APPS.resmon = {
           since = s[0];
           hist.cpu.push(s[2]); memTotal = s[4]; hist.mem.push(s[3]);
           hist.rx.push(s[5]); hist.tx.push(s[6]); hist.dr.push(s[7]); hist.dw.push(s[8]);
+          if (Array.isArray(s[10])) s[10].forEach((v, k) => { (coreHist[k] = coreHist[k] || []).push(v); });
         });
         Object.keys(hist).forEach(k => { if (hist[k].length > 300) hist[k] = hist[k].slice(-300); });
+        coreHist.forEach((a, k) => { if (a.length > 300) coreHist[k] = a.slice(-300); });
         if (tab === 'Performance') paint();
       } catch (e) { /* next time */ }
     }
@@ -752,6 +810,20 @@ APPS.resmon = {
       c.disk.val.textContent = fmtRate(last(hist.dr) + last(hist.dw));
       c.disk.sub.textContent = `Read ${fmtRate(last(hist.dr))}  ·  Written ${fmtRate(last(hist.dw))}`;
       drawGraph(c.disk.cv, [{ data: hist.dr, color: '#0891b2', fill: 'rgba(8,145,178,.10)' }, { data: hist.dw, color: '#db2777', fill: 'rgba(219,39,119,.08)' }], { points: 300, fmt: fmtRate });
+      if (coreHist.length >= 2) {
+        const cfg = (S.info && S.info.cores_cfg) || {};
+        coreHead.style.display = '';
+        while (coreCards.length < coreHist.length) {
+          const k = coreCards.length, val = h('span'), sub = h('div.hint'), cv = h('canvas', { 'aria-label': 'Core ' + k + ' graph' });
+          coreCards.push({ val, sub, cv });
+          coreBox.appendChild(h('div.graph', h('div.gh', h('b', 'Core ' + k), val), cv, sub));
+        }
+        coreCards.forEach((cc, k) => {
+          cc.val.textContent = last(coreHist[k] || []) + ' %';
+          cc.sub.textContent = (CORE_MODE[cfg['core' + k + '_mode']] ? CORE_MODE[cfg['core' + k + '_mode']] + ': ' : '') + (cfg['core' + k + '_roles'] || '');
+          drawGraph(cc.cv, [{ data: coreHist[k] || [], color: '#0a6ed1', fill: 'rgba(10,110,209,.12)' }], { max: 100, points: 300, fmt: v => v + ' %' });
+        });
+      }
     }
     async function textPage(title, desc, cmd) {
       main.innerHTML = '';
@@ -762,6 +834,7 @@ APPS.resmon = {
     function show() {
       $$('button', side).forEach(b => b.classList.toggle('on', b.textContent === tab));
       if (tab === 'Performance') { main.innerHTML = ''; main.appendChild(perf); paint(); }
+      else if (tab === 'Cores') textPage('Cores', 'What each core does, how busy it has been since the start, and what it runs now.', 'cpu');
       else if (tab === 'Processes') textPage('Processes', 'Programs (with the account that started them) and the kernel\'s own tasks.', 'ps');
       else textPage('Connections', 'Listening ports and open TCP connections.', 'netstat');
     }
@@ -778,7 +851,7 @@ APPS.logs = {
   open(w) {
     const src = select('', [['', 'All sources'], ['kernel', 'kernel'], ['webadmin', 'Web admin'], ['sshd', 'SSH'], ['smbd', 'File sharing'], ['httpsd', 'Web (HTTPS)'],
       ['http', 'Web (HTTP)'], ['users', 'Accounts'], ['auth', 'Sign-ins'], ['net', 'Network'], ['netcfg', 'Network settings'], ['mdns', 'mDNS'],
-      ['services', 'Services'], ['ntp', 'Time'], ['setup', 'Setup'], ['power', 'Power'], ['proc', 'Programs']]);
+      ['services', 'Services'], ['ntp', 'Time'], ['setup', 'Setup'], ['power', 'Power'], ['proc', 'Programs'], ['cpu', 'Processor'], ['smp', 'Cores']]);
     const q = h('input.input.small', { type: 'search', placeholder: 'Search', 'aria-label': 'Search the log' });
     const follow = h('input', { type: 'checkbox', checked: true });
     const tbl = h('table.grid.logt');

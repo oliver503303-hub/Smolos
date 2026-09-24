@@ -52,6 +52,11 @@ void sysstat_fill(smol_stats_t *s) {
     s->edition = 1;
     extern int smp_cores(void);
     s->cores = (uint32_t)smp_cores();       // v5.6
+    for (int n = 0; n < (int)s->cores && n < 8; n++) {      // v5.6 Phase 5: each core's busy time
+        uint64_t sw, busy, idle;
+        sched_core_stats(n, &sw, &busy, &idle);
+        s->core_busy[n] = busy; s->core_all[n] = busy + idle;
+    }
 #else
     s->cores = 1;
 #endif

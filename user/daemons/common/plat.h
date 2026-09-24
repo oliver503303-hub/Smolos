@@ -106,6 +106,7 @@ typedef struct {
     uint32_t vol_on_disk;                   // 0: C: is a RAM disk (no IDE disk found)
     uint32_t cores;                         // v5.6: cores running
     uint64_t boot_unix;
+    uint64_t core_busy[8], core_all[8];     // v5.6 Phase 5: each core's time since the start (busy, all)
     char     cpu[48];
 } plat_stats_t;
 void     plat_stats(plat_stats_t *s);

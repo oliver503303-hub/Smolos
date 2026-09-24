@@ -843,6 +843,17 @@ def part_smp(img, out):
             else:
                 ok('[net] the network runs' not in vm.serial() and 'network: on core 0' in got, '1 core: the network on core 0', got)
                 ok('[ioapic]' not in vm.serial() and 'interrupts: the 8259 PIC' in got, '1 core: the 8259 PIC, as v5.5', got)
+            # v5.6 Phase 5: modes and roles (the plan's table), the web admin's home
+            cfg = dict(l.strip().split('=', 1) for l in sh.run('cpu config').splitlines() if '=' in l)
+            want_web = {1: 0, 2: 1, 3: 1}.get(run, 2)
+            modes = [cfg.get('core%d_mode' % k) for k in range(run)]
+            ok(cfg.get('running') == str(run) and cfg.get('usable') == str(run) and cfg.get('reserved') == '0'
+               and modes[0] == 'kernel' and (run < 2 or (modes[1] == 'kernel' and cfg.get('net_core') == '1'))
+               and all(m == 'shared' for m in modes[2:]) and cfg.get('role_webadmind') == str(want_web),
+               '%d cores: cpu config: core 0 kernel%s, the web admin\'s home core %d' % (run, ', core 1 the network, the rest shared' if run > 1 else '', want_web),
+               {k: v for k, v in cfg.items() if k.startswith(('running', 'usable', 'reserved', 'net_core', 'core', 'role_'))})
+            homes = dict((m.group(2), int(m.group(3))) for m in re.finditer(r'^\s*(\d+)\s+(\S+)\s+(\d+)\s*$', sh.run('cpu programs'), re.M))
+            ok(homes.get('webadmind') == want_web, '%d cores: webadmind runs from core %d (its role)' % (run, want_web), homes)
             per = re.findall(r'core (\d+)\s+APIC id \d+.*busy (\d+)\.\d% since the start, (\d+) switches', got)
             ok(len(per) == run and all(int(sw) > 0 for _, _, sw in per),
                'cpu: every core counts its switches and busy time (%s)' % ', '.join('core %s %s%%' % (c, b) for c, b, _ in per), got)
@@ -904,6 +915,28 @@ def part_smp(img, out):
                 ok(all(pids) and all(h == 'exited (0)' for h in hows) and right >= m and after > before,
                    '%d cores: %d programs on %d cores all end right; idle cores took over %d waiting ones'
                    % (run, m, prog_cores, after - before), (hows, right, before, after))
+            if run >= 4:
+                # v5.6 Phase 5: a pin applies at once, and a pinned program is not borrowed
+                cfg = dict(l.strip().split('=', 1) for l in sh.run('cpu config').splitlines() if '=' in l)
+                k = int(cfg.get('role_webadmind', '2'))           # a shared core other than the programs' core
+                pid = sh.start('primes 50000000')
+                time.sleep(0.5)
+                got = sh.run('cpu pin primes %d' % k)
+                seen, stayed = [], True
+                for _ in range(12):
+                    time.sleep(0.4)
+                    seen += re.findall(r'core (\d+)\s+APIC id \d+.*now: p:primes', sh.run('cpu'))
+                on_k = [c for c in seen if c == str(k)]
+                after = seen[seen.index(str(k)):] if on_k else []
+                ok('saved' in got and on_k and all(c == str(k) for c in after),
+                   '%d cores: cpu pin primes %d: it moves there at once and stays (seen on %s)' % (run, k, seen), (got, seen))
+                ok('saved' in sh.run('cpu pin primes off'), 'cpu pin primes off')
+                sh.run('kill %d' % pid)
+                sh.ended('primes', pid, 60)
+                bad = [sh.run(c) for c in ('cpu pin primes 0', 'cpu pin primes 1', 'cpu set reserve=1 cores=abc')]
+                ok(all('Nothing was changed' in b for b in bad), '%d cores: pins to core 0 or the network\'s core, and a bad value, change nothing' % run, bad)
+                ok('pin.' not in sh.run('type C:\\system\\cpu.cfg') and 'reserve' not in sh.run('type C:\\system\\cpu.cfg'),
+                   'cpu.cfg keeps no pin and no reserve after that')
             pid = sh.start('crashme null')
             how, log = sh.ended('crashme', pid, 60)
             where = re.findall(r'\[exception\] vec=14 \(Page fault\) err=0x\w+ on core (\d+)', log)
@@ -932,7 +965,8 @@ def part_smp(img, out):
             used = (qemu_cpu_s(vm) - a) / 20 * 100
             lines.append('INFO %d cores: the idle VM used %.0f%% of a host core' % (n, used))
             print(lines[-1], flush=True)
-            ok(used < 60, '%d cores idle: the VM uses %.0f%% of a host core (sleeping cores cost little)' % (n, used))
+            ok(used < 60, '%d cores idle: the VM uses %.0f%% of a host core (sleeping cores cost little)' % (n, used),
+               '' if used < 60 else sh.run('cpu'))     # (what the cores do then)
             no_kernel_trouble(sh, vm, '%d cores' % n)
             if n == 4:
                 # the 1-core switch, and back
@@ -976,6 +1010,24 @@ def part_smp(img, out):
                    and 'interrupts: the 8259 PIC' in got and re.search(r'network code off its core: 0\b', got) is not None,
                    'after a restart with ioapic=off: the 8259 PIC, the network on core 1', [l for l in (sl + got).splitlines() if 'ioapic' in l or 'network' in l or 'interrupts' in l][:6])
                 ok('saved' in sh.run('cpu ioapic on'), 'cpu ioapic on')
+                # v5.6 Phase 5: a core kept free for virtual machines
+                ok('saved' in sh.run('cpu reserve 1'), 'cpu reserve 1 (from the next start)')
+                sh.signout()
+                vm.stop()
+                vm, t, _ = boot(img, out, 'smp4', '', '', smp=4, fresh=False)
+                sh = Shell(t, 'Oliver', 'secret')
+                cfg = dict(l.strip().split('=', 1) for l in sh.run('cpu config').splitlines() if '=' in l)
+                ok(cfg.get('usable') == '3' and cfg.get('reserved') == '1' and cfg.get('core3_mode') == 'reserved' and cfg.get('role_programs') == '2',
+                   'after a restart with reserve=1: core 3 kept free, programs on core 2', cfg)
+                pids = [sh.start('primes 50000000') for _ in range(2)]
+                seen = set()
+                for _ in range(6):
+                    time.sleep(0.5)
+                    seen |= set(re.findall(r'core (\d+)\s+APIC id \d+.*now: p:primes', sh.run('cpu')))
+                for p in pids:
+                    sh.ended('primes', p, 300)
+                ok(seen and '3' not in seen and '0' not in seen and '1' not in seen, 'the core kept free runs no programs (seen on %s)' % sorted(seen), sorted(seen))
+                ok('saved' in sh.run('cpu reserve 0'), 'cpu reserve 0')
             sh.signout()
         finally:
             vm.stop()

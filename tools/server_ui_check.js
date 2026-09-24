@@ -186,6 +186,15 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await page.waitForSelector('.win h2:has-text("Hardware & Power")');
   await sleep(400);
   await snap(page, 'cp-power');
+  // v5.6 Phase 5: the Processor section: a row per running core, core 0 the kernel's
+  {
+    const info = await page.evaluate(() => api('info'));
+    const nrun = +((info.cores_cfg || {}).running || info.cores || 1);
+    const rows = await page.$$('.win table.grid.cores tbody tr');
+    const first = rows.length ? await rows[0].textContent() : '';
+    ok('Hardware & Power shows the Processor section, a row per core (' + nrun + ')',
+      await page.isVisible('.win h3:has-text("Processor")') && rows.length === nrun && /Kernel/.test(first), rows.length + ' rows; ' + first);
+  }
   await page.click('.win .side button:has-text("Web Station")');
   await page.waitForSelector('.win h2:has-text("Web Station")');
   await sleep(400);
@@ -282,6 +291,17 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await sleep(6000);
   await snap(page, 'resource-monitor');
   ok('Resource Monitor shows CPU and memory', /%/.test(await page.textContent('.win .graph .gh span')));
+  {
+    // v5.6 Phase 5: a graph per core with 2 or more, none with one; the Cores tab
+    const info = await page.evaluate(() => api('info'));
+    const n = info.cores || 1;
+    const graphs = (await page.$$('.win .graphs.cores .graph')).length;
+    ok('Resource Monitor: ' + (n >= 2 ? 'a graph per core (' + n + ')' : 'no core graphs with one core'), n >= 2 ? graphs === n : graphs === 0, graphs + ' core graphs');
+    await page.click('.win .side button:has-text("Cores")');
+    await page.waitForSelector('.win pre.log.box:has-text("core 0")', { timeout: 20000 });
+    await snap(page, 'resource-monitor-cores');
+    ok('Resource Monitor\'s Cores tab shows each core', /core 0\s+APIC id/.test(await page.textContent('.win pre.log.box')));
+  }
   await closeTop();
   await openApp('Log Center');
   await page.waitForSelector('.win table.logt tbody tr', { timeout: 20000 });

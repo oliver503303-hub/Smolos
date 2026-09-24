@@ -150,7 +150,8 @@ static void note_failure(uint32_t ip, const char *user) {
 
 // ---------------------------------------------------------------- samples (Resource Monitor)
 #define NSAMP 300                          // 10 minutes at 2 s
-typedef struct { uint32_t seq; uint64_t t; int cpu; uint64_t mem_used, mem_total, rx, tx, dr, dw; uint32_t conns; } sample_t;
+typedef struct { uint32_t seq; uint64_t t; int cpu; uint64_t mem_used, mem_total, rx, tx, dr, dw; uint32_t conns;
+                 uint8_t ncores, core[8]; } sample_t;          // v5.6 Phase 5: each core's use (percent)
 static sample_t g_samp[NSAMP];
 static uint32_t g_samp_seq;
 static plat_stats_t g_last_st;
@@ -177,6 +178,11 @@ static void sample(uint64_t now) {
             s->dr = delta(st.disk_read_sectors, g_last_st.disk_read_sectors) * 512 * 100 / dt;
             s->dw = delta(st.disk_write_sectors, g_last_st.disk_write_sectors) * 512 * 100 / dt;
             s->conns = st.tcp_conns;
+            s->ncores = (uint8_t)(st.cores > 8 ? 8 : st.cores);
+            for (int k = 0; k < s->ncores; k++) {
+                uint64_t da = delta(st.core_all[k], g_last_st.core_all[k]), db = delta(st.core_busy[k], g_last_st.core_busy[k]);
+                s->core[k] = (uint8_t)(da ? (db >= da ? 100 : db * 100 / da) : 0);
+            }
             g_cpu_now = s->cpu;
         }
     }
@@ -536,6 +542,10 @@ static void api_info(conn_t *c, session_t *s) {
     shell_as(s, "net config", out, sizeof(out));
     kv_lines_json(&b, out);
     bb_json_end(&b, '}');
+    bb_str(&b, ",\"cores_cfg\":{");                  // v5.6 Phase 5: each core's mode and roles
+    shell_as(s, "cpu config", out, sizeof(out));
+    kv_lines_json(&b, out);
+    bb_json_end(&b, '}');
     bb_str(&b, ",\"services\":{");
     shell_as(s, "services config", out, sizeof(out));
     kv_lines_json(&b, out);
@@ -556,8 +566,10 @@ static void api_stats(conn_t *c) {
     for (uint32_t q = first; q <= g_samp_seq; q++) {
         sample_t *s = &g_samp[(q - 1) % NSAMP];
         if (s->seq != q) continue;
-        bb_fmt(&b, "[%u,%lu,%d,%lu,%lu,%lu,%lu,%lu,%lu,%u],", s->seq, (unsigned long)s->t, s->cpu, (unsigned long)s->mem_used,
+        bb_fmt(&b, "[%u,%lu,%d,%lu,%lu,%lu,%lu,%lu,%lu,%u,[", s->seq, (unsigned long)s->t, s->cpu, (unsigned long)s->mem_used,
                (unsigned long)s->mem_total, (unsigned long)s->rx, (unsigned long)s->tx, (unsigned long)s->dr, (unsigned long)s->dw, s->conns);
+        for (int k = 0; k < s->ncores; k++) bb_fmt(&b, k ? ",%u" : "%u", s->core[k]);    // v5.6 Phase 5: the 11th: each core
+        bb_str(&b, "]],");
     }
     bb_json_end(&b, ']');
     bb_str(&b, "}");

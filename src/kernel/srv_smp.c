@@ -241,53 +241,13 @@ static int madt_read(uint8_t *ids, int max, uint8_t boot) {
 }
 
 // C:\system\cpu.cfg: "cores=N" (1..8) or "cores=all" (the default)
-// C:\system\cpu.cfg, read once at boot: "cores=N" (at most N cores run;
-// 1 = one core, as v5.5), "net=0" (the network stays on core 0) and
-// "ioapic=off" (the devices' interrupts stay on the 8259 PIC). A line it
-// cannot read is left out: the file can never stop a start.
-static void cfg_load(void) {
-    char buf[256];
-    uint32_t old = cred_enter_system();
-    int64_t n = vfs_read_file(CFG_PATH, buf, sizeof(buf) - 1);
-    cred_leave(old);
-    if (n <= 0) return;
-    buf[n] = 0;
-    for (char *p = buf; *p; ) {
-        char *e = p;
-        while (*e && *e != '\n') e++;
-        if (!strncmp(p, "cores=", 6)) {
-            int v = 0;
-            for (char *q = p + 6; q < e && *q >= '0' && *q <= '9' && v < 1000; q++) v = v * 10 + (*q - '0');
-            g_limit = v >= 1 && v <= SMP_MAX ? v : 0;
-        } else if (!strncmp(p, "net=0", 5)) g_cfg_net = 0;
-        else if (!strncmp(p, "ioapic=off", 10)) g_cfg_ioapic = 0;
-        p = *e ? e + 1 : e;
-    }
-}
-
-// one setting of cpu.cfg changed, the others kept: 0, or -1 if the file
-// could not be written
-static int cfg_save(const char *key, const char *value) {
-    char in[256], out[320];
-    uint32_t old = cred_enter_system();
-    int64_t n = vfs_read_file(CFG_PATH, in, sizeof(in) - 1);
-    if (n < 0) n = 0;
-    in[n] = 0;
-    int o = 0, kl = (int)strlen(key);
-    for (char *p = in; *p; ) {
-        char *e = p;
-        while (*e && *e != '\n') e++;
-        int len = (int)(e - p);
-        if (len && !(len > kl && !strncmp(p, key, kl) && p[kl] == '=') && o + len + 2 < (int)sizeof(out)) {
-            memcpy(out + o, p, len); o += len; out[o++] = '\n';
-        }
-        p = *e ? e + 1 : e;
-    }
-    o += ksnprintf(out + o, sizeof(out) - o, "%s=%s\n", key, value);
-    int r = vfs_write_file(CFG_PATH, out, (uint32_t)o);
-    cred_leave(old);
-    return r < 0 ? -1 : 0;
-}
+// C:\system\cpu.cfg, read once at boot (srv_cpu.c: cores, reserve, net,
+// ioapic, pins; a line it cannot read is left out)
+void cpucfg_boot(int *cores, int *net, int *ioapic);
+void cpu_layout_init(int running, int net_core);
+int  cpu_subcmd(cmd_ctx_t *c, int argc, char **argv);
+void cpu_core_text(int core, char *out, int cap);
+static void cfg_load(void) { cpucfg_boot(&g_limit, &g_cfg_net, &g_cfg_ioapic); }
 
 // ---------------------------------------------------------------------
 // v5.6 Phase 4: the network's own core (net_own.h)
@@ -456,6 +416,7 @@ void smp_init(void) {
         g_net_core = 1;
         kprintf("[net] the network runs on core 1\n");
     } else if (g_ncores >= 2 && net_present()) kprintf("[net] cpu.cfg: net=0, the network stays on core 0\n");
+    cpu_layout_init(g_ncores, g_net_core);      // v5.6 Phase 5: modes and roles (srv_cpu.c)
     // v5.6 Phase 4: the devices' interrupts through the I/O APIC (the
     // network card's to its core)
     if (g_ncores < 2) return;
@@ -721,7 +682,7 @@ static void st_run(cmd_ctx_t *c) {
 // from the next start; `cpu selftest` (Administrators) tests the
 // scheduler across the cores.
 void smp_cmd(cmd_ctx_t *c, int argc, char **argv) {
-    char b[192];
+    char b[256];
     if (argc >= 2 && !strcmp(argv[1], "selftest")) {
         if (!users_caller_is_admin()) { cmd_out(c, "Access is denied: only an Administrator can do that."); return; }
         if (__atomic_exchange_n(&g_st_running, 1, __ATOMIC_ACQUIRE)) { cmd_out(c, "a selftest is running already"); return; }
@@ -740,36 +701,7 @@ void smp_cmd(cmd_ctx_t *c, int argc, char **argv) {
         }
         return;
     }
-    if (argc >= 2 && (!strcmp(argv[1], "net") || !strcmp(argv[1], "ioapic"))) {
-        // v5.6 Phase 4: the network's own core, the I/O APIC (from the next start)
-        int net = !strcmp(argv[1], "net");
-        int on = argc >= 3 && !strcmp(argv[2], "on"), off = argc >= 3 && !strcmp(argv[2], "off");
-        if (!on && !off) { cmd_out(c, net ? "usage: cpu net on|off  (the network on its own core; from the next start)"
-                                          : "usage: cpu ioapic on|off  (device interrupts through the I/O APIC; from the next start)"); return; }
-        if (!users_caller_is_admin()) { cmd_out(c, "Access is denied: only an Administrator can do that."); return; }
-        if (cfg_save(net ? "net" : "ioapic", on ? (net ? "1" : "on") : (net ? "0" : "off")) < 0) { cmd_out(c, "could not save C:\\system\\cpu.cfg"); return; }
-        kprintf("[smp] cpu.cfg: %s %s (from the next start)\n", net ? "net" : "ioapic", on ? "on" : "off");
-        cmd_out(c, "saved: from the next start");
-        return;
-    }
-    if (argc >= 2 && !strcmp(argv[1], "cores")) {
-        if (argc < 3) { cmd_out(c, "usage: cpu cores 1..8 | cpu cores all  (from the next start)"); return; }
-        if (!users_caller_is_admin()) { cmd_out(c, "Access is denied: only an Administrator can do that."); return; }
-        int v = 0, ok = !strcmp(argv[2], "all");
-        if (!ok) {
-            for (const char *q = argv[2]; *q >= '0' && *q <= '9' && v < 1000; q++) v = v * 10 + (*q - '0');
-            ok = v >= 1 && v <= SMP_MAX && argv[2][0] >= '0' && argv[2][0] <= '9';
-        }
-        if (!ok) { cmd_out(c, "usage: cpu cores 1..8 | cpu cores all  (from the next start)"); return; }
-        char val[8];
-        if (v) ksnprintf(val, sizeof(val), "%d", v); else strcpy(val, "all");
-        if (cfg_save("cores", val) < 0) { cmd_out(c, "could not save C:\\system\\cpu.cfg"); return; }
-        kprintf("[smp] cpu.cfg: %s (from the next start)\n", v ? (v == 1 ? "one core" : "fewer cores") : "all cores");
-        if (v) ksnprintf(b, sizeof(b), "saved: from the next start at most %d core%s used", v, v == 1 ? " is" : "s are");
-        else ksnprintf(b, sizeof(b), "saved: from the next start every core is used (at most %d)", SMP_MAX);
-        cmd_out(c, b);
-        return;
-    }
+    if (cpu_subcmd(c, argc, argv)) return;      // v5.6 Phase 5: settings (srv_cpu.c)
     ksnprintf(b, sizeof(b), "%d core%s in this machine, %d running (at most %d are used; cpu.cfg: %s)",
               g_machine, g_machine == 1 ? "" : "s", g_ncores, SMP_MAX, g_limit ? (g_limit == 1 ? "cores=1" : "a limit") : "all");
     cmd_out(c, b);
@@ -782,9 +714,11 @@ void smp_cmd(cmd_ctx_t *c, int argc, char **argv) {
         char use[64], now[TASK_NAME_MAX];
         ksnprintf(use, sizeof(use), "busy %u.%u%% since the start, %lu switches", pm / 10, pm % 10, (unsigned long)sw);
         sched_core_task(n, now, sizeof(now));
-        if (n == 0) ksnprintf(b, sizeof(b), "  core 0  APIC id %-3u the kernel and the services; %s; now: %s", g_apic[0], use, now[0] ? now : "idle");
+        char what[160];
+        cpu_core_text(n, what, sizeof(what));       // v5.6 Phase 5: its mode and roles
+        if (n == 0) ksnprintf(b, sizeof(b), "  core 0  APIC id %-3u %s; %s; now: %s", g_apic[0], what, use, now[0] ? now : "idle");
         else ksnprintf(b, sizeof(b), "  core %d  APIC id %-3u %s; woken %lu time%s; %s; took over %lu; now: %s", n, g_apic[n],
-                       n != g_net_core ? "programs" : g_ncores == 2 ? "the network and programs" : "the network",
+                       what,
                        (unsigned long)g_wakes[n], g_wakes[n] == 1 ? "" : "s", use,
                        (unsigned long)sched_core_steals(n), now[0] ? now : "idle");
         cmd_out(c, b);

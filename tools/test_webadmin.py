@@ -251,7 +251,10 @@ def run(root):
     ok('Terminal keeps the folder', r.json.get('cwd') == '/Docs', r.body)
     time.sleep(2.5)
     r = api('stats?since=0')
-    ok('stats has samples', r.status == 200 and len(r.json['samples']) >= 1 and len(r.json['samples'][0]) == 10, r.body[:200])
+    ok('stats has samples', r.status == 200 and len(r.json['samples']) >= 1 and len(r.json['samples'][0]) == 11, r.body[:200])
+    # v5.6 Phase 5: the 11th element is each core's use (the host stand-in has 2 cores)
+    cores = r.json['samples'][-1][10] if r.status == 200 and r.json['samples'] else None
+    ok('stats: each core\'s use (0-100) in every sample', isinstance(cores, list) and len(cores) == 2 and all(0 <= v <= 100 for v in cores), cores)
     r = api('log?limit=50')
     ok('log has entries (sign-in logged)', r.status == 200 and any('signed in' in e[3] for e in r.json['entries']), r.body[:300])
     r = api('log?src=webadmind&q=signed')

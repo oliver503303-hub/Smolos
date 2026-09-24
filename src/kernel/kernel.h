@@ -307,12 +307,14 @@ uint64_t sched_core_steals(int core);
 unsigned sched_cores_with_pml4(uint64_t pml4);   // other cores with that address space loaded
 int    smp_tlb_shootdown(uint64_t pml4);         // srv_smp.c: they drop its cached translations; 0 ok
 // v5.6 Phase 3: programs on the other cores
-int    sched_place_program(void);     // the core a new program runs on
+int     sched_place_program(const char *name);   // v5.6: a new program's home core (Phase 5: by its name)
 int    sched_offload_core(void);      // a core for a burst of computation, -1 with one core
 int    task_offload_begin(void);      // move there for pure computation; returns where to come back to
 void   task_offload_end(int back);
 void   task_set_home(task_t *t, int core);
 int    task_home(task_t *t);
+void   task_rehome(task_t *t, int core);   // v5.6 Phase 5: a new home while it runs (a pin)
+void   task_set_pinned(task_t *t, int on); // v5.6 Phase 5: a pinned program is never borrowed
 void   sched_core_task(int core, char *out, int cap);
 task_t *task_current(void);
 const char *task_name(task_t *t);

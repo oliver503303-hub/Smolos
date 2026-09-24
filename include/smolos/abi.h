@@ -272,6 +272,9 @@ typedef struct {
     uint32_t cores;                     // v5.6: cores running (was reserved, 0 before)
     uint64_t boot_unix;                 // RTC time (local) at boot
     char     cpu[48];                   // CPU brand string
+    // v5.6 Phase 5: each core's time since the start (TSC cycles): busy
+    // (a task other than its idle task) and all; 0 for cores not running
+    uint64_t core_busy[8], core_all[8];
 } smol_stats_t;
 
 #endif

@@ -258,6 +258,27 @@ Default roles (home roles: an idle core helps the busy ones):
 | 7 | as 6, with SSH and file sharing on 4 and 5, offload on 6 |
 | 8 | 0 · 1 network · 2 web admin · 3 HTTPS hosting · 4 SSH · 5 file sharing · 6 offload · 7 programs (later: VMs) |
 
+Phase 5 is done. Each core has a mode (kernel: core 0 and the network's
+core 1; shared: the others; reserved for VMs: the last N cores, which run
+nothing) and the roles of the table above ("offload" is called
+"background work": password checks and update checks). Programs start on
+their role's core (webadmind, httpsd, sshd, smbd) or on the programs
+core; an idle core borrows a waiting program and gives it back at its
+next system call, so the homes stay put. `C:\system\cpu.cfg` has five
+kinds of lines: `cores=`, `reserve=`, `net=`, `ioapic=`, `pin.NAME=`;
+a line that cannot be read is left out, so a damaged file never stops a
+start. The Terminal: `cpu` (the cores, their modes and roles, how busy),
+`cpu config`, `cpu programs`, `cpu cores`, `cpu reserve`, `cpu net`,
+`cpu ioapic`, `cpu pin NAME K|off`, `cpu set`, `cpu defaults`,
+`cpu help` (changes: Administrators only; pins apply at once, the rest
+at the next start). The web admin: Control Panel > Hardware & Power >
+Processor (a row per core, the settings, where the services run),
+Resource Monitor (a graph per core, a Cores tab), Info Center (Cores, a
+Processor tab), Log Center (Processor, Cores). The VM screen shows the
+number of cores and their mean use. Decisions the table left open: at
+4-7 usable cores "programs" goes with background work (as at 2 and 3);
+core 0 keeps the screen; the kernel's web server and NTP stay on core 0.
+
 ## Phase 6 — memory
 
 1. A disk cache in free RAM: whole file data too, write-through (a power

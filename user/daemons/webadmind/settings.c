@@ -104,6 +104,7 @@ void api_settings_get(conn_t *c, session_t *s) {
     bb_str(&b, "\"net\":{"); cmd_json(s, &b, "net config"); bb_json_end(&b, '}'); bb_str(&b, ",");
     bb_str(&b, "\"services\":{"); cmd_json(s, &b, "services config"); bb_json_end(&b, '}'); bb_str(&b, ",");
     bb_str(&b, "\"disk\":{"); cmd_json(s, &b, "disk"); bb_json_end(&b, '}'); bb_str(&b, ",");   // v5.5: Storage Manager
+    bb_str(&b, "\"cpu\":{"); cmd_json(s, &b, "cpu config"); bb_json_end(&b, '}'); bb_str(&b, ",");   // v5.6 Phase 5: Processor
     bb_str(&b, "\"ssh\":{"); cfg_json(s, &b, SSH_CFG, ssh_keys); bb_json_end(&b, '}'); bb_str(&b, ",");
     bb_str(&b, "\"smb\":{"); cfg_json(s, &b, SMB_CFG, smb_keys); bb_json_end(&b, '}'); bb_str(&b, ",");
     bb_str(&b, "\"web\":{"); cfg_json(s, &b, SITE_CFG, web_keys); bb_json_end(&b, '}'); bb_str(&b, ",");
@@ -241,6 +242,34 @@ void api_settings_set(conn_t *c, session_t *s) {
         if (!strstr(out, "saved") && !strstr(out, "applied")) { resp_err(c, denied(out) ? 403 : 400, out); return; }
         wa_log("'%s' changed the network settings (%s)", s->user, cmd + 4);
         done(c, "The network settings were saved.");
+        return;
+    }
+    if (!strcmp(sec, "cpu")) {
+        // v5.6 Phase 5: Hardware & Power > Processor -> `cpu set` (all or
+        // nothing: the kernel checks every value, Administrators only)
+        static const char *const keys[] = { "cores", "reserve", "net", "ioapic", 0 };
+        static const char *const pins[] = { "webadmind", "httpsd", "sshd", "smbd", 0 };
+        int o = snprintf(cmd, sizeof(cmd), "cpu set");
+        for (int i = 0; keys[i]; i++) {
+            if (form_get(body, keys[i], v, sizeof(v)) != 1 || !v[0]) continue;
+            for (const char *p = v; *p; p++) if (!((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'z'))) { resp_err(c, 400, "bad value"); return; }
+            o += snprintf(cmd + o, sizeof(cmd) - o, " %s=%s", keys[i], v);
+        }
+        for (int i = 0; pins[i]; i++) {
+            char k[24];
+            snprintf(k, sizeof(k), "pin_%s", pins[i]);
+            if (form_get(body, k, v, sizeof(v)) != 1) continue;
+            if (!v[0]) strcpy(v, "off");
+            for (const char *p = v; *p; p++) if (!((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'z'))) { resp_err(c, 400, "bad core"); return; }
+            o += snprintf(cmd + o, sizeof(cmd) - o, " pin.%s=%s", pins[i], v);
+        }
+        if (!strcmp(cmd, "cpu set")) { resp_err(c, 400, "nothing to change"); return; }
+        sh(s, cmd, out, sizeof(out));
+        if (strncmp(out, "saved", 5)) { resp_err(c, denied(out) ? 403 : 400, out); return; }
+        wa_log("'%s' changed the processor settings (%s)", s->user, cmd + 8);
+        char msg[300];
+        first_line(out, msg, sizeof(msg));
+        done(c, strstr(msg, "next start") ? "Saved. The cores, the cores kept free, the network's core and the interrupts change at the next restart." : "Saved.");
         return;
     }
     if (!strcmp(sec, "services")) {

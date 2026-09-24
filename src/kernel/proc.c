@@ -655,7 +655,13 @@ int proc_spawn_as(const char *exe, const char *arg, int ppid, uint32_t uid, cons
     int pid = p->pid;
     // v5.6 Phase 3: programs run on the cores other than core 0 (the
     // kernel's); their system calls come to core 0 and go back (isr.c)
-    task_set_home(p->task, sched_place_program());
+    int home = sched_place_program(p->name);        // v5.6 Phase 5: by its role or pin (srv_cpu.c)
+    task_set_home(p->task, home);
+#ifdef SERVER_BUILD
+    extern int cpu_is_pinned(const char *name);
+    if (home && cpu_is_pinned(p->name)) task_set_pinned(p->task, 1);
+#endif
+    if (home) kprintf("[proc] '%s' pid=%d: home core %d\n", p->name, pid, home);
     task_wake(p->task);
     return pid;
 }
@@ -760,6 +766,29 @@ void proc_call_end(proc_t *p) {
 #endif
         proc_exit(-9);
     }
+}
+
+// v5.6 Phase 5: the programs of that name go to core `core` (a pin, at
+// once: srv_cpu.c); how many
+int proc_rehome_by_name(const char *name, int core, int pinned) {
+    int n = 0;
+    for (int i = 0; i < PROC_MAX; i++)
+        if (g_procs[i].state == P_RUNNING && g_procs[i].task && !strcmp(g_procs[i].name, name)) {
+            task_set_pinned(g_procs[i].task, pinned);
+            task_rehome(g_procs[i].task, core);
+            kprintf("[proc] '%s' pid=%d: home core %d\n", g_procs[i].name, g_procs[i].pid, core);
+            n++;
+        }
+    return n;
+}
+// v5.6 Phase 5: the running programs and their home cores, for `cpu programs`
+int proc_homes(int *pids, const char **names, int *homes, int max) {
+    int n = 0;
+    for (int i = 0; i < PROC_MAX && n < max; i++)
+        if (g_procs[i].state == P_RUNNING && g_procs[i].task) {
+            pids[n] = g_procs[i].pid; names[n] = g_procs[i].name; homes[n] = task_home(g_procs[i].task); n++;
+        }
+    return n;
 }
 
 // v5.1: helpers for services.c (daemons are found by program name)

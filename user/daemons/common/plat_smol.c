@@ -203,6 +203,7 @@ void plat_stats(plat_stats_t *s) {
     s->vol_on_disk = k.vol_on_disk;
     s->cores = k.cores ? k.cores : 1;
     s->boot_unix = k.boot_unix;
+    for (int i = 0; i < 8; i++) { s->core_busy[i] = k.core_busy[i]; s->core_all[i] = k.core_all[i]; }
     memcpy(s->cpu, k.cpu, sizeof(s->cpu)); s->cpu[sizeof(s->cpu) - 1] = 0;
 }
 long plat_klog(uint64_t *pos, char *buf, size_t cap) { return (long)sys_klog(pos, buf, cap); }

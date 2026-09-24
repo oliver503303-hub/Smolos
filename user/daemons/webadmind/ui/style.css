@@ -296,6 +296,10 @@ table.grid tr.sel:hover td { background: var(--blue-light); }
 .graph .gh b { font-size: 13px; }
 .graph .gh span { font-size: 20px; font-weight: 600; color: var(--blue); }
 .graph canvas { width: 100%; height: 120px; display: block; }
+.graphs.cores { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
+.graphs.cores .graph canvas { height: 70px; }
+.graphs.cores .graph .gh span { font-size: 16px; }
+table.grid.cores td:first-child { white-space: nowrap; }
 
 /* logs, terminal */
 .log { font-family: ui-monospace, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace; font-size: 12px; white-space: pre-wrap; word-break: break-word; line-height: 1.5; }

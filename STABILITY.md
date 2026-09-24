@@ -1601,6 +1601,24 @@ woke (the net task) runs at once. The I/O APIC's registers are behind a
 leaf spinlock (`ioapic`). `cpu` shows the interrupts each core took per
 line.
 
+**Core modes and roles (Phase 5).** `srv_cpu.c` decides what each core
+does, once, at the end of `smp_init`: modes (kernel: core 0 and the
+network's core; shared: the others; reserved: the last `reserve` cores of
+`cpu.cfg`, at most running-2, which run only their idle task) and roles
+from the plan's table by the usable cores (web admin, HTTPS hosting, SSH,
+file sharing, background work, programs). A program's home is chosen once,
+at its start (`sched_place_program(name)`: a pin, else its role, else the
+programs core). An idle core that takes programs may borrow one waiting
+for its busy home core (`t->want`, not `t->home`): the program goes home at
+its next system call, so homes do not drift. A pinned program
+(`pin.NAME=K`, `t->pinned`) is never borrowed. Kernel cores and reserved
+cores never borrow and never get programs or offloaded work. A pin changes
+at once (`task_rehome`: the running program moves at its next switch or
+system call); cores, reserve, net and ioapic change at the next start.
+`cpu.cfg` is read leniently (a bad line is left out: the file cannot stop
+a start) and written only by `cpu set` and its short forms, all or
+nothing, with defaults left out. Only Administrators change it.
+
 **Starting a core.** A core that answers late races core 0 giving up on
 it: both sides settle it with one compare-and-swap (`g_up`), so a core
 never runs on stacks given back, or is held in INIT while it holds a
