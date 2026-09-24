@@ -150,6 +150,9 @@ ASM_OBJS := $(patsubst $(SRC)/kernel/%.asm,$(BUILD)/%.o,$(ASM_SRCS))
 # v5.1: the crypto the kernel needs (SHA-512 for the entropy pool; the
 # ChaCha20 core is header-only). Vendored from OpenSSH, see lib/crypto.
 KCRYPTO_SRCS := lib/crypto/openssh/openbsd-compat/sha2.c lib/crypto/smol/util.c lib/crypto/smol/pbkdf2.c lib/crypto/smol/md4.c
+ifeq ($(SERVER),1)
+KCRYPTO_SRCS += lib/crypto/openssh/poly1305.c    # v5.6 Phase 6: the swap pages' tags (srv_swap.c)
+endif
 KCRYPTO_OBJS := $(patsubst %.c,$(BUILD)/kcrypto_%.o,$(notdir $(KCRYPTO_SRCS)))
 
 # entry.o must be FIRST so its .entry section ends up at the start of the binary.
@@ -179,6 +182,9 @@ USER_CFLAGS := -ffreestanding -fno-stack-protector -fno-pic -fno-pie -mno-red-zo
                -fno-omit-frame-pointer -Wall -Wextra -Wshadow -O2 -nostdlib -fno-builtin \
                -ffunction-sections -fdata-sections \
                -std=gnu11 -I$(USER_DIR)/include -I$(USER_DIR)/lib -Iinclude -I$(SRC)/kernel
+ifeq ($(SERVER),1)
+USER_CFLAGS += -DSERVER_BUILD       # v5.6 Phase 6: the Server Edition's libc gives freed memory back (SYS_MDISCARD)
+endif
 USER_LDFLAGS := -nostdlib -static --gc-sections -T $(USER_DIR)/user.ld
 USER_LIB_SRCS := $(filter-out $(USER_DIR)/lib/appmain.c,$(wildcard $(USER_DIR)/lib/*.c))
 USER_LIB_OBJS := $(patsubst $(USER_DIR)/lib/%.c,$(USER_BUILD)/lib_%.o,$(USER_LIB_SRCS))
@@ -365,6 +371,8 @@ $(BUILD)/kcrypto_util.o: lib/crypto/smol/util.c | dirs
 $(BUILD)/kcrypto_pbkdf2.o: lib/crypto/smol/pbkdf2.c lib/crypto/smol/pbkdf2.h | dirs
 	$(CC) $(CFLAGS) -c $< -o $@
 $(BUILD)/kcrypto_md4.o: lib/crypto/smol/md4.c lib/crypto/smol/md4.h | dirs
+	$(CC) $(CFLAGS) -c $< -o $@
+$(BUILD)/kcrypto_poly1305.o: lib/crypto/openssh/poly1305.c lib/crypto/openssh/poly1305.h | dirs
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/kernel.elf: $(KERNEL_OBJS)

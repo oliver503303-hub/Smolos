@@ -14,6 +14,9 @@
 // independent of CPU speed.
 
 #include "kernel.h"
+#ifdef SERVER_BUILD
+#include "bcache.h"
+#endif
 #include "io.h"
 #ifdef SERVER_BUILD
 #include "vfs.h"
@@ -393,13 +396,25 @@ static int ata_write_locked(uint32_t lba, uint32_t count, const void *buf, int f
     return (int)count;
 }
 
-static int ata_write(uint32_t lba, uint32_t count, const void *buf, int flush) {
+// v5.6 Phase 6: a write that does not come through the disk cache (setup,
+// update, grow, swap: forget = 1) makes the cache forget those sectors,
+// before (a read meanwhile is not kept: srv_bcache.c's generation) and
+// after
+static int ata_write(uint32_t lba, uint32_t count, const void *buf, int flush, int forget) {
     if (!g_present || !buf || count == 0 || count > ATA_MAX_SECTORS) return -1;
     if (!range_ok(lba, count)) return -1;
+#ifdef SERVER_BUILD
+    if (forget) bcache_forget(lba, count);
+#else
+    (void)forget;
+#endif
     ata_lock();
     int r = ata_write_locked(lba, count, buf, flush);
     if (r < 0) st_error();
     ata_unlock();
+#ifdef SERVER_BUILD
+    if (forget) bcache_forget(lba, count);
+#endif
 #ifndef PIHOLE_BUILD
     extern void sysstat_disk(int write, uint32_t sectors);
     if (r > 0) sysstat_disk(1, count);
@@ -407,11 +422,13 @@ static int ata_write(uint32_t lba, uint32_t count, const void *buf, int flush) {
     return r;
 }
 
-int ata_write_sectors(uint32_t lba, uint32_t count, const void *buf) { return ata_write(lba, count, buf, 1); }
+int ata_write_sectors(uint32_t lba, uint32_t count, const void *buf) { return ata_write(lba, count, buf, 1, 1); }
+// v5.6 Phase 6: the disk cache's own writes (it puts the data in itself)
+int ata_write_sectors_cached(uint32_t lba, uint32_t count, const void *buf) { return ata_write(lba, count, buf, 1, 0); }
 
 // v5.6 Phase 6: a write without its flush (swap only: nothing there has to
 // outlive a power cut), and a flush alone
-int ata_write_sectors_noflush(uint32_t lba, uint32_t count, const void *buf) { return ata_write(lba, count, buf, 0); }
+int ata_write_sectors_noflush(uint32_t lba, uint32_t count, const void *buf) { return ata_write(lba, count, buf, 0, 1); }
 int ata_flush(void) {
     if (!g_present) return -1;
     ata_lock();

@@ -92,6 +92,9 @@ static void list_dir(arch_t *a, const char *dir) {
         if (!strcmp(de.name, ".") || !strcmp(de.name, "..")) continue;
         if (ksnprintf(child, sizeof(child), "%s/%s", strcmp(dir, "/") ? dir : "", de.name) >= (int)sizeof(child) - 1) { a->bad = 1; break; }
         if (!strcmp(child, GROW_FLAG)) continue;
+#ifdef SERVER_BUILD
+        if (!strcmp(child, "/system/swapfile")) continue;   // v5.6 Phase 6: made again by the swap once C: is up
+#endif
         if (de.is_dir) { rec_add(a, REC_DIR, child, de.mtime, 0); a->dirs++; continue; }
         if (de.size > GROW_MAX_DATA) { a->bad = 1; break; }
         uint8_t *data = rec_add(a, REC_FILE, child, de.mtime, (uint32_t)de.size);

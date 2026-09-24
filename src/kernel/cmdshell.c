@@ -815,10 +815,23 @@ static void run_locked(cmd_ctx_t *c, char *line) {
         buf[n] = 0; cmd_out(c, buf);
     } else if (!strcmp(argv[0], "free")) {
         char b[80];
+        // v5.6 Phase 6: free counts what the disk cache holds too (it gives
+        // that back when memory is short)
         ksnprintf(b, sizeof(b), "free=%lu  total=%lu",
-                  (unsigned long)pmm_free_count_frames(),
+                  (unsigned long)mem_available_frames(),
                   (unsigned long)pmm_total_frames());
         cmd_out(c, b);
+#ifdef SERVER_BUILD
+    } else if (!strcmp(argv[0], "cache")) {
+        extern void mem_cache_cmd(cmd_ctx_t *c, int argc, char **argv);   // v5.6 Phase 6: srv_mem.c
+        mem_cache_cmd(c, argc, argv);
+    } else if (!strcmp(argv[0], "swap")) {
+        extern void mem_swap_cmd(cmd_ctx_t *c, int argc, char **argv);
+        mem_swap_cmd(c, argc, argv);
+    } else if (!strcmp(argv[0], "mem")) {
+        extern void mem_cmd(cmd_ctx_t *c, int argc, char **argv);
+        mem_cmd(c, argc, argv);
+#endif
     } else if (!strcmp(argv[0], "heap")) {
         const char *sub = argc > 1 ? argv[1] : "";
         g_heap_sink = c;

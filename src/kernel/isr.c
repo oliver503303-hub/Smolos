@@ -20,6 +20,9 @@
 #include "spinlock.h"
 #include "smolos/abi.h"
 #include "socket.h"
+#ifdef SERVER_BUILD
+#include "mm.h"
+#endif
 
 // isr_frame_t now lives in kernel.h so panic.c can render the saved
 // register state from a faulting frame.
@@ -133,6 +136,26 @@ void isr_dispatch(isr_frame_t *f) {
     // Phase 3: a program's fault on another core is dealt with on core 0,
     // where the process layer runs (it ends the program)
     if (core != 0) task_hop(0);
+    // v5.6 Phase 6: a program's page that is not there: a page on first use
+    // or one in the swap file (srv_mm.c) comes in, and the program goes on
+    // (on its own core)
+    if (f->vector == 14 && from_user && !(f->error & 1)) {
+        proc_t *fp = proc_current();
+        sti();
+        int r = mm_user_fault(fp, cr2, f->error);
+        cli();
+        if (r == 1) {
+            int home = task_home(task_current());
+            if (cpu_id() != home) task_hop(home);
+            return;
+        }
+        if (r < 0) {
+            kprintf("[mm] '%s' pid=%d: no memory for its page at %p: the program is ended\n",
+                    proc_name(fp), proc_pid(fp), (void *)cr2);
+            proc_fault_current("out of memory");
+        }
+        // 0: not a page it may have: reported below, and it ends
+    }
 #endif
 
     kprintf("\n[exception] vec=%lu (%s) err=0x%lx on core %d\n",
@@ -178,6 +201,13 @@ void isr_dispatch(isr_frame_t *f) {
     // A kernel-mode fault while running a syscall for a process (a
     // pointer that passed validation but still blew up) ends that
     // process, not the kernel.
+#ifdef SERVER_BUILD
+    // v5.6 Phase 6: the kernel touched a program's page that its system
+    // call had not checked (made present and pinned): a kernel bug
+    if (f->vector == 14 && vmm_user_va_ok(cr2))
+        kprintf("[mm] BUG: the kernel touched a program's page it had not made ready (%p, err=0x%lx)\n",
+                (void *)cr2, f->error);
+#endif
     if (cur && task_get_proc(cur)) {
         kprintf("[kernel] fault inside a syscall for '%s' — terminating the process\n", tname);
         proc_fault_current(name);

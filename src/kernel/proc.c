@@ -30,53 +30,7 @@
 #include "io.h"
 #include "smolos/abi.h"
 #include "users.h"
-
-#define PROC_MAX     16
-#define PROC_NAME    24
-#define PROC_WINS    SMOL_MAX_WINDOWS_PER_PROC
-
-enum { P_FREE = 0, P_RUNNING, P_ZOMBIE };
-
-typedef struct {
-    int       used;
-    int       id;                 // window id handed to the process (slot index)
-    window_t *w;
-    uint32_t *fb;                 // kernel view (pmm_p2v of fb_pa), page-aligned
-    uint64_t  fb_pa;
-    uint64_t  fb_bytes;
-    uint64_t  fb_frames;
-    uint64_t  user_va;
-    int       fb_w, fb_h;         // stride = screen width; fb_h rows allocated (window height, grows on resize)
-    uint32_t  bg;
-    uint64_t  close_req_tick;     // first X click; second one after 2 s kills
-    struct proc *p;
-} uwin_t;
-
-struct proc {
-    int          state;
-    int          pid, ppid;
-    char         name[PROC_NAME];
-    uint64_t     pml4;
-    task_t      *task;
-    int          task_tid;        // v5.5: task's id at spawn (the slot is reused once the task is gone)
-    uint64_t     brk, brk_start;
-    uint64_t     frames;          // data frames mapped (for Task Manager)
-    int          exit_code;
-    int          killed;          // asynchronous kill requested; task is/will be a zombie
-    int          in_call;         // v5.1: inside a system call that may hold a kernel lock
-    int          kill_pending;    // v5.1: kill requested while in_call; done on the way out
-    char         status[96];      // v5.1: SYS_SVC_STATUS text (daemons)
-    smol_event_t *evq;
-    int          eq_head, eq_tail, eq_count;
-    uwin_t       win[PROC_WINS];
-    uint64_t     start_tick;
-    int          fds[SMOL_FD_MAX];   // v5.0: VFS handle per fd (-1 free); 0..2 reserved
-    char         cwd[SMOL_PATH_MAX]; // canonical "/a/b"
-    uint32_t     uid;                // v5.4: the user who started it (the task's uid is who it acts as)
-    int          mm_busy;            // v5.6 Phase 6: mm_lock (its page tables) is taken ...
-    task_t      *mm_owner;           // ... by this task (0 before the scheduler runs)
-    int          mm_owner_id;        // (its id: a task's slot is reused)
-};
+#include "proc_int.h"
 
 static proc_t g_procs[PROC_MAX];
 static int    g_next_pid = 1;
@@ -149,8 +103,18 @@ proc_t *proc_window_owner(const window_t *w) {
 // lock); if the holder died with it all the same (a fault in kernel code),
 // the next task that wants it takes it over.
 // ----------------------------------------------------------------------
-static void mm_lock(proc_t *p) {
+#ifdef SERVER_BUILD
+#include "mm.h"
+#define MM_API                                  // (srv_mm.c and srv_swap.c take it too)
+proc_t *proc_slot(int i) { return i >= 0 && i < PROC_MAX ? &g_procs[i] : 0; }
+#else
+#define MM_API static
+#endif
+MM_API void mm_lock(proc_t *p) {
     task_t *me = task_current();
+#ifdef SERVER_BUILD
+    if (sched_running() && cpu_id() != 0) panic("a program's memory lock taken off core 0");
+#endif
     for (;;) {
         uint64_t fl = irq_save_cli();
         task_t *o = p->mm_owner;
@@ -167,12 +131,27 @@ static void mm_lock(proc_t *p) {
         sched_yield();
     }
 }
-static void mm_unlock(proc_t *p) {
+MM_API void mm_unlock(proc_t *p) {
     uint64_t fl = irq_save_cli();
     p->mm_busy = 0;
     p->mm_owner = 0;
     irq_restore(fl);
 }
+#ifdef SERVER_BUILD
+// the lock if it is free (or its holder ended with it), else 0 at once (the pager)
+int mm_trylock(proc_t *p) {
+    task_t *me = task_current();
+    uint64_t fl = irq_save_cli();
+    task_t *o = p->mm_owner;
+    int dead = p->mm_busy && o && (task_id(o) != p->mm_owner_id || task_is_dead(o));
+    if (p->mm_busy && !dead) { irq_restore(fl); return 0; }
+    p->mm_busy = 1;
+    p->mm_owner = me;
+    p->mm_owner_id = task_id(me);
+    irq_restore(fl);
+    return 1;
+}
+#endif
 
 // ----------------------------------------------------------------------
 // Event queue
@@ -536,6 +515,7 @@ int proc_msgbox(const char *title, const char *body) {
 // ----------------------------------------------------------------------
 // Memory
 // ----------------------------------------------------------------------
+#ifndef SERVER_BUILD
 static int map_zeroed_pages(proc_t *p, uint64_t va, uint64_t bytes) {
     for (uint64_t off = 0; off < bytes; off += PAGE_SIZE) {
         if (vmm_lookup(p->pml4, va + off)) continue;   // already mapped (overlapping segments)
@@ -549,10 +529,14 @@ static int map_zeroed_pages(proc_t *p, uint64_t va, uint64_t bytes) {
 
 // SYS_BRK: grow (never shrink below the image) the heap. Returns the
 // current break; on failure the old one.
+#endif
 uint64_t proc_brk(proc_t *p, uint64_t new_brk) {
     if (new_brk == 0) return p->brk;
     if (new_brk < p->brk_start) return p->brk;
     if (new_brk > SMOL_USER_HEAP_MAX) return p->brk;
+#ifdef SERVER_BUILD
+    return mm_brk(p, new_brk);                      // v5.6 Phase 6: memory on first use (srv_mm.c)
+#else
     uint64_t old_end = (p->brk + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
     uint64_t new_end = (new_brk + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
     mm_lock(p);
@@ -567,6 +551,7 @@ uint64_t proc_brk(proc_t *p, uint64_t new_brk) {
     p->brk = new_brk;
     mm_unlock(p);
     return p->brk;
+#endif
 }
 
 // ----------------------------------------------------------------------
@@ -588,6 +573,13 @@ typedef struct {
 
 #define PT_LOAD 1
 
+#ifdef SERVER_BUILD
+// v5.6 Phase 6: srv_mm.c loads it (its code shared from the pack, the rest on first use)
+static const char *elf_load(proc_t *p, const uint8_t *img, uint32_t size, uint64_t *entry_out) {
+    extern uint64_t pak_shared_pa(const uint8_t *data);
+    return mm_load_elf(p, img, size, pak_shared_pa(img), entry_out);
+}
+#else
 static const char *elf_load(proc_t *p, const uint8_t *img, uint32_t size, uint64_t *entry_out) {
     if (size < sizeof(elf64_ehdr_t)) return "file too small";
     elf64_ehdr_t eh; memcpy(&eh, img, sizeof(eh));
@@ -628,6 +620,7 @@ static const char *elf_load(proc_t *p, const uint8_t *img, uint32_t size, uint64
     *entry_out = eh.entry;
     return 0;
 }
+#endif
 
 // ----------------------------------------------------------------------
 // Spawn
@@ -648,10 +641,16 @@ static void proc_free_slot(proc_t *p) {
     }
     if (p->pml4) {
         mm_lock(p);                                 // (`cpu selftest` may be moving one of its pages)
+#ifdef SERVER_BUILD
+        mm_exit(p);                                 // v5.6 Phase 6: its promise and counts (its swap slots: vmm.c)
+#endif
         vmm_destroy_address_space(p->pml4);
         p->pml4 = 0;
         mm_unlock(p);
     }
+#ifdef SERVER_BUILD
+    else mm_exit(p);
+#endif
     memset(p, 0, sizeof(*p));
 }
 
@@ -699,8 +698,13 @@ int proc_spawn_as(const char *exe, const char *arg, int ppid, uint32_t uid, cons
         return -1;
     }
     // Stack: SMOL_USER_STACK_SIZE below the top, guard page left unmapped.
+#ifdef SERVER_BUILD
+    // v5.6 Phase 6: the top page now (the arguments go there), the rest on first use
+    if (mm_map_stack_top(p) < 0) { proc_free_slot(p); return -1; }
+#else
     uint64_t stack_lo = SMOL_USER_STACK_TOP - SMOL_USER_STACK_SIZE;
     if (map_zeroed_pages(p, stack_lo, SMOL_USER_STACK_SIZE) < 0) { proc_free_slot(p); return -1; }
+#endif
     // The argument string lives at the top of the stack; RDI points at it.
     uint64_t argva = SMOL_USER_STACK_TOP - 512;
     uint64_t argpa = vmm_lookup(p->pml4, argva);
@@ -836,6 +840,9 @@ uint32_t proc_uid(const proc_t *p) { return p ? p->uid : 0; }
 void proc_call_begin(proc_t *p, int interruptible) { if (p) p->in_call = !interruptible; }
 void proc_call_end(proc_t *p) {
     if (!p) return;
+#ifdef SERVER_BUILD
+    mm_call_end(p);                         // v5.6 Phase 6: the call's pinned pages go free
+#endif
     p->in_call = 0;
     if (p->kill_pending) {
 #ifdef SERVER_BUILD

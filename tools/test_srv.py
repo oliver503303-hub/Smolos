@@ -31,9 +31,16 @@ PART is one of
             the host, the 1-core switch (cpu.cfg) across a restart
   mem       memory (v5.6 Phase 6): the server at 64, 96, 128 and 1024 MiB
             of RAM with its four network programs on: which services
-            start, the free frames, what each program takes; then
-            memtest's modes (at 1024 MiB) as they behave now. Also
-            OUTDIR/mem.json.
+            start, the free frames, what each program takes; then (at
+            1024 MiB) memtest's modes: pages on first use (stack, .bss),
+            code read-only, free() giving memory back, a heap bigger than
+            memory refused, shared code unchanged; and the disk cache (a
+            file read twice comes from the disk once). Also OUTDIR/mem.json.
+  swap      the encrypted swap file (v5.6 Phase 6): a 1 GiB disk (C: grown
+            at the first start), 96 MiB of RAM: the file is made and
+            nobody may open it; three 32 MiB programs run through it with
+            every page right; a page changed in the file ends its program;
+            no page is in the file in the clear
 
 Every part boots its own VM. SMOLOS_SMP=N runs them with N cores (the
 smp part sets its own).
@@ -1009,7 +1016,7 @@ def part_smp(img, out):
                 ok('[smp] 4 cores running' in vm.serial(), 'after a restart with cores=all: 4 cores again')
                 sh = Shell(t, 'Oliver', 'secret')
                 got = sh.run('cpu cores 9')
-                ok('usage' in got, 'cpu cores 9 is refused (1..8 or all)', got)
+                ok('Nothing was changed' in got and '1 to 8, or all' in got, 'cpu cores 9 is refused (1 to 8, or all)', got)
                 # v5.6 Phase 4: net=0 keeps the network on core 0 (and the cores setting stays)
                 ok('saved' in sh.run('cpu net off'), 'cpu net off (from the next start)')
                 sh.signout()
@@ -1077,7 +1084,13 @@ def mem_boot(img, out, mem):
     name = 'mem%d' % mem
     simg = os.path.join(out, name + '.img')
     shutil.copy(img, simg)
-    fatput(simg, '--users', 'Oliver:secret:admin:sharepass1', 'system/services.cfg:"icmp=1\\nwebadmin=1\\nssh=1\\nsmb=1\\nhttps=1\\n"')
+    # (big.bin: 2 MiB for the disk cache's check, mem_cache)
+    big = os.path.join(out, 'big.bin')
+    if not os.path.exists(big):
+        with open(big, 'wb') as f:
+            f.write(os.urandom(2 << 20))
+    fatput(simg, '--users', 'Oliver:secret:admin:sharepass1', 'system/services.cfg:"icmp=1\\nwebadmin=1\\nssh=1\\nsmb=1\\nhttps=1\\n"',
+           'big.bin=' + big)
     sock = os.path.join(tempfile.mkdtemp(prefix='st'), 'ttyS0.sock')
     port = 16680
     vm = VM(simg, os.path.join(out, name), serial_sock=sock, mem=mem,
@@ -1128,11 +1141,14 @@ def mem_modes(sh, res):
         if 'in all' in l:
             info(l)
             res['pagebench'] = l
-    how, said, _ = memtest(sh, 'writetext', 60)
-    info('%s (%s)' % (said[-1] if said else 'memtest writetext: no output', how))
+    how, said, got = memtest(sh, 'writetext', 60)
+    err = re.findall(r'\[exception\] vec=14 \(Page fault\) err=(0x\w+)', got)
+    # v5.6 Phase 6: code is the app pack's pages, read-only
+    ok(how == 'terminated: Page fault' and err and err[-1] == '0x7', 'memtest writetext: a write into its own code ends it (err=%s)' % (err[-1] if err else '?'), (how, said))
     res['writetext'] = how
     how, said, _ = memtest(sh, 'readtext', 60)
-    ok(how == 'exited (0)' and any('the next file call works' in l for l in said), 'memtest readtext: after read() into its own code, the next file call works', (how, said))
+    ok(how == 'exited (0)' and any('gave -1' in l for l in said) and any('the next file call works' in l for l in said),
+       'memtest readtext: read() into its own code is refused, the next file call works', (how, said))
     info('; '.join(l for l in said if 'gave' in l) or 'memtest readtext: no read() result')
     how, said, _ = memtest(sh, 'std', 60)
     # (Phase 6 step 1: the kernel clears the direction flag on entry)
@@ -1152,6 +1168,33 @@ def mem_modes(sh, res):
     info('memtest hold 32: frames free before %d, holding %d, after free() while still running %d, after it ended %d' % (f0, f1, f2, f3))
     res['hold'] = [f0, f1, f2, f3]
     ok(how == 'exited (0)' and f1 <= f0 - 8192 and f3 >= f0 - 256, 'memtest hold 32: the 32 MiB are taken, and back when it ends', (how, f0, f1, f2, f3))
+    # v5.6 Phase 6: free() gives the memory back while the program still runs
+    ok(f2 >= f0 - 512, 'memtest hold 32: its free() gave the 32 MiB back while it still ran', (f0, f1, f2, f3))
+    got = sh.run('mem')
+    m = re.search(r'shared code: (\d+) KiB', got)
+    ok(m and int(m.group(1)) > 0 and 'every program as in the app pack' in sh.run('mem verify'),
+       'shared code: programs run from the app pack\'s own pages, and those are unchanged (mem verify)', got)
+
+
+def mem_cache(sh, res):
+    """v5.6 Phase 6: the disk cache: a file read twice is read from the disk once"""
+    def disk_read_secs():
+        m = re.search(r'read\s+\d+ commands, (\d+) sectors', sh.run('disk stats'))
+        return int(m.group(1)) if m else -1
+    got = sh.run('cache drop')
+    ok('forgot' in got, 'cache drop (an Administrator)', got)
+    rounds = []
+    for _ in range(2):
+        d0 = disk_read_secs()
+        pid = sh.start('wc C:\\big.bin')
+        how, log = sh.ended('wc', pid, 300)
+        rounds.append((how, disk_read_secs() - d0))
+    info('the disk cache: big.bin (2 MiB) read twice: %d, then %d sectors from the disk' % (rounds[0][1], rounds[1][1]))
+    res['cache_reads'] = rounds
+    ok(rounds[0][0] == 'exited (0)' and rounds[1][0] == 'exited (0)' and rounds[0][1] >= 4000 and rounds[1][1] < 100,
+       'the disk cache: the second read of a 2 MiB file comes from memory (%d sectors from the disk)' % rounds[1][1], rounds)
+    got = sh.run('cache')
+    ok('from the cache' in got, 'cache: what the cache holds and how often it helped', got)
 
 
 def part_mem(img, out):
@@ -1172,8 +1215,17 @@ def part_mem(img, out):
                     ', '.join('%s %d' % kv for kv in sorted(progs.items())), ', '.join('%s %d %d' % (n, f, us) for n, (f, us) in sorted(spawn.items()))))
             ok(len(up) == len(MEM_SERVICES), '%d MiB: every network service starts' % mem, [w for w, _ in MEM_SERVICES if w not in up])
             ok(total > 0 and free > 0, '%d MiB: free answers (%d of %d frames free)' % (mem, free, total))
+            if mem == MEM_SIZES[0]:
+                # v5.6 Phase 6: memory is promised: a heap bigger than memory
+                # (and no swap here) is refused, malloc returns NULL, nothing else ends
+                sh.run('cd \\')
+                how, said, got = memtest(sh, 'hog 200', 120)
+                ok(how == 'exited (2)' and 'the heap may not grow' in got,
+                   '%d MiB: memtest hog 200 is refused (malloc returns NULL), the program ends by itself' % mem, (how, said[-2:]))
+                ok('SmolOS' in sh.run('ver'), '%d MiB: the system goes on after the refusal' % mem)
             if mem == MEM_SIZES[-1]:
                 mem_modes(sh, r)
+                mem_cache(sh, r)
                 for c in ('disk stats', 'cpu'):
                     for l in sh.run(c).splitlines():
                         if l.strip():
@@ -1186,7 +1238,74 @@ def part_mem(img, out):
         json.dump(res, f, indent=1)
 
 
-PARTS = {'programs': part_programs, 'mem8g': part_mem8g, 'net': part_net, 'boot': part_boot, 'smp': part_smp, 'mem': part_mem}
+SWAP_MARK = b'SMOLMEMTESTPAGE!'       # the start of every page memtest hog fills
+
+
+def part_swap(img, out):
+    """v5.6 Phase 6: the encrypted swap file, on a 1 GiB disk (C: grown at
+    the first start) with 96 MiB of memory"""
+    simg = os.path.join(out, 'swap.img')
+    shutil.copy(img, simg)
+    fatput(simg, '--users', 'Oliver:secret:admin', 'system/services.cfg:"icmp=1\\nwebadmin=1\\n"', 'system/grow-c:"yes\\n"')
+    marks0 = open(simg, 'rb').read().count(SWAP_MARK)      # (memtest's own copy of it, in the app pack)
+    os.truncate(simg, 1 << 30)
+    sock = os.path.join(tempfile.mkdtemp(prefix='st'), 'ttyS0.sock')
+    port = 16690
+    vm = VM(simg, os.path.join(out, 'swap'), serial_sock=sock, mem=96,
+            nic_spec='user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:%d-:5000' % port)
+    vm.start()
+    t = Tty(sock)
+    try:
+        # (the key waits for the random generator: network input helps)
+        end = time.time() + 300
+        while time.time() < end and '[swap] o' not in vm.serial():
+            try:
+                urllib.request.urlopen('http://127.0.0.1:%d/webapi/state' % port, timeout=2).read()
+            except Exception:
+                pass
+            time.sleep(0.5)
+        sl = vm.serial()
+        ok('[swap] on: ' in sl, 'swap: on, in C:\\system\\swapfile, encrypted',
+           [l for l in sl.splitlines() if '[swap]' in l or '[storage]' in l])
+        sh = Shell(t, 'Oliver', 'secret')
+        sh.run('cd \\')
+        got = sh.run('type C:\\system\\swapfile') + sh.run('del C:\\system\\swapfile')
+        ok(got.lower().count('denied') == 2, 'nobody may read or delete the swap file (not even an Administrator)', got)
+        # three programs that need more than the memory: their pages go
+        # out and come back, and every page stays right
+        pids = [sh.start('memtest hog 32 30') for _ in range(3)]
+        hows = [sh.ended('memtest', pid, 900)[0] for pid in pids]
+        got = sh.run('swap')
+        m = re.search(r'pages out (\d+), back in (\d+)', got)
+        info('3 x memtest hog 32 in 96 MiB: %s; %s' % (hows, got))
+        ok(all(h == 'exited (0)' for h in hows) and m and int(m.group(1)) > 1000 and int(m.group(2)) > 100,
+           '3 x 32 MiB in 96 MiB: pages went out to the swap file and came back, every page right', (hows, got))
+        # a page changed in the file: its program ends, the other goes on
+        p1, p2 = sh.start('memtest hog 48 90'), sh.start('memtest hog 48 90')
+        out1 = 0
+        end = time.time() + 120
+        while time.time() < end and not out1:
+            time.sleep(3)
+            mm = re.search(r'^\s*%d\s+memtest\s+\d+ KiB\s+(\d+) KiB' % p1, sh.run('mem'), re.M)
+            out1 = int(mm.group(1)) if mm else 0
+        got = sh.run('swap tamper %d' % p1)
+        ok('was changed' in got, 'swap tamper: one of its pages changed in the swap file (a test)', (out1, got))
+        how1, log1 = sh.ended('memtest', p1, 600)
+        how2, _ = sh.ended('memtest', p2, 900)
+        ok(how1.startswith(('killed', 'exited (-9)')) and ("a page of 'memtest' pid=%d came back damaged" % p1) in log1,
+           'a page changed in the swap file is found out: its program is ended (%s)' % how1, (how1, [l for l in log1.splitlines() if '[swap]' in l][-3:]))
+        ok(how2 == 'exited (0)', 'the other program goes on, every page right (%s)' % how2)
+        no_kernel_trouble(sh, vm, 'swap')
+        sh.signout()
+    finally:
+        vm.stop()
+    marks = open(simg, 'rb').read().count(SWAP_MARK)
+    ok(marks == marks0, 'the swap file holds no page in the clear (memtest\'s mark: %d in the disk image, as before)' % marks, (marks0, marks))
+    os.remove(simg)
+
+
+PARTS = {'programs': part_programs, 'mem8g': part_mem8g, 'net': part_net, 'boot': part_boot, 'smp': part_smp, 'mem': part_mem,
+         'swap': part_swap}
 
 
 def main():

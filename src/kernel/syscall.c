@@ -48,10 +48,39 @@ extern void shell_print(const char *s);
 // program wrote through the -1 it got back).
 #define g_p (proc_current())
 
-static int uok(const void *p, uint64_t n) {
+#ifdef SERVER_BUILD
+// v5.6 Phase 6: a buffer the kernel will read (uok_in) or write (uok_out):
+// every page present (made so if it was not yet: a page on first use, or
+// one back from the swap file), writable for out, and pinned until the
+// call ends so the pager leaves it alone (srv_mm.c). Before any lock.
+#include "mm.h"
+static int uok_in(const void *p, uint64_t n) {
+    return g_p && proc_user_prepare(g_p, (uint64_t)(uintptr_t)p, n, 0);
+}
+static int uok_out(const void *p, uint64_t n) {
+    return g_p && proc_user_prepare(g_p, (uint64_t)(uintptr_t)p, n, 1);
+}
+// A NUL-terminated string of at most `max` bytes: each page made ready
+// before its bytes are read.
+static int ustr_ok(const char *s, uint64_t max) {
+    if (!s || !g_p) return 0;
+    uint64_t pg = ~0ULL;
+    for (uint64_t i = 0; i < max; i++) {
+        uint64_t a = (uint64_t)(uintptr_t)s + i;
+        if ((a & ~0xFFFULL) != pg) {
+            pg = a & ~0xFFFULL;
+            if (!proc_user_prepare(g_p, a, 1, 0)) return 0;
+        }
+        if (s[i] == 0) return 1;
+    }
+    return 0;
+}
+#else
+static int uok_in(const void *p, uint64_t n) {
     if (!g_p) return 0;
     return proc_user_range_ok(g_p, (uint64_t)(uintptr_t)p, n);
 }
+#define uok_out uok_in
 // A NUL-terminated string of at most `max` bytes, fully mapped.
 static int ustr_ok(const char *s, uint64_t max) {
     if (!s || !g_p) return 0;
@@ -61,6 +90,7 @@ static int ustr_ok(const char *s, uint64_t max) {
     }
     return 0;
 }
+#endif
 
 void klog_prog(int pid, const char *tag, const char *s, uint64_t n);   // klog.c
 void serial_port_putc(char c);                                       // serial.c
@@ -68,7 +98,7 @@ void serial_port_putc(char c);                                       // serial.c
 static int64_t sys_write(int fd, const char *buf, uint64_t n) {
     (void)fd;
     if (n > 4096) n = 4096;
-    if (!uok(buf, n)) return -1;
+    if (!uok_in(buf, n)) return -1;
     // v5.5: control characters but tab and newline show as '?' (in the log
     // and on the port), and a program an account started is named in front
     // of its lines in the log (klog_prog): it cannot write lines that look
@@ -90,7 +120,7 @@ static int64_t sys_write(int fd, const char *buf, uint64_t n) {
 
 static int64_t sys_read(int fd, char *buf, uint64_t n) {
     (void)fd;
-    if (n == 0 || !uok(buf, 1)) return -1;
+    if (n == 0 || !uok_out(buf, 1)) return -1;
     buf[0] = kbd_getc();
     return 1;
 }
@@ -104,18 +134,18 @@ static int legacy_path(const char *name, char *canon) {
 }
 static int64_t sys_fsread(const char *name, char *buf, uint64_t cap) {
     char canon[VFS_PATH_MAX];
-    if (legacy_path(name, canon) < 0 || !uok(buf, cap)) return -1;
+    if (legacy_path(name, canon) < 0 || !uok_out(buf, cap)) return -1;
     return fs_read(canon, buf, (uint32_t)cap);
 }
 
 static int64_t sys_fswrite(const char *name, const char *buf, uint64_t n) {
     char canon[VFS_PATH_MAX];
-    if (legacy_path(name, canon) < 0 || !uok(buf, n)) return -1;
+    if (legacy_path(name, canon) < 0 || !uok_in(buf, n)) return -1;
     return fs_write(canon, buf, (uint32_t)n);
 }
 
 static int64_t sys_fslist(char *buf, uint64_t cap) {
-    if (!uok(buf, cap) || cap == 0) return -1;
+    if (!uok_out(buf, cap) || cap == 0) return -1;
     uint64_t off = 0;
     vfs_dirent_t d;
     for (uint32_t i = 0; i < FS_MAX_FILES; i++) {
@@ -135,7 +165,7 @@ static int64_t sys_fsunlink(const char *name) {
 
 static int64_t sys_fsstat(const char *name, smol_stat_t *st) {
     char canon[VFS_PATH_MAX]; vfs_stat_t vs;
-    if (legacy_path(name, canon) < 0 || !uok(st, sizeof(*st))) return -1;
+    if (legacy_path(name, canon) < 0 || !uok_out(st, sizeof(*st))) return -1;
     if (vfs_stat(canon, &vs) < 0) return -1;
     st->size = (uint32_t)vs.size;
     st->readonly = vs.readonly;
@@ -151,7 +181,7 @@ static int64_t sys_puts_gfx(const char *s) {
 }
 
 static int64_t sys_disk_info(uint32_t *out) {
-    if (!uok(out, 4 * sizeof(uint32_t))) return -1;
+    if (!uok_out(out, 4 * sizeof(uint32_t))) return -1;
     out[0] = ata_present();
     out[1] = ata_total_sectors();
     out[2] = (uint32_t)((vfs_total_bytes() - vfs_free_bytes()) >> 10);   // KiB used
@@ -160,7 +190,7 @@ static int64_t sys_disk_info(uint32_t *out) {
 }
 
 static int64_t sys_rtc_read(smol_rtc_t *out) {
-    if (!uok(out, sizeof(*out))) return -1;
+    if (!uok_out(out, sizeof(*out))) return -1;
     rtc_time_t t; rtc_read(&t);
     out->year = t.year; out->month = t.month; out->day = t.day;
     out->hour = t.hour; out->minute = t.minute; out->second = t.second;
@@ -172,11 +202,11 @@ static int64_t sys_rtc_read(smol_rtc_t *out) {
 }
 
 static int64_t sys_sysinfo(smol_sysinfo_t *out) {
-    if (!uok(out, sizeof(*out))) return -1;
+    if (!uok_out(out, sizeof(*out))) return -1;
     memset(out, 0, sizeof(*out));
     out->uptime_ticks = pit_ticks();
     out->mem_total_frames = pmm_total_frames();
-    out->mem_free_frames = pmm_free_count_frames();
+    out->mem_free_frames = mem_available_frames();      // v5.6 Phase 6: the disk cache counts as free
     out->heap_used = kheap_used_bytes();
     out->heap_total = kheap_total_bytes();
     out->screen_w = (int32_t)gfx_w(); out->screen_h = (int32_t)gfx_h();
@@ -195,7 +225,7 @@ static int64_t sys_spawn(const char *exe, const char *arg) {
 }
 
 static int64_t sys_wait(int pid, int *status) {
-    if (status && !uok(status, sizeof(int))) return -1;
+    if (status && !uok_out(status, sizeof(int))) return -1;
     int st = 0;
     int r = proc_wait(g_p, pid, &st);
     if (r > 0 && status) *status = st;
@@ -204,7 +234,7 @@ static int64_t sys_wait(int pid, int *status) {
 
 // ---- windows ----
 static int64_t sys_win_create(smol_win_desc_t *d) {
-    if (!uok(d, sizeof(*d))) return -1;
+    if (!uok_out(d, sizeof(*d))) return -1;
     smol_win_desc_t k = *d;              // work on a kernel copy, then publish
     k.title[sizeof(k.title) - 1] = 0;
     if (k.w < 60) k.w = 60;
@@ -222,7 +252,7 @@ static int64_t sys_win_title(int id, const char *title) {
 }
 
 static int64_t sys_event_wait(smol_event_t *ev, int block) {
-    if (!uok(ev, sizeof(*ev))) return -1;
+    if (!uok_out(ev, sizeof(*ev))) return -1;
     smol_event_t k;
     int r = proc_event_wait(g_p, &k, block);
     if (r < 0) proc_exit(-9);            // killed while waiting
@@ -280,7 +310,7 @@ static int64_t sys_close(int fd) {
 static int64_t sys_pread(int fd, void *buf, uint64_t n) {
     int h = proc_fd_handle(g_p, fd);
     if (h < 0) return -VFS_EBADF;
-    if (n > 0 && !uok(buf, n)) return -VFS_EINVAL;
+    if (n > 0 && !uok_out(buf, n)) return -VFS_EINVAL;
     if (h >= SOCK_FD_BASE) return sock_recv(h - SOCK_FD_BASE, buf, (uint32_t)(n > 0x7FFFFFFF ? 0x7FFFFFFF : n), 1);
     return vfs_read(h, buf, n);
 }
@@ -288,7 +318,7 @@ static int64_t sys_pwrite(int fd, const void *buf, uint64_t n) {
     if (fd == 1 || fd == 2) return sys_write(fd, (const char *)buf, n);
     int h = proc_fd_handle(g_p, fd);
     if (h < 0) return -VFS_EBADF;
-    if (n > 0 && !uok(buf, n)) return -VFS_EINVAL;
+    if (n > 0 && !uok_in(buf, n)) return -VFS_EINVAL;
     if (h >= SOCK_FD_BASE) return sock_send(h - SOCK_FD_BASE, buf, (uint32_t)(n > 0x7FFFFFFF ? 0x7FFFFFFF : n), 1);
     return vfs_write(h, buf, n);
 }
@@ -314,7 +344,7 @@ static int64_t sys_socket(int type) {
 static int64_t sys_accept(int fd, smol_sockaddr_t *peer, int flags) {
     int s = sockfd(fd);
     if (s < 0) return -VFS_EBADF;
-    if (peer && !uok(peer, sizeof(*peer))) return -VFS_EINVAL;
+    if (peer && !uok_out(peer, sizeof(*peer))) return -VFS_EINVAL;
     sock_addr_t a;
     uint64_t fl = irq_save_cli();
     int ns = sock_accept(s, &a, !(flags & SMOL_MSG_DONTWAIT));
@@ -327,20 +357,20 @@ static int64_t sys_accept(int fd, smol_sockaddr_t *peer, int flags) {
 static int64_t sys_sendto(int fd, const void *buf, uint64_t n, const smol_sockaddr_t *to) {
     int s = sockfd(fd);
     if (s < 0) return -VFS_EBADF;
-    if (!uok(buf, n) || !uok(to, sizeof(*to))) return -VFS_EINVAL;
+    if (!uok_in(buf, n) || !uok_in(to, sizeof(*to))) return -VFS_EINVAL;
     return sock_sendto(s, buf, (uint32_t)n, to->ip, to->port);
 }
 static int64_t sys_recvfrom(int fd, void *buf, uint64_t n, smol_sockaddr_t *from, int flags) {
     int s = sockfd(fd);
     if (s < 0) return -VFS_EBADF;
-    if (!uok(buf, n) || (from && !uok(from, sizeof(*from)))) return -VFS_EINVAL;
+    if (!uok_out(buf, n) || (from && !uok_out(from, sizeof(*from)))) return -VFS_EINVAL;
     sock_addr_t a;
     int r = sock_recvfrom(s, buf, (uint32_t)n, &a, !(flags & SMOL_MSG_DONTWAIT));
     if (r >= 0 && from) { from->ip = a.ip; from->port = a.port; from->pad = 0; }
     return r;
 }
 static int64_t sys_resolve(const char *host, uint32_t *ip) {
-    if (!ustr_ok(host, 128) || !uok(ip, sizeof(*ip))) return -VFS_EINVAL;
+    if (!ustr_ok(host, 128) || !uok_out(ip, sizeof(*ip))) return -VFS_EINVAL;
     char h[128]; strncpy(h, host, sizeof(h) - 1); h[sizeof(h) - 1] = 0;
     uint64_t deadline = pit_ticks() + 500;
     for (;;) {
@@ -353,7 +383,7 @@ static int64_t sys_resolve(const char *host, uint32_t *ip) {
     }
 }
 static int64_t sys_netinfo(smol_netinfo_t *ni) {
-    if (!uok(ni, sizeof(*ni))) return -VFS_EINVAL;
+    if (!uok_out(ni, sizeof(*ni))) return -VFS_EINVAL;
     memset(ni, 0, sizeof(*ni));
     ni->present = net_present(); ni->link_up = net_present() ? net_link_up() : 0;
     ni->ip = net_local_ip(); ni->mask = net_subnet(); ni->gateway = net_gateway_ip(); ni->dns = net_dns_ip();
@@ -373,7 +403,7 @@ static int64_t sys_stat(const char *path, smol_stat_t *st) {
     char canon[VFS_PATH_MAX]; vfs_stat_t vs;
     int r = upath(path, canon);
     if (r < 0) return r;
-    if (!uok(st, sizeof(*st))) return -VFS_EINVAL;
+    if (!uok_out(st, sizeof(*st))) return -VFS_EINVAL;
     r = vfs_stat(canon, &vs);
     if (r < 0) return r;
     stat_out(st, &vs);
@@ -382,7 +412,7 @@ static int64_t sys_stat(const char *path, smol_stat_t *st) {
 static int64_t sys_fstat(int fd, smol_stat_t *st) {
     int h = proc_fd_handle(g_p, fd);
     if (h < 0) return -VFS_EBADF;
-    if (!uok(st, sizeof(*st))) return -VFS_EINVAL;
+    if (!uok_out(st, sizeof(*st))) return -VFS_EINVAL;
     vfs_stat_t vs;
     int r = vfs_fstat(h, &vs);
     if (r < 0) return r;
@@ -418,7 +448,7 @@ static int64_t sys_readdir(const char *path, uint32_t index, smol_dirent_t *d) {
     char canon[VFS_PATH_MAX]; vfs_dirent_t vd;
     int r = upath(path, canon);
     if (r < 0) return r;
-    if (!uok(d, sizeof(*d))) return -VFS_EINVAL;
+    if (!uok_out(d, sizeof(*d))) return -VFS_EINVAL;
     r = vfs_readdir(canon, index, &vd);
     if (r != 0) return r;
     memset(d, 0, sizeof(*d));
@@ -428,7 +458,7 @@ static int64_t sys_readdir(const char *path, uint32_t index, smol_dirent_t *d) {
     return 0;
 }
 static int64_t sys_getcwd(char *buf, uint64_t cap) {
-    if (cap == 0 || !uok(buf, cap)) return -VFS_EINVAL;
+    if (cap == 0 || !uok_out(buf, cap)) return -VFS_EINVAL;
     char disp[VFS_PATH_MAX + 4];
     vfs_display(proc_cwd(g_p), disp, sizeof(disp));
     uint64_t n = strlen(disp);
@@ -446,7 +476,7 @@ static int64_t sys_ftruncate(int fd, uint64_t size) {
 static int64_t sys_getrandom(void *buf, uint64_t n) {
     if (n > 4096) n = 4096;
     if (n == 0) return 0;
-    if (!uok(buf, n)) return -VFS_EINVAL;
+    if (!uok_out(buf, n)) return -VFS_EINVAL;
     rand_bytes(buf, n);
     return (int64_t)n;
 }
@@ -456,7 +486,7 @@ static int64_t sys_getrandom(void *buf, uint64_t n) {
 // (the call is interruptible for proc_kill).
 static int64_t sys_poll(smol_pollfd_t *ufds, uint64_t n, int64_t timeout_ms) {
     if (n > SMOL_POLL_MAX) return -VFS_EINVAL;
-    if (n && !uok(ufds, n * sizeof(smol_pollfd_t))) return -VFS_EINVAL;
+    if (n && !uok_out(ufds, n * sizeof(smol_pollfd_t))) return -VFS_EINVAL;
     uint64_t deadline = timeout_ms < 0 ? ~0ULL : pit_ticks() + (uint64_t)(timeout_ms + 9) / 10;
     for (;;) {
         int ready = 0;
@@ -511,7 +541,7 @@ static int64_t sys_setuser(uint32_t uid) {
     return (int64_t)old;
 }
 static int64_t sys_userinfo(const char *name, int32_t uid, smol_userinfo_t *out) {
-    if (!uok(out, sizeof(*out)) || (name && !ustr_ok(name, 64))) return -VFS_EINVAL;
+    if (!uok_out(out, sizeof(*out)) || (name && !ustr_ok(name, 64))) return -VFS_EINVAL;
     uint32_t id = name ? users_find(name) : uid < 0 ? cred_current() : (uint32_t)uid;
     user_info_t u;
     smol_userinfo_t k;
@@ -525,7 +555,7 @@ static int64_t sys_userinfo(const char *name, int32_t uid, smol_userinfo_t *out)
 }
 static int64_t sys_sharehash(const char *name, uint8_t *hash) {
     if (proc_uid(g_p) != ACC_UID_SYSTEM) return -VFS_EACCES;
-    if (!ustr_ok(name, 64) || !uok(hash, 16)) return -VFS_EINVAL;
+    if (!ustr_ok(name, 64) || !uok_out(hash, 16)) return -VFS_EINVAL;
     uint8_t h[16]; uint32_t uid = 0;
     if (users_share_hash(name, h, &uid) < 0) return -1;
     memcpy(hash, h, 16);
@@ -573,7 +603,7 @@ static void shell_line(cmd_ctx_t *c, const char *text) {
 }
 static int64_t sys_shell(const char *line, char *out, uint64_t cap, char *cwd) {
     if (cap > 65536) cap = 65536;
-    if (!ustr_ok(line, 512) || cap < 64 || !uok(out, cap) || !uok(cwd, SMOL_PATH_MAX)) return -VFS_EINVAL;
+    if (!ustr_ok(line, 512) || cap < 64 || !uok_out(out, cap) || !uok_out(cwd, SMOL_PATH_MAX)) return -VFS_EINVAL;
     cmd_ctx_t *c = (cmd_ctx_t *)kzalloc(sizeof(*c));
     char *l = (char *)kmalloc(512);
     if (!c || !l) { kfree(c); kfree(l); return -VFS_ENOMEM; }
@@ -594,7 +624,7 @@ static int64_t sys_shell(const char *line, char *out, uint64_t cap, char *cwd) {
 }
 
 static int64_t sys_identity(smol_identity_t *id) {
-    if (!uok(id, sizeof(*id))) return -1;
+    if (!uok_out(id, sizeof(*id))) return -1;
     smol_identity_t k;
     memset(&k, 0, sizeof(k));
     strncpy(k.computer, setup_computer_name(), sizeof(k.computer) - 1);
@@ -622,7 +652,7 @@ static int64_t sys_account(int op, const char *ua, const char *ub, const char *u
     int64_t r;
     if (op == SMOL_ACCT_AT) {
         smol_userinfo_t *out = (smol_userinfo_t *)(uintptr_t)ua;
-        if (!uok(out, sizeof(*out))) return -VFS_EINVAL;
+        if (!uok_out(out, sizeof(*out))) return -VFS_EINVAL;
         user_info_t u;
         if (n < 0 || !users_at((int)n, &u)) return 1;
         smol_userinfo_t k;
@@ -662,7 +692,7 @@ static int64_t sys_account(int op, const char *ua, const char *ub, const char *u
 }
 
 static int64_t sys_stats(smol_stats_t *out) {
-    if (!uok(out, sizeof(*out))) return -VFS_EINVAL;
+    if (!uok_out(out, sizeof(*out))) return -VFS_EINVAL;
     extern void sysstat_fill(smol_stats_t *s);
     smol_stats_t *k = (smol_stats_t *)kmalloc(sizeof(*k));
     if (!k) return -VFS_ENOMEM;
@@ -676,7 +706,7 @@ static int64_t sys_stats(smol_stats_t *out) {
 static int64_t sys_klog(uint64_t *upos, char *out, uint64_t cap) {
     if (!users_caller_is_admin()) return -VFS_EACCES;
     if (cap > 32768) cap = 32768;
-    if (!uok(upos, sizeof(*upos)) || !cap || !uok(out, cap)) return -VFS_EINVAL;
+    if (!uok_out(upos, sizeof(*upos)) || !cap || !uok_out(out, cap)) return -VFS_EINVAL;
     extern int64_t klog_read(uint64_t *pos, char *out, uint64_t cap);
     char *k = (char *)kmalloc(cap);
     if (!k) return -VFS_ENOMEM;
@@ -764,8 +794,8 @@ void syscall_dispatch(isr_frame_t *f) {
         case SYS_LISTEN:    ret = g_p ? (sockfd((int)a0) < 0 ? -VFS_EBADF : sock_listen(sockfd((int)a0), (int)a1)) : -1; break;
         case SYS_ACCEPT:    ret = g_p ? sys_accept((int)a0, (smol_sockaddr_t *)a1, (int)a2) : -1; break;
         case SYS_CONNECT:   ret = g_p ? (sockfd((int)a0) < 0 ? -VFS_EBADF : sock_connect(sockfd((int)a0), (uint32_t)a1, (uint16_t)a2, !(a3 & SMOL_MSG_DONTWAIT))) : -1; break;
-        case SYS_SEND:      ret = g_p ? (sockfd((int)a0) < 0 ? -VFS_EBADF : !uok((void *)a1, a2) ? -VFS_EINVAL : sock_send(sockfd((int)a0), (const void *)a1, (uint32_t)a2, !(a3 & SMOL_MSG_DONTWAIT))) : -1; break;
-        case SYS_RECV:      ret = g_p ? (sockfd((int)a0) < 0 ? -VFS_EBADF : !uok((void *)a1, a2) ? -VFS_EINVAL : sock_recv(sockfd((int)a0), (void *)a1, (uint32_t)a2, !(a3 & SMOL_MSG_DONTWAIT))) : -1; break;
+        case SYS_SEND:      ret = g_p ? (sockfd((int)a0) < 0 ? -VFS_EBADF : !uok_in((void *)a1, a2) ? -VFS_EINVAL : sock_send(sockfd((int)a0), (const void *)a1, (uint32_t)a2, !(a3 & SMOL_MSG_DONTWAIT))) : -1; break;
+        case SYS_RECV:      ret = g_p ? (sockfd((int)a0) < 0 ? -VFS_EBADF : !uok_out((void *)a1, a2) ? -VFS_EINVAL : sock_recv(sockfd((int)a0), (void *)a1, (uint32_t)a2, !(a3 & SMOL_MSG_DONTWAIT))) : -1; break;
         case SYS_SENDTO:    ret = g_p ? sys_sendto((int)a0, (const void *)a1, a2, (const smol_sockaddr_t *)a3) : -1; break;
         case SYS_RECVFROM:  ret = g_p ? sys_recvfrom((int)a0, (void *)a1, a2, (smol_sockaddr_t *)a3, (int)f->r8) : -1; break;
         case SYS_RESOLVE:   ret = g_p ? sys_resolve((const char *)a0, (uint32_t *)a1) : -1; break;
@@ -783,6 +813,9 @@ void syscall_dispatch(isr_frame_t *f) {
         case SYS_ACCOUNT:   ret = g_p ? sys_account((int)a0, (const char *)a1, (const char *)a2, (const char *)a3, (int64_t)f->r8) : -1; break;
         case SYS_STATS:     ret = g_p ? sys_stats((smol_stats_t *)a0) : -1; break;
         case SYS_KLOG:      ret = g_p ? sys_klog((uint64_t *)a0, (char *)a1, a2) : -1; break;
+#ifdef SERVER_BUILD
+        case SYS_MDISCARD:  ret = g_p ? mm_discard(g_p, a0, a1) : -1; break;   // v5.6 Phase 6: free() gives memory back
+#endif
         default:
             kprintf("[syscall] unknown nr=%lu from rip=%p (%s)\n",
                     f->rax, (void *)f->rip, g_p ? proc_name(g_p) : "kernel task");

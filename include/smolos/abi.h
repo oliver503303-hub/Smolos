@@ -99,6 +99,7 @@ enum {
     SYS_ACCOUNT     = 69,  // (SMOL_ACCT_* op, a, b, c, n) change accounts as the user the caller acts as
     SYS_STATS       = 70,  // (smol_stats_t *) counters for resource graphs
     SYS_KLOG        = 71,  // (uint64_t *pos, buf, cap) -> bytes of whole log lines from *pos on; *pos advances
+    SYS_MDISCARD    = 72,  // v5.6 (Server Edition): (va, len) page-aligned heap pages back to the system (they read as zeros again) -> pages that had memory, or -1
     SYS_MAX
 };
 

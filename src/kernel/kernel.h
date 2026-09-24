@@ -127,6 +127,14 @@ uint64_t pmm_alloc_contig(uint64_t n);          // n contiguous low frames, not 
 uint64_t pmm_alloc_contig_user(uint64_t n);     // n contiguous frames, high zone first
 void     pmm_free_contig(uint64_t pa, uint64_t n);
 int      pmm_addr_in_range(uint64_t pa);        // low (identity) zone?
+// v5.6 Phase 6: memory available to use: free, plus what the disk cache
+// holds (it gives that back when memory is short). The other editions: free.
+uint64_t mem_available_frames(void);
+#ifdef SERVER_BUILD
+uint64_t pmm_alloc_frame_cache(void);          // srv_bcache.c: a frame while more than the floor is free, not zeroed
+uint64_t pmm_cache_floor(void);                // the floor (frames)
+void     pmm_marks(uint64_t *reserve, uint64_t *low, uint64_t *high, uint64_t *floor);
+#endif
 
 // ----- kheap.c -----
 #include "kheap.h"
@@ -347,6 +355,10 @@ uint64_t vmm_lookup(uint64_t pml4_pa, uint64_t va);
 int      vmm_range_present(uint64_t pml4_pa, uint64_t va, uint64_t len);
 int      vmm_user_va_ok(uint64_t va);
 uint64_t vmm_kernel_pml4(void);
+#ifdef SERVER_BUILD
+uint64_t *vmm_pte(uint64_t pml4_pa, uint64_t va);        // v5.6 Phase 6: a program's page-table entry (no table made)
+uint64_t *vmm_pte_make(uint64_t pml4_pa, uint64_t va);   // ... the missing tables made (0: no memory)
+#endif
 void     usermode_jump(uint64_t entry, uint64_t user_stack) __attribute__((noreturn));
 
 // ----- proc.c (v4.0 processes) -----
@@ -518,6 +530,7 @@ const char *ata_model(void);
 int         ata_read_sectors(uint32_t lba, uint32_t count, void *buf);
 int         ata_write_sectors(uint32_t lba, uint32_t count, const void *buf);
 int         ata_write_sectors_noflush(uint32_t lba, uint32_t count, const void *buf);
+int         ata_write_sectors_cached(uint32_t lba, uint32_t count, const void *buf);   // srv_bcache.c only
 int         ata_flush(void);
 void        ata_mode(char *out, int cap);      // how the disk is driven, in one line (`disk`, `disk stats`)
 void        ata_apply_config(void);            // C:\system\disk.cfg, once C: is up (Server Edition)

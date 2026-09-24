@@ -107,6 +107,15 @@ static int set_pin(cpucfg_t *c, const char *name, int nl, int core) {
     c->pin[c->npins++].core = core;
     return 0;
 }
+// what a setting may be, in words (a refusal says it)
+static const char *allowed(const char *tok) {
+    if (!strncmp(tok, "cores=", 6)) return "cores is 1 to 8, or all";
+    if (!strncmp(tok, "reserve=", 8)) return "reserve is 0 to 6";
+    if (!strncmp(tok, "net=", 4)) return "net is on or off";
+    if (!strncmp(tok, "ioapic=", 7)) return "ioapic is on or off";
+    if (!strncmp(tok, "pin.", 4)) return "a pin is a program's name and a core from 1 to 7, or off";
+    return "the settings are cores, reserve, net, ioapic and pin.NAME";
+}
 // one "key=value" (strict: -1 and nothing changed if it cannot be used)
 static int apply_token(cpucfg_t *c, const char *t, int n) {
     const char *eq = 0;
@@ -347,8 +356,8 @@ int cpu_subcmd(cmd_ctx_t *c, int argc, char **argv) {
         cpucfg_t t = now;
         for (int i = 0; i < nt; i++)
             if (apply_token(&t, tok[i], (int)strlen(tok[i])) < 0) {
-                char b[120];
-                ksnprintf(b, sizeof(b), "Nothing was changed: '%s' cannot be used (cpu help)", tok[i]);
+                char b[160];
+                ksnprintf(b, sizeof(b), "Nothing was changed: '%s' cannot be used: %s (cpu help)", tok[i], allowed(tok[i]));
                 cmd_out(c, b);
                 return 1;
             }

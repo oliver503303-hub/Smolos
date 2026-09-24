@@ -33,7 +33,7 @@ void sysstat_fill(smol_stats_t *s) {
     s->disk_read_sectors = g_disk_rd_sec; s->disk_write_sectors = g_disk_wr_sec;
     s->disk_reads = g_disk_rd; s->disk_writes = g_disk_wr;
     s->mem_total = (uint64_t)pmm_total_frames() * 4096;
-    s->mem_free = (uint64_t)pmm_free_count_frames() * 4096;
+    s->mem_free = (uint64_t)mem_available_frames() * 4096;   // v5.6 Phase 6: the disk cache counts as free
     s->heap_used = kheap_used_bytes(); s->heap_total = kheap_total_bytes();
     s->vol_total = vfs_total_bytes(); s->vol_free = vfs_free_bytes();
     s->vol_on_disk = (uint32_t)vfs_uses_disk();
