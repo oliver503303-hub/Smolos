@@ -161,9 +161,6 @@ static inline uint64_t rdtsc(void) {
 
 static int target(const task_t *t) { return t->want >= 0 ? t->want : t->home; }
 
-// v5.6 Phase 3 (under g_sched): a program's task another core may take
-// over (not moving anywhere, not one of core 0's)
-static int stealable(const task_t *t) { return t->proc && t->want < 0 && t->home > 0 && !t->pinned; }
 // the core runs a task other than its idle task
 static int core_busy(int c) { int i = g_core[c].cur; return i >= 0 && !g_tasks[i].idle; }
 static void ready_kick(task_t *t);
@@ -178,6 +175,17 @@ static int no_programs(int c) { return !cpu_takes_programs(c); }
 #else
 static int no_programs(int c) { return c == 0; }
 #endif
+// v5.6 Phase 3 (under g_sched): a program's task another core may take
+// over: one waiting for a core that runs programs, its home or one that
+// borrowed it (Phase 7: before, a borrowed program was never offered
+// again, and two borrowed by one core while the first was away on core 0
+// for its pages shared that core for good while others sat idle). Never
+// one on its way to core 0 or the network's core (a system call there).
+static int stealable(const task_t *t) {
+    if (!t->proc || t->pinned) return 0;
+    int c = target(t);
+    return c > 0 && c < SMP_MAX && !no_programs(c);
+}
 // a core other than 0 and `not`, up and in its idle task, that takes
 // programs; -1 if none
 static int idle_core(int not) {
@@ -561,11 +569,11 @@ static int pick_next(int me) {
             int i = (start + k) % TASK_MAX;
             task_t *t = &g_tasks[i];
             if (t->state == TASK_READY && !t->on_cpu && t->cpu < 0 && !t->kill && stealable(t)
-                && t->home != me && core_busy(t->home)) {
+                && target(t) != me && core_busy(target(t))) {
                 // v5.6 Phase 5: borrowed, not taken: it goes home at its
                 // next system call (isr.c goes back to task_home), so the
                 // homes by role (srv_cpu.c) do not drift
-                t->want = me;
+                t->want = me == t->home ? -1 : me;
                 g_core[me].steals++;
                 return i;
             }

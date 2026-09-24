@@ -1051,9 +1051,13 @@ def part_smp(img, out):
                    'after a restart with reserve=1: core 3 kept free, programs on core 2', cfg)
                 pids = [sh.start('primes 50000000') for _ in range(2)]
                 seen = set()
-                for _ in range(6):
+                # (v5.6 Phase 6: a new program first spends a while on core 0
+                # getting its pages; sample until it is seen computing, 20 s at most)
+                for i in range(40):
                     time.sleep(0.5)
                     seen |= set(re.findall(r'core (\d+)\s+APIC id \d+.*now: p:primes', sh.run('cpu')))
+                    if seen and i >= 5:
+                        break
                 for p in pids:
                     sh.ended('primes', p, 300)
                 ok(seen and '3' not in seen and '0' not in seen and '1' not in seen, 'the core kept free runs no programs (seen on %s)' % sorted(seen), sorted(seen))

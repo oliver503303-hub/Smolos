@@ -259,7 +259,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await snap(page, 'file-station-menu');
   await page.click('.popup button:has-text("Delete")');
   await page.click('.dialog button:has-text("Delete")');
-  await sleep(1500);
+  // (the list comes back when the server has deleted it: 20 s at most on a busy host)
+  await page.waitForSelector('.win table.grid.fs >> text=upload-test.txt', { state: 'detached', timeout: 20000 }).catch(() => {});
   ok('File Station deleted the file', !(await page.isVisible('.win table.grid.fs >> text=upload-test.txt')));
   await closeTop();
 
