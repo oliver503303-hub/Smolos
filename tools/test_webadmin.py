@@ -153,6 +153,8 @@ def run(root):
     ok('HEAD has no body', r.status == 200 and not r.raw)
     ok('unknown page 404', req('GET', '/nope', tls=False).status == 404)
     ok('/app/... is the page too (deep links)', b'SmolOS' in req('GET', '/app/files', tls=False).body)
+    st = json.loads(req('GET', '/webapi/state', tls=False).body or b'{}')
+    ok('state: C: is on a disk (ramdisk 0; tools/test_vm.py checks 1 on a q35 machine)', st.get('ramdisk') == 0, st)
 
     print('== host names (DNS rebinding) and methods')
     ok('Host: evil.example is refused (421)', req('GET', '/webapi/state', tls=False, host='evil.example').status == 421)

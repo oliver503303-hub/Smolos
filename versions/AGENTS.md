@@ -49,6 +49,7 @@ three flavours are:
 | Ubuntu desktop   | `versions/v1.MINOR`, `v2.MINOR` | Ubuntu-flavoured WM, ~30 apps | (legacy snapshots)  | `smolos-ubuntu-vX.Y.{iso,img}`      |
 | XP-style desktop | `versions/v3.MINOR`    | Luna-inspired WM, ~30 apps          | `make` or `make desktop` | `smolos-xp-v3.X.{iso,img}`     |
 | Pi-hole headless | `versions/pihole-vX.Y` | DNS sinkhole status panel only      | `make pihole`       | `smolos-pihole-vX.Y.{iso,img}`       |
+| Server (v5.5 on) | `versions/server-vX.Y` | Status page on the VM screen; set up and run from a web browser (the XP desktop code inside, off by default) | `make BUILD=build-server SERVER=1` | `smolos-server-vX.Y.{iso,img,sup}` |
 
 The build artefacts under `build/` are also flavour-named
 (`build/smolos-ubuntu.iso`, `build/smolos-pihole.iso`) so you can
@@ -100,15 +101,19 @@ folder:**
   flavours' next builds.
 - `Makefile` — yes, but keep the existing `make`, `make run`,
   `make run-img`, `make run-disk`, and `make PIHOLE=1` targets
-  working. They are documented in the README and per-version
+  working. (2026-09-24: the owner said never to work on the Pi-hole
+  edition again; it is frozen at `pihole-v2.0`: don't build, test,
+  fix or change it.) They are documented in the README and per-version
   proxmox.md / BUILD.md files.
 - `README.md`, `STABILITY.md` — yes when adding new features or new
   caveats. Keep them honest: describe what's actually shipped.
 - `versions/VERSIONS.md` — append rows only, on the right
   flavour-line table.
-- New `versions/v0.X/`, `versions/v1.X/`, or `versions/pihole-vX.Y/`
-  folders for new releases — yes, one folder per release, single
-  flavour per folder.
+- New `versions/v0.X/`, `versions/v1.X/`, `versions/pihole-vX.Y/` or
+  `versions/server-vX.Y/` folders for new releases — yes, one folder
+  per release, single flavour per folder. (The Server line, from
+  v5.5, takes the tree's version number: `server-v5.5` is built from
+  the same source as the desktop's `v5.5`.)
 
 ## What you are NOT allowed to change
 
@@ -145,10 +150,13 @@ folder:**
 - The link step prints one harmless warning about a RWX LOAD segment.
   Anything else is a regression — fix it before shipping a new version.
 - The image is now 16 MiB with a real DOS MBR partition table —
-  `sfdisk -d build/smolos-*.img` should report a single `type=da`
-  partition starting at LBA 2048. If yours doesn't, the partition
-  stamp step in the Makefile failed silently — check that python3 is
-  installed.
+  `sfdisk -d build/smolos-*.img` should report a single `type=c`
+  (FAT32) partition starting at LBA 6144 (since v5.0; before that
+  `type=da` at LBA 2048). If yours doesn't, the partition stamp step
+  in the Makefile failed silently — check that python3 is installed.
+- The kernel embeds its build date (`__DATE__`): build releases with
+  `make clean` first, or objects from different days leave two dates
+  (and shifted string addresses) in one kernel.
 
 ## Test before shipping
 

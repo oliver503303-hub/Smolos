@@ -24,8 +24,10 @@ serial terminal): who may sign in, commands, history, line editing, the
 kernel log kept off the port, signing out. A fourth boots without any
 serial port (Proxmox's default) and checks the web admin answers. The
 next two install an update file through the web admin (with a kernel
-whose boot banner says "BUILD") and start it. The last two install the
-server from its CD onto an empty disk and start it.
+whose boot banner says "BUILD") and start it. The next three install
+the server from its CD onto an empty disk and start it (the last time
+with the CD left in). The last runs it on a q35 machine, which has no
+IDE disk: C: is in memory, and the VM screen and the setup page say so.
 
 With "desktop" the image is the Desktop Edition's (build/smolos.img):
 the guest agent (on and off) and the power button as above, then an
@@ -698,6 +700,7 @@ def iso_install_boot(img, out):
         j = json.loads(body or '{}')
         ok(j.get('setup') == 0 and j.get('name', '').lower() == 'smolos',
            'the web admin offers the setup wizard, as smolos(.local)', body[:300])
+        ok(j.get('ramdisk') == 0, 'the web admin knows C: is on the disk (no warning)', body[:300])
     finally:
         with open(os.path.join(out, 'install2-serial.log'), 'w') as f:
             f.write(vm.serial())
@@ -715,6 +718,57 @@ def iso_install_boot(img, out):
             f.write(vm.serial())
         vm.stop()
 
+
+def nodisk_boot(img, out):
+    """no IDE disk: C: is in memory. A q35 machine puts its disks on AHCI,
+    which SmolOS does not drive (as with SCSI and VirtIO disks): the
+    programs come from the disk too, so only the VM screen can warn (and
+    the log). Started from the CD without installing and without a disk,
+    the programs come from the CD: the setup page must warn as well"""
+    import glob, shutil, subprocess, urllib.request
+    import qemu_drive
+    top = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    nimg = os.path.join(out, 'nodisk.img')
+    shutil.copy(img, nimg)
+    vm = VM(nimg, os.path.join(out, 'nodisk'), extra=['-machine', 'q35'])
+    vm.start()
+    try:
+        vm.wait_serial('[console] no IDE disk: C: is in memory', 120)
+        ok('[vfs] no FAT32 volume: C: is a RAM disk' in vm.serial(), 'q35: no IDE disk, C: is a RAM disk; the screen warns (log line)', vm.serial()[-500:])
+        time.sleep(2)
+        vm.shot('nodisk-vm-screen')
+    finally:
+        with open(os.path.join(out, 'nodisk-serial.log'), 'w') as f:
+            f.write(vm.serial())
+        vm.stop()
+    # the CD, no disk at all: Setup, ESC, the system runs from the CD
+    iso = sorted(glob.glob(os.path.join(top, 'build-server', 'smolos-*-server.iso')))[-1]
+    port = 15550
+    vm = VM(None, os.path.join(out, 'nodisk-cd'), extra=['-cdrom', iso, '-boot', 'd'],
+            nic_spec='user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:%d-:5000' % port)
+    vm.start()
+    try:
+        qemu_drive.run_script(vm, ['wait running Setup 60', 'sleep 2', 'key esc', 'wait quit by user 30'])
+        vm.wait_serial('listening on port 5000', 120)
+        body = ''
+        t0 = time.time()
+        while time.time() - t0 < 60 and not body:
+            try:
+                body = urllib.request.urlopen('http://127.0.0.1:%d/webapi/state' % port, timeout=3).read().decode()
+            except Exception:
+                time.sleep(1)
+        ok(json.loads(body or '{}').get('ramdisk') == 1, 'from the CD without a disk: the web admin reports C: in memory', body[:300])
+        env = dict(os.environ)
+        env['NODE_PATH'] = subprocess.run(['npm', 'root', '-g'], capture_output=True, text=True).stdout.strip()
+        r = subprocess.run(['node', os.path.join(top, 'tools', 'nodisk_ui_check.js'), out, 'http://127.0.0.1:%d' % port],
+                           capture_output=True, text=True, env=env, timeout=180)
+        with open(os.path.join(out, 'nodisk_ui.txt'), 'w') as f:
+            f.write(r.stdout + r.stderr)
+        ok(r.returncode == 0 and 'nodisk_ui_check:' in r.stdout, 'the setup page warns before setup (Chromium)', r.stdout[-400:])
+    finally:
+        with open(os.path.join(out, 'nodisk-cd-serial.log'), 'w') as f:
+            f.write(vm.serial())
+        vm.stop()
 
 def ssh(port, user, pw, command, timeout=90):
     """one command in the Remote Shell (the Terminal's commands)"""
@@ -812,7 +866,7 @@ def main():
     global DESKTOP, READY
     img, out = sys.argv[1], sys.argv[2]
     os.makedirs(out, exist_ok=True)
-    steps = (agent_boot, agent_off_boot, button_boot, serial_boot, noserial_boot, update_boot, iso_install_boot)
+    steps = (agent_boot, agent_off_boot, button_boot, serial_boot, noserial_boot, update_boot, iso_install_boot, nodisk_boot)
     if len(sys.argv) > 3 and sys.argv[3] == 'desktop':
         DESKTOP, READY = True, '[logon] Welcome screen'
         steps = (agent_boot, agent_off_boot, button_boot, desktop_update_boot)

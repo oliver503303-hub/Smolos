@@ -37,8 +37,8 @@
 #endif
 
 // What Setup's screens call the file system and the edition. v5.5: the
-// disk has been FAT32 since v5.0 (the Pi-hole edition keeps its old
-// wording: it is changed only when its owner asks), and the Server
+// disk has been FAT32 since v5.0 (the Pi-hole edition is frozen, the
+// owner's decision, and keeps its old wording), and the Server
 // edition's CD says so in its title.
 #ifdef PIHOLE_BUILD
 #define SETUP_FS    "SmolFS"
@@ -203,8 +203,8 @@ typedef struct {
 // v5.5: ata_read_sectors() returns the number of sectors read, and this
 // probe took only 0 for success: Setup never saw an installed system (no
 // start from the disk with the CD left in, no Repair, no warning before
-// formatting a disk with files). The Pi-hole edition keeps the old test
-// until its owner asks for changes to it.
+// formatting a disk with files). The Pi-hole edition is frozen (the
+// owner's decision) and keeps the old test.
 #ifdef PIHOLE_BUILD
 #define PROBE_READ_OK(r) ((r) == 0)
 #else

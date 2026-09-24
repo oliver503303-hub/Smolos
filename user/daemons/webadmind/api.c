@@ -331,6 +331,9 @@ static void api_state(conn_t *c) {
     bb_str(&b, "{");
     bb_json_ki(&b, "setup", api_setup_done());
     bb_json_ki(&b, "damaged", accounts_damaged());
+    plat_stats_t st;                                  // v5.5: no IDE disk = C: in memory
+    plat_stats(&st);
+    bb_json_ki(&b, "ramdisk", !st.vol_on_disk);
     bb_json_kv(&b, "name", id.computer);
     bb_json_kv(&b, "version", SMOLOS_VERSION_STR);
     bb_json_ki(&b, "secure", c->tls);
@@ -493,6 +496,7 @@ static void api_info(conn_t *c, session_t *s) {
     bb_json_ki(&b, "heap_used", (long long)st.heap_used);
     bb_json_ki(&b, "vol_total", (long long)st.vol_total);
     bb_json_ki(&b, "vol_free", (long long)st.vol_free);
+    bb_json_ki(&b, "ramdisk", !st.vol_on_disk);
     bb_json_ki(&b, "procs", st.procs);
     bb_json_ki(&b, "tasks", st.tasks);
     bb_json_ki(&b, "tcp_conns", st.tcp_conns);

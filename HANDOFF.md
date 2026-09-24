@@ -5,7 +5,26 @@ it first, then `NOTES_FROM_LAST_AI.md` (how the code is organised, one
 addendum per release) and `STABILITY.md` (the rules each release
 follows). This file is about **what is left to do**.
 
-## Where things stand (2026-09-23, v5.4)
+## Where things stand (2026-09-24, v5.5)
+
+**v5.5 is the Server Edition** (below): built overnight from the owner's
+20 answers, stages 1–9 of `docs/SERVER_PLAN.md`, with the differences
+from the plan listed in its "Status (v5.5)" table. It is released as a
+new line, `versions/server-v5.5/` (one flavour per folder); the Desktop
+Edition from the same tree is `versions/v5.5/`. Not done from the
+answers: **extra virtual disks as volumes** (answer 18, second half; the
+FAT32 driver serves one volume) — the obvious next piece of Server work
+if the owner wants it. Everything else in the table below is built and
+tested (`STABILITY.md`, "v5.5").
+
+Small things noticed and left for later:
+
+- Setup's status bar on the "already installed" screen is cut off at
+  the right edge ("...from the hard disk otherw"), all editions.
+- Update files are not signed; a signing key and a check would be the
+  next step if updates are ever downloaded instead of uploaded.
+
+## Where things stood (2026-09-23, v5.4)
 
 The owner asked for five things, in this order, **each one tested
 properly** before moving on:
@@ -50,12 +69,16 @@ questions; the plan built from them is `docs/SERVER_PLAN.md`:
 | 19 | Order | Release v5.4 first, then build this (overnight, without stopping, checking for bugs, making it look like DSM, screenshots in the chat) |
 | 20 | Delivery | A written plan first (`docs/SERVER_PLAN.md`) |
 
-The Pi-hole edition: **do not work on it unless the owner asks** (it
-must still build and fit, ≤ 587 776 bytes; `tools/run_regression.sh`
-suite `pihole` checks its admin page).
+**Never work on the Pi-hole edition** (the owner, 2026-09-24: "Never do the pihole, forget about it").
+It is frozen as it is: do not build, test, fix or change it, and do not
+bring it up. Shared code may keep its `#ifdef PIHOLE_BUILD` lines as
+they are; `tools/run_regression.sh` no longer runs the `pihole` suite
+by default.
 
 Branch: `claude/modest-turing-masnrh` (PRs #45, #46 merged into `main`).
-Releases are in `versions/v5.2/` … `versions/v5.4/`.
+Releases are in `versions/v5.2/` … `versions/v5.5/` (Desktop) and
+`versions/server-v5.5/` (the Server line, one flavour per folder as
+`versions/AGENTS.md` asks).
 
 ## Standing rules from the owner (do not break these)
 
@@ -77,25 +100,28 @@ Releases are in `versions/v5.2/` … `versions/v5.4/`.
   host-side test tools only, never copied into the repo or an image.
 - Be honest about limits in docs and to the user (for example: BearSSL
   is TLS 1.2 only, there is no TLS 1.3).
-- Don't spend effort on the Pi-hole edition, but it must still build
-  and fit: its kernel must stay **≤ 587 776 bytes** (it is 572 009 in v5.3).
+- **Never work on the Pi-hole edition** (the owner, 2026-09-24: "Never do the pihole, forget about it"). Every
+  kernel must stay **≤ 587 776 bytes** (stage2 loads at most 574 KiB):
+  the Server Edition's kernel is 550 KiB in v5.5, the desktop's 539 KiB.
 
 ## How to build and test (everything is in the repo)
 
 ```sh
 # desktop edition -> build/smolos.img (16 MiB disk), build/smolos.iso (installer CD)
 make CC=gcc LD=ld OBJCOPY=objcopy NM=nm -j8
-# Pi-hole edition (size check only)
-make CC=gcc LD=ld OBJCOPY=objcopy NM=nm BUILD=build-pihole PIHOLE=1
-# after changing a header: rm -f build/*.o build-pihole/*.o (and rm -rf build/user for user headers)
+# v5.5: Server edition -> build-server/smolos-5.5-server.img and the update file smolos-5.5-server.sup
+make CC=gcc LD=ld OBJCOPY=objcopy NM=nm BUILD=build-server SERVER=1 -j8
+# after changing a header: make clean (and make BUILD=build-server clean): the Makefile has no header dependencies
 
-bash tools/run_regression.sh OUTDIR        # all 19 QEMU suites, writes OUTDIR/summary.txt
+bash tools/run_regression.sh OUTDIR        # all 26 QEMU suites (server, vm, lan, grow need the Server build), writes OUTDIR/summary.txt
 bash tools/run_regression.sh OUTDIR ssh sftp   # just some suites
 sh tools/test_browser.sh                   # browser code on Linux, ASan: 88 checks
 bash tools/test_sftp.sh                    # sftp/scp against real OpenSSH clients, ASan: 107 checks
 bash tools/test_smb.sh                     # file sharing against real smbclient, ASan: 50 checks
+bash tools/test_webadmin.sh                # v5.5: the web admin on Linux, ASan: 136 checks + HTTP fuzzer (needs the Server build's .sup)
 # rules, parsers and fuzzers (build lines at the top of each file):
 #   tools/test_access.c tools/test_users.c tools/fuzz_xfer.c tools/fuzz_fat32.c tools/fuzz_netproto.c
+#   v5.5: tools/test_printf.c (ksnprintf) tools/test_update.c (update files; argument: build-server/*.sup server)
 ```
 
 - QEMU scripts are `tools/qemu_*.txt`, run by `tools/qemu_drive.py`
@@ -123,7 +149,7 @@ bash tools/test_smb.sh                     # file sharing against real smbclient
 3. Add a section to `STABILITY.md` and an addendum to
    `NOTES_FROM_LAST_AI.md`; update `README.md` (title line, intro
    paragraph, feature list, "how to use").
-4. Clean rebuild (desktop + Pi-hole), run **all** tests, including
+4. Clean rebuild (desktop + Server), run **all** tests, including
    `bash tools/run_regression.sh` with every suite passing.
 5. Make the immutable folder `versions/vX.Y/`: `smolos-xp-vX.Y.iso` and
    `.img`, a source snapshot (`src include user lib scripts iso_root

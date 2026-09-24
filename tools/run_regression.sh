@@ -4,8 +4,8 @@
 #   bash tools/run_regression.sh OUTDIR [suite...]
 #
 # Suites: smoke libc proc fs kill mem8g install users net web https
-# webpages pihole server vm lan grow vmdesk growdesk upgrade ssh sftp
-# share account browser browser2 (default: all). Each suite gets OUTDIR/<suite>/
+# webpages server vm lan grow vmdesk growdesk upgrade ssh sftp share
+# account browser browser2 (default: all; `pihole` only by name). Each suite gets OUTDIR/<suite>/
 # with screenshots, serial.log, driver.log and host.log; OUTDIR/summary.txt
 # lists PASS / FAIL with the reason. A suite fails when the driver stops
 # on an error (a "wait" that never matched, QMP trouble), when the serial
@@ -22,7 +22,8 @@ OUT=${1:?usage: run_regression.sh OUTDIR [suite...]}
 shift
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
-ALL="smoke libc proc fs kill mem8g install users net web https webpages pihole server vm lan grow vmdesk growdesk upgrade ssh sftp share account browser browser2"
+# (pihole is not in the default list: the owner froze the Pi-hole edition, 2026-09-24)
+ALL="smoke libc proc fs kill mem8g install users net web https webpages server vm lan grow vmdesk growdesk upgrade ssh sftp share account browser browser2"
 SUITES=${*:-$ALL}
 IMG=$top/build/smolos.img
 ISO=$top/build/smolos.iso
