@@ -157,7 +157,8 @@ def main():
         ag = Agent(sh)
         t0 = time.time()
         ready = ag.wait_ready(2400)
-        T.ok(bool(ready), 'the agent answers READY: Docker %s runs (first start: %.0f s)' % (ready or '-', time.time() - t0), ready)
+        # (READY carries Docker's version: empty when Docker did not start)
+        T.ok(bool(ready) and ready != '?', 'the agent answers READY: Docker %s runs (first start: %.0f s)' % (ready or '-', time.time() - t0), ready)
         con = VS.Console(sh, 'containers')
         open(os.path.join(out, 'console-1.txt'), 'w').write(con.poll())
         if ready:
@@ -186,7 +187,8 @@ def main():
                 sh.run('vm start containers', 60)
                 ag = Agent(sh)
                 t0 = time.time()
-                T.ok(bool(ag.wait_ready(1800)), 'the VM started again with it (%.0f s)' % (time.time() - t0))
+                r2 = ag.wait_ready(1800)
+                T.ok(bool(r2) and r2 != '?', 'the VM started again with it, Docker %s runs (%.0f s)' % (r2 or '-', time.time() - t0), r2)
                 rc, o = ag.ask('images', timeout=120)
                 T.ok(rc == 0 and 'nginx:alpine' in o, 'its start loaded nginx:alpine from disk 2', o)
             else:
@@ -227,7 +229,7 @@ def main():
             ag = Agent(sh)
             t0 = time.time()
             ready = ag.wait_ready(1800)
-            T.ok(bool(ready), 'after a restart the agent is ready again (%.0f s)' % (time.time() - t0), ready)
+            T.ok(bool(ready) and ready != '?', 'after a restart the agent is ready again, Docker %s runs (%.0f s)' % (ready or '-', time.time() - t0), ready)
             if ready:
                 rc, o = ag.ask('images', timeout=120)
                 T.ok(rc == 0 and 'nginx:alpine' in o, 'the image is still on the data disk', o)

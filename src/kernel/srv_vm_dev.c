@@ -309,7 +309,7 @@ static void pci_cfg_write(vm_t *V, int dev, int reg, uint32_t v) {
     else if (reg == 0x3C) d->line = (uint8_t)v;
 }
 static void vd_reset(vm_t *V, vm_vdev_t *d) {
-    d->guest_feat = 0; d->status = 0; d->isr = 0; d->qsel = 0;
+    d->guest_feat = 0; d->status = 0; d->isr = 0; d->qsel = 0; d->more = 0;
     for (int i = 0; i < 2; i++) { d->q[i].pfn = 0; d->q[i].last = 0; }
     vd_irq(V, d);
 }
@@ -341,19 +341,26 @@ static int vq_avail(vm_t *V, vm_vdev_t *d, int qi, uint16_t *head) {
 
 // virtio-blk: every request's buffers checked inside guest RAM; the data moves
 // between the disk file and guest RAM on core 0 (vm_blk_io)
-// Every request waiting is served in one visit to core 0 (the files are
-// core 0's): a request of many segments, or many requests, move the VM's
-// task there and back once.
-static void blk_notify(vm_t *V, vm_vdev_t *d) {
+// The requests waiting are served in one visit to core 0 (the files are
+// core 0's), about 1 MiB of data a visit: a kick can queue a hundred
+// requests, and served all at once they held the guest's core for tens
+// of seconds (Linux: "soft lockup"). The rest is served at the next turns
+// of the VM's loop (vmdev_work), the guest running in between.
+#define BLK_BUDGET (1u << 20)
+static void blk_work(vm_t *V, vm_vdev_t *d) {
     uint16_t head;
     int did = 0, at0 = 0;
+    uint64_t moved = 0;
     vm_disk_t *dk = &V->disk[d->disk];
-    while (vq_avail(V, d, 0, &head)) {
+    d->more = 0;
+    while (1) {
+        if (moved >= BLK_BUDGET) { d->more = 1; break; }       // (the next turn looks again)
+        if (!vq_avail(V, d, 0, &head)) break;
         vdesc_t *x = vq_desc(V, d, 0, head);
         uint32_t written = 0;
         uint8_t st = 0;
         uint32_t *h = x && x->len >= 16 ? vm_gp(V, x->addr, 16) : 0;
-        if (!h || !(x->flags & 1)) { vq_push(V, d, 0, head, 0); V->n_blk_err++; continue; }
+        if (!h || !(x->flags & 1)) { vq_push(V, d, 0, head, 0); V->n_blk_err++; did = 1; continue; }
         uint32_t type = h[0];
         uint64_t sector;
         memcpy(&sector, h + 2, 8);
@@ -369,6 +376,7 @@ static void blk_notify(vm_t *V, vm_vdev_t *d) {
                 else {
                     if (!at0) { task_hop(0); at0 = 1; }
                     vm_blk_io(V, d->disk, type == 1, off, cur->addr, cur->len, &err);
+                    moved += cur->len;
                     if (err) st = 1;
                     else if (type == 0) written += cur->len;
                 }
@@ -392,6 +400,16 @@ static void blk_notify(vm_t *V, vm_vdev_t *d) {
     if (at0) task_hop(V->core);
     if (did) { d->isr |= 1; vd_irq(V, d); }
 }
+static void blk_notify(vm_t *V, vm_vdev_t *d) { blk_work(V, d); }
+// (the VM's loop, interrupts on) disk requests a kick left waiting
+void vmdev_work(vm_t *V) {
+    for (int k = 1; k <= VM_DISKS; k++)
+        if (V->vd[k].more && vd_present(V, k)) blk_work(V, &V->vd[k]);
+}
+int vmdev_busy(vm_t *V) {
+    for (int k = 1; k <= VM_DISKS; k++) if (V->vd[k].more) return 1;
+    return 0;
+}
 
 static int ring_put(vm_ring_t *q, const void *d, uint32_t n) {
     if (n > 1536) return -1;
@@ -412,7 +430,8 @@ static void net_tx(vm_t *V, vm_vdev_t *d) {
         int guard = 0;
         vdesc_t *x = vq_desc(V, d, 1, head);
         while (x && guard++ < 64) {
-            if (n + x->len <= sizeof(f) && vm_copy(V, x->addr, f + n, x->len, 0) == 0) n += x->len;
+            // (n <= sizeof(f) always: no sum that could wrap around)
+            if (x->len <= sizeof(f) - n && vm_copy(V, x->addr, f + n, x->len, 0) == 0) n += x->len;
             if (!(x->flags & 1)) break;
             x = vq_desc(V, d, 1, x->next);
         }
@@ -472,7 +491,13 @@ static uint32_t vd_in(vm_t *V, int di, int r, int size) {
         uint8_t cfg[16];
         memset(cfg, 0, sizeof(cfg));
         if (di == VD_NET) memcpy(cfg, V->mac, 6);
-        else { uint64_t sec = V->disk[di - 1].size / 512; memcpy(cfg, &sec, 8); }
+        else {
+            // capacity; size_max and seg_max (VIRTIO_BLK_F_SIZE_MAX, _SEG_MAX):
+            // without them Linux sent segments of 1.25 MiB, refused (EIO)
+            uint64_t sec = V->disk[di - 1].size / 512;
+            uint32_t smax = 1u << 20, segs = 126;
+            memcpy(cfg, &sec, 8); memcpy(cfg + 8, &smax, 4); memcpy(cfg + 12, &segs, 4);
+        }
         uint32_t v = 0;
         for (int i = 0; i < size && r - 20 + i < 16; i++) v |= (uint32_t)cfg[r - 20 + i] << (8 * i);
         return v;
@@ -569,7 +594,7 @@ void vmdev_reset(vm_t *V) {
         vm_vdev_t *d = &V->vd[1 + k];
         d->id = 0x1001; d->iobase = (uint16_t)(0xC040 + 0x40 * k); d->iosize = 0x40; d->nq = 1; d->disk = k;
         d->line = k == 0 ? 10 : k == 1 ? 5 : 12;
-        d->host_feat = (1u << 9) | (V->disk[k].ro ? (1u << 5) : 0);   // FLUSH, RO
+        d->host_feat = (1u << 1) | (1u << 2) | (1u << 9) | (V->disk[k].ro ? (1u << 5) : 0);   // SIZE_MAX, SEG_MAX, FLUSH, RO
     }
     vm_vdev_t *n = &V->vd[VD_NET];
     n->id = 0x1000; n->iobase = 0xC100; n->iosize = 0x40; n->line = 11; n->nq = 2;

@@ -36,7 +36,9 @@ for i in $(seq 1 20); do [ -b $DEV ] && break; sleep 1; done
 if [ -b $DEV ]; then
     if ! blkid $DEV 2>/dev/null | grep -q 'TYPE="ext4"'; then
         say "making the data disk (ext4)"
-        apk add -q e2fsprogs && mkfs.ext4 -q -F -L smolos-data $DEV
+        # (the inode tables written now: done later in the background, that
+        # writing held the disk for most of an hour under emulation)
+        apk add -q e2fsprogs && mkfs.ext4 -q -F -L smolos-data -E lazy_itable_init=0,lazy_journal_init=0 $DEV
     fi
     mkdir -p /data && mount -t ext4 $DEV /data && say "data disk: $(df -h /data | awk 'NR==2 {print $2" ("$4" free)"}')"
 fi
@@ -48,16 +50,28 @@ else
     say "NO DATA DISK: containers and images are lost at the next start"
 fi
 say "installing Docker (from the cache after the first start)"
-apk add -q docker && say "Docker $(docker --version 2>/dev/null | cut -d' ' -f3 | tr -d ,)"
-rc-service docker start >/dev/null 2>&1
-for i in $(seq 1 60); do docker info >/dev/null 2>&1 && break; sleep 1; done
-# images without Docker Hub: a `docker save` file set as the VM's disk 2
-if [ -b /dev/vdb ]; then
-    say "loading the images of disk 2"
-    docker load -i /dev/vdb 2>&1 | while read -r l; do say "$l"; done
-fi
-setsid /usr/local/bin/smolos-agent </dev/null >/dev/null 2>&1 &
-say "ready: $(ip -4 -o addr show eth0 | awk '{print $4}')"
+if apk add -q docker; then say "Docker $(docker --version 2>/dev/null | cut -d' ' -f3 | tr -d ,) installed"
+else say "Docker could NOT be installed (no internet?)"; fi
+# OpenRC starts no service while it still goes through the runlevel this
+# script is part of (rc-service did nothing here): Docker, disk 2's images
+# and the agent come once the start is over
+(
+    for i in $(seq 1 300); do pgrep -x openrc >/dev/null || break; sleep 1; done
+    rc-service docker start >/dev/null 2>&1
+    for i in $(seq 1 900); do docker info >/dev/null 2>&1 && break; sleep 1; done
+    if docker info >/dev/null 2>&1; then
+        say "Docker runs"
+        # images without Docker Hub: a `docker save` file set as the VM's disk 2
+        if [ -b /dev/vdb ]; then
+            say "loading the images of disk 2"
+            docker load -i /dev/vdb 2>&1 | while read -r l; do say "$l"; done
+        fi
+    else
+        say "Docker did NOT start: $(tail -n 3 /var/log/docker.log 2>/dev/null | tr '\n' ' ')"
+    fi
+    setsid /usr/local/bin/smolos-agent </dev/null >/dev/null 2>&1 &
+    say "ready: $(ip -4 -o addr show eth0 | awk '{print $4}')"
+) </dev/null >/dev/null 2>&1 &
 '''
 
 AGENT = r'''#!/bin/sh

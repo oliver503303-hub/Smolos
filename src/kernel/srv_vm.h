@@ -58,6 +58,7 @@ typedef struct vdev {
     struct { uint32_t pfn; uint16_t num, last; } q[2];
     int      nq;
     int      disk;                           // virtio-blk: which of the VM's disks
+    int      more;                           // virtio-blk: requests may wait (vmdev_work)
 } vm_vdev_t;
 
 // C:\system\vms\NAME\vm.cfg (paths canonical: "/a/b")
@@ -114,6 +115,8 @@ void     vmdev_reset(vm_t *V);
 uint32_t vmdev_in(vm_t *V, uint16_t port, int size);
 void     vmdev_out(vm_t *V, uint16_t port, int size, uint32_t v);
 void     vmdev_tick(vm_t *V);                // before each run: timers, typed input, frames in
+void     vmdev_work(vm_t *V);                // before each run, interrupts on: disk requests left waiting
+int      vmdev_busy(vm_t *V);                // disk requests may still wait
 int      vmdev_pending(vm_t *V);             // an interrupt waits for the guest
 int      vmdev_ack(vm_t *V);                 // take it: its vector, or -1
 void     vmdev_cpuid(uint32_t l, uint32_t s, uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d);

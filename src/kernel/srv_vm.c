@@ -500,6 +500,8 @@ static void run(vm_t *V) {
     kprintf("[vm] '%s' runs on core %d (%lu MiB)\n", V->name, cpu_id(), (unsigned long)(V->ram_size >> 20));
     while (!V->stop) {
         if (cpu_id() != V->core) { vm_stop_why(V, "it left its core"); break; }
+        vmdev_work(V);                                   // (disk requests a kick left waiting)
+        if (cpu_id() != V->core) { vm_stop_why(V, "it left its core"); break; }
         vmdev_tick(V);
         uint32_t ei = r32(V, C_EXITINT);
         if (ei & 0x80000000u) {                          // an event cut short by the exit: again
@@ -575,9 +577,11 @@ static void run(vm_t *V) {
             w32(V, C_INTSTATE, 0);
             if (!(r64(V, S_RFLAGS) & 0x200)) { vm_stop_why(V, "the guest turned itself off"); break; }
             while (!V->stop) {
+                vmdev_work(V);                           // (disk requests left waiting: interrupts on)
                 __asm__ __volatile__("cli");             // (a wake-up between the check and hlt ends the hlt)
                 vmdev_tick(V);
                 if (vmdev_pending(V) || V->stop) { __asm__ __volatile__("sti"); break; }
+                if (vmdev_busy(V)) { __asm__ __volatile__("sti"); continue; }
                 V->n_waits++;
                 __asm__ __volatile__("sti; hlt" ::: "memory");
             }

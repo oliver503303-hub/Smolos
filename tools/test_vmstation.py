@@ -112,9 +112,12 @@ class Console:
         self.sh, self.name, self.pos, self.text = sh, name, 0, ''
 
     def poll(self):
-        out = self.sh.run('vm console %s %d' % (self.name, self.pos), 60)
-        got = kv(out)
-        if 'pos' in got:
+        # (one answer carries a piece: read until it has caught up)
+        for _ in range(64):
+            out = self.sh.run('vm console %s %d' % (self.name, self.pos), 60)
+            got = kv(out)
+            if 'pos' not in got or int(got['pos']) == self.pos:
+                break
             self.pos = int(got['pos'])
             text = ''.join(l[5:] for l in out.splitlines() if l.startswith('text='))
             self.text += re.sub(r'\\(n|\\)', lambda m: '\n' if m.group(1) == 'n' else '\\', text)
