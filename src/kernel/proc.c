@@ -706,20 +706,24 @@ static void kill_now(proc_t *p) {
 }
 static int kill_safe(proc_t *p) { return !p->in_call || task_is_blocked(p->task); }
 
+// v5.6: said (and the parent told) before interrupts are on again: the
+// victim may already have ended on its own core, and the reaper (a core-0
+// task) could otherwise free its slot in between (the log then said
+// "'' pid=0 killed").
 int proc_kill(int pid) {
     proc_t *p = proc_by_pid(pid);
     if (!p || p->state != P_RUNNING) return -1;
     uint64_t fl = irq_save_cli();
     if (p == proc_current() || !kill_safe(p)) {
         p->kill_pending = 1;
-        irq_restore(fl);
         kprintf("[proc] '%s' pid=%d will end when its system call returns\n", p->name, p->pid);
+        irq_restore(fl);
         return 0;
     }
     kill_now(p);
-    irq_restore(fl);
     kprintf("[proc] '%s' pid=%d killed\n", p->name, p->pid);
     proc_notify_parent(p);
+    irq_restore(fl);
     return 0;
 }
 
@@ -860,9 +864,12 @@ void proc_reap(void) {
         if (p->state == P_RUNNING && p->kill_pending) {
             uint64_t fl = irq_save_cli();
             int now = p->state == P_RUNNING && p != proc_current() && kill_safe(p);
-            if (now) kill_now(p);
+            if (now) {                  // (as proc_kill: before a wait could reap it)
+                kill_now(p);
+                kprintf("[proc] '%s' pid=%d killed (deferred)\n", p->name, p->pid);
+                proc_notify_parent(p);
+            }
             irq_restore(fl);
-            if (now) { kprintf("[proc] '%s' pid=%d killed (deferred)\n", p->name, p->pid); proc_notify_parent(p); }
             continue;
         }
         if (p->state != P_ZOMBIE || !proc_task_stopped(p)) continue;

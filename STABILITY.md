@@ -1416,8 +1416,8 @@ below are what keeps that correct; read them before touching the
 scheduler, an interrupt path or anything a core other than core 0 runs.
 
 **Which code runs where.** The kernel runs on core 0 only: files, the
-disk, the network, processes, the page allocator, the kernel heap, the
-window manager, every system call. Its `irq_save_cli()` sections are
+disk, the network, processes, the window manager, every system call.
+Its `irq_save_cli()` sections are
 correct only because of that: they keep out the interrupts of the one
 core that runs that code, not other cores. The other cores run their
 idle task and programs in user mode (Phase 3). A program that needs the
@@ -1430,17 +1430,43 @@ while the call runs.
 What may run on any core: the scheduler (`task.c`: pick, switch, hop,
 sleep, block, wake, kill, exit), the interrupt entry and exit paths, the
 inter-core interrupts (`srv_smp.c`: `smp_ipi`, `smp_kick`), `kprintf`
-and the kernel log, spinlocks and atomics, `panic`. Code that is not on
-this list and is called on another core is a bug even when it seems to
-work.
+and the kernel log, spinlocks and atomics, `panic`, and (Phase 4) the
+kernel heap (`kmalloc`, `kfree` and the rest of `kheap.c`), the page
+allocator (`pmm_*` in `mem.c`) and the random numbers (`rand_*`), each
+under a lock of its own; their set-up at boot (`pmm_consume_e820`,
+`kheap_init`, `rand_init`) runs on core 0 before the other cores start.
+Code that is not on this list and is called on another core is a bug
+even when it seems to work.
 
 **Locks.** `spinlock.h`: ticket locks (waiters are served in turn), taken
 with `spin_lock_irqsave` (interrupts off on this core while held: an
 interrupt handler on the same core may want the same lock). Taking a
 lock twice on one core, or releasing one the core does not hold,
 panics; one held more than 5 s is reported on the serial port. The
-order, outer first: `g_sched` (task.c) → `klog` (klog.c). Nothing may be
-called with a spinlock held that can switch tasks, except as below.
+locks are `g_sched` (task.c), `kheap` (kheap.c), `pmm` (mem.c), `rand`
+(rand.c) and `klog` (klog.c). The order, outer first:
+`g_sched` → `kheap` → `pmm` → `rand` → `klog`. A core that holds one may
+take only locks that come after it. The nestings that really happen:
+`g_sched` → `pmm` (`pick_next` gives a dead task's stack back),
+`g_sched` → `klog` (the stack canary report in `switch_to`),
+`kheap` → `pmm` (a new arena, a large block) and `kheap` → `klog` (its
+fault reports). `pmm` and `rand` take nothing inside them, and nothing
+takes memory from the kernel heap while it holds `g_sched`, `rand` or
+`klog`. Nothing that can switch tasks (`task_hop`, sleeping, blocking,
+yielding, waiting for the network) may run with a spinlock held, except
+`g_sched` across a switch (below). Code under a spinlock must not fault
+either: ending the task would leave the lock held (the next taker on
+that core panics with "taken twice on the same core", naming where it
+was taken; a taker on another core waits and reports it after 5 s).
+Each core counts the spinlocks it holds (`spin_held_here()`; only the
+core itself changes its count, with interrupts off). The count stays
+right across a switch, because `g_sched` is let go on the core that took
+it. It is there for Phase 4's moves to the network's core, which must
+not happen with a lock held.
+The random numbers: an interrupt adds its timing to its own core's ring
+(`rand_add_irq`, no lock: one writer per ring) and counts itself
+atomically; `rand_bytes` folds every core's ring into the pool under
+`rand`, so two cores never get the same bytes.
 The serial port has an owner flag, not a lock (a core waits a while for
 another core's line, then writes anyway): a slow or missing UART must
 not stop the other cores.
@@ -1527,8 +1553,16 @@ lock.
 the cores thousands of times in random order and check where they land,
 sleep, block on one core and are woken from core 0, one is ended from
 core 0 while it spins on another core, 20 are ended while they run with
-interrupts off and then block (the kill must not be lost), and every
-core writes to the log (the `smp` suite runs it at 1, 2, 4, 8 and 12
-cores).
+interrupts off and then block (the kill must not be lost), every core
+writes to the log, and a task on each core takes and gives back heap
+blocks (8 KiB ones too), frames and random numbers at the same time
+(Phase 4: blocks intact, no lock left held, no two random numbers
+alike, the heap's walk clean). The `smp` suite runs it at 1, 2, 4, 8
+and 12 cores.
 `tools/test_spinlock.c` and `tools/test_klog_mt.c` run the lock and the
-log with real threads under ThreadSanitizer.
+log with real threads under ThreadSanitizer; `tools/test_kheap_mt.c` and
+`tools/test_rand_mt.c` do the same for the kernel heap (8 KiB blocks
+through a page allocator with its own lock) and the random numbers.
+Each of these two is also built without its lock (`-DNO_LOCK`), where
+ThreadSanitizer must report the race: that shows the clean run means
+something.

@@ -6,6 +6,9 @@
 void panic_note(const char *line);                   // panic.c
 extern volatile int g_panicking;                     // panic.c
 
+// v5.6 Phase 4: the spinlocks each core holds (spin_held_here())
+spin_held_t g_spin_held[SMP_MAX] __attribute__((aligned(64)));
+
 void spin_report(const char *what, const char *name, int cpu, const char *where, uint64_t since) {
     if (g_panicking) return;                         // the panic's report comes first
     char b[200];

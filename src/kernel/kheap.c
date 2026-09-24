@@ -31,14 +31,19 @@
 //     live block. Resolve the addresses with
 //     `nm -n build/kernel.elf` / `addr2line -e build/kernel.elf`.
 //
-// Everything mutates under irq_save_cli(); the only work done with
-// IRQs enabled is the zero-fill of a fresh block (already ours) and the
-// PMM release of a large block (its own lock). Small blocks are
-// poisoned before they are published on a free list.
+// Everything mutates under the spinlock "kheap" (v5.6 Phase 4: any core
+// may allocate; interrupts are off on this core while it is held). The
+// only work done outside it is the zero-fill of a fresh block (already
+// ours) and the PMM release of a large block (the PMM's own lock). Small
+// blocks are poisoned before they are published on a free list. Inside
+// it the heap takes the PMM's lock (a new arena, a large block) and the
+// kernel log's (its fault reports), so "kheap" comes before both in the
+// lock order (STABILITY.md, v5.6).
 //
-// Host build (tools/test_kheap.c) defines HOST_TEST and supplies the
-// PMM / kprintf / irq stubs, then #includes this file, so the exact
-// kernel code is exercised under AddressSanitizer.
+// Host builds (tools/test_kheap.c, and tools/test_kheap_mt.c with real
+// threads under ThreadSanitizer) define HOST_TEST and SPINLOCK_HOST and
+// supply the PMM / kprintf / spinlock stubs, then #include this file, so
+// the exact kernel code is exercised under the sanitizers.
 
 #ifdef HOST_TEST
 #include <stdint.h>
@@ -49,13 +54,14 @@ void     pmm_free_contig(uint64_t pa, uint64_t n);
 int      pmm_addr_in_range(uint64_t pa);
 void     kprintf(const char *fmt, ...);
 int      ksnprintf(char *out, size_t cap, const char *fmt, ...);
-uint64_t irq_save_cli(void);
-void     irq_restore(uint64_t f);
 #include "kheap.h"
 #else
 #include "kernel.h"
 #include "io.h"
 #endif
+#include "spinlock.h"
+
+static spinlock_t g_kh_lock = SPINLOCK_INIT("kheap");
 
 #define KH_PAGE          4096u
 #define KH_ARENA_FRAMES  16u                      // 64 KiB
@@ -166,7 +172,7 @@ static int kh_pick_class(size_t need) {
 
 // ---- arenas ----------------------------------------------------------
 // Carve a new arena for `cls`, pushing its blocks (lowest address first)
-// onto the class free list. Called with IRQs off.
+// onto the class free list. Called with the heap's lock held.
 static int kh_arena_new(int cls) {
     uint32_t stride = kh_stride(cls);
     uint32_t min_frames = (KH_ARENA_HDR + stride + KH_PAGE - 1) / KH_PAGE;
@@ -215,7 +221,7 @@ static int kh_arena_new(int cls) {
     return 1;
 }
 
-// Pop a validated free block for `cls`, or 0. IRQs off.
+// Pop a validated free block for `cls`, or 0. The heap's lock held.
 static kh_hdr_t *kh_pop(int cls) {
     kh_hdr_t *h = g_free[cls];
     if (!h) return 0;
@@ -271,7 +277,7 @@ static void *kh_alloc(size_t n, uint64_t caller) {
     if (n == 0 || n > KH_MAX_REQUEST) return 0;
     size_t need = n + KH_TRAILER;
     int cls = kh_pick_class(need);
-    uint64_t flags = irq_save_cli();
+    uint64_t flags = spin_lock_irqsave(&g_kh_lock);
     kh_hdr_t *h = 0;
 
     if (cls >= 0) {
@@ -312,16 +318,23 @@ static void *kh_alloc(size_t n, uint64_t caller) {
             kh_account_alloc(h, frames * KH_PAGE);
         }
     }
-    irq_restore(flags);
-
+    // out of memory: counted under the lock, reported after it
+    int log_oom = 0;
+    uint64_t used = 0, total = 0;
     if (!h) {
         g_st.oom_count++;
-        if (kh_should_log(LOG_OOM))
+        log_oom = kh_should_log(LOG_OOM);
+        used = g_st.used_bytes;
+        total = g_st.total_bytes;
+    }
+    spin_unlock_irqrestore(&g_kh_lock, flags);
+
+    if (!h) {
+        if (log_oom)
             kprintf("[kheap] WARN: out of memory: %lu B requested by %p "
                     "(used %lu KiB, total %lu KiB)\n",
                     (unsigned long)n, (void *)(uintptr_t)caller,
-                    (unsigned long)(g_st.used_bytes >> 10),
-                    (unsigned long)(g_st.total_bytes >> 10));
+                    (unsigned long)(used >> 10), (unsigned long)(total >> 10));
         return 0;
     }
     memset(kh_payload(h), 0, n);
@@ -337,7 +350,8 @@ void *kzalloc(size_t n) {
 }
 
 // Locate and validate the header for a payload pointer. Returns 0 (and
-// accounts a fault) if `p` is not a live block of ours. IRQs off.
+// accounts a fault) if `p` is not a live block of ours. The heap's lock
+// held.
 static kh_hdr_t *kh_lookup(void *p, uint64_t caller, const char *op) {
     uint64_t a = (uint64_t)(uintptr_t)p;
     kh_hdr_t *h = (kh_hdr_t *)((uint8_t *)p - KH_HDR);
@@ -381,9 +395,9 @@ static void kh_account_free(kh_hdr_t *h, uint64_t footprint) {
 
 static void kh_free(void *p, uint64_t caller) {
     if (!p) return;
-    uint64_t flags = irq_save_cli();
+    uint64_t flags = spin_lock_irqsave(&g_kh_lock);
     kh_hdr_t *h = kh_lookup(p, caller, "free");
-    if (!h) { irq_restore(flags); return; }
+    if (!h) { spin_unlock_irqrestore(&g_kh_lock, flags); return; }
 
     int overflow = !kh_trailer_ok(h);
     if (overflow) {
@@ -409,7 +423,7 @@ static void kh_free(void *p, uint64_t caller) {
         h->magic  = KH_MAGIC_FREE;
         h->state  = KH_STATE_FREE;
         h->caller = caller;
-        irq_restore(flags);
+        spin_unlock_irqrestore(&g_kh_lock, flags);
         pmm_free_contig((uint64_t)(uintptr_t)L, frames);
         return;
     }
@@ -423,7 +437,7 @@ static void kh_free(void *p, uint64_t caller) {
         // of circulation rather than trust either of them.
         h->state = KH_STATE_LEAKED;
         g_st.leaked_blocks++;
-        irq_restore(flags);
+        spin_unlock_irqrestore(&g_kh_lock, flags);
         return;
     }
     // Poison under the lock (at most 4 KiB) so the block is never on
@@ -432,7 +446,7 @@ static void kh_free(void *p, uint64_t caller) {
     h->state = KH_STATE_FREE;
     h->link  = (uint64_t)(uintptr_t)g_free[cls];
     g_free[cls] = h;
-    irq_restore(flags);
+    spin_unlock_irqrestore(&g_kh_lock, flags);
 }
 
 void kfree(void *p) {
@@ -441,10 +455,10 @@ void kfree(void *p) {
 
 size_t ksize(const void *p) {
     if (!p) return 0;
-    uint64_t flags = irq_save_cli();
+    uint64_t flags = spin_lock_irqsave(&g_kh_lock);
     kh_hdr_t *h = kh_lookup((void *)p, (uint64_t)(uintptr_t)__builtin_return_address(0), "ksize");
     size_t n = h ? h->size : 0;
-    irq_restore(flags);
+    spin_unlock_irqrestore(&g_kh_lock, flags);
     return n;
 }
 
@@ -452,7 +466,7 @@ void *krealloc(void *p, size_t n) {
     uint64_t caller = (uint64_t)(uintptr_t)__builtin_return_address(0);
     if (!p) return kh_alloc(n, caller);
     if (n == 0) { kh_free(p, caller); return 0; }
-    uint64_t flags = irq_save_cli();
+    uint64_t flags = spin_lock_irqsave(&g_kh_lock);
     kh_hdr_t *h = kh_lookup(p, caller, "realloc");
     size_t old = h ? h->size : 0;
     // Shrinking or growing inside the same class: keep the block, move
@@ -464,10 +478,10 @@ void *krealloc(void *p, size_t n) {
         kh_put_trailer(h);
         g_st.live_payload_bytes += n; g_st.live_payload_bytes -= old;
         g_st.cls[h->cls].live_bytes += n; g_st.cls[h->cls].live_bytes -= old;
-        irq_restore(flags);
+        spin_unlock_irqrestore(&g_kh_lock, flags);
         return p;
     }
-    irq_restore(flags);
+    spin_unlock_irqrestore(&g_kh_lock, flags);
     if (!h) return 0;
     void *q = kh_alloc(n, caller);
     if (!q) return 0;
@@ -476,14 +490,15 @@ void *krealloc(void *p, size_t n) {
     return q;
 }
 
+// (word reads without the lock: a snapshot)
 uint64_t kheap_total_bytes(void) { return g_st.total_bytes; }
 uint64_t kheap_used_bytes(void)  { return g_st.used_bytes; }
 uint64_t kheap_fault_count(void) { return g_st.faults; }
 
 void kheap_get_stats(kheap_stats_t *out) {
-    uint64_t flags = irq_save_cli();
+    uint64_t flags = spin_lock_irqsave(&g_kh_lock);
     *out = g_st;
-    irq_restore(flags);
+    spin_unlock_irqrestore(&g_kh_lock, flags);
 }
 
 // Walk every arena and large block. `deep` also verifies the whole
@@ -492,7 +507,7 @@ void kheap_get_stats(kheap_stats_t *out) {
 // Returns the number of faults found in this walk.
 int kheap_check(int deep) {
     int found = 0;
-    uint64_t flags = irq_save_cli();
+    uint64_t flags = spin_lock_irqsave(&g_kh_lock);
     for (kh_arena_t *a = g_arenas; a; a = a->next) {
         if (a->magic != KH_MAGIC_ARENA || a->cls >= KHEAP_NCLS) {
             found++;
@@ -543,7 +558,7 @@ int kheap_check(int deep) {
     g_st.faults += (uint64_t)found;
     g_st.faults_check += (uint64_t)found;
     g_st.checks++;
-    irq_restore(flags);
+    spin_unlock_irqrestore(&g_kh_lock, flags);
     return found;
 }
 
@@ -605,7 +620,7 @@ void kheap_dump(void (*out)(const char *), int what) {
     if (what & KHEAP_DUMP_SITES) {
         static kh_site_t sites[KH_SITES];      // static: this runs on a task stack
         int n = 0;
-        uint64_t flags = irq_save_cli();
+        uint64_t flags = spin_lock_irqsave(&g_kh_lock);
         for (kh_arena_t *a = g_arenas; a && a->magic == KH_MAGIC_ARENA && a->cls < KHEAP_NCLS; a = a->next) {
             uint32_t stride = kh_stride(a->cls);
             uint8_t *base = (uint8_t *)a + KH_ARENA_HDR;
@@ -617,7 +632,7 @@ void kheap_dump(void (*out)(const char *), int what) {
         }
         for (kh_large_t *L = g_large; L; L = L->next)
             if (L->hdr.magic == KH_MAGIC_LIVE) kh_site_add(sites, &n, L->hdr.caller, L->hdr.size);
-        irq_restore(flags);
+        spin_unlock_irqrestore(&g_kh_lock, flags);
         // selection sort by bytes, descending
         for (int i = 0; i < n; i++) {
             int best = i;

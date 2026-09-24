@@ -401,7 +401,9 @@ void smp_ipi(uint64_t vector) {
 // one is ended from core 0 while it spins on another core; the movers
 // end on whichever core they are on. On the other cores they run only
 // the scheduler, the log and their own counters: the rest of the kernel
-// stays on core 0 (docs/SERVER_V56_PLAN.md, "the hop").
+// stays on core 0 (docs/SERVER_V56_PLAN.md, "the hop"). Phase 4: a task
+// on each core also uses the kernel heap, the page allocator and the
+// random numbers at the same time (they have locks of their own).
 // ---------------------------------------------------------------------
 #define ST_MOVERS 6
 #define ST_ROUNDS 3000
@@ -466,6 +468,47 @@ static void st_spinner(void *arg) {
     for (;;) atomic_add64(&g_st_spins, 1);                  // until core 0 ends it
 }
 
+// Phase 4: the kernel heap, the page allocator and the random numbers
+// have locks of their own, so any core may use them. A task on each core
+// takes blocks (a third of them 8 KiB, which come straight from the page
+// allocator), fills them and checks them before it gives them back, takes
+// and gives back frames, and draws random numbers, all at the same time.
+#define ST_HEAP_ROUNDS 1500
+#define ST_HEAP_KEEP   256                                  // random numbers kept per core
+static volatile uint64_t g_st_heap_done, g_st_heap_bad;
+static uint64_t g_st_rand[SMP_MAX][ST_HEAP_KEEP];
+
+static void st_heap(void *arg) {
+    int core = (int)(uintptr_t)arg;
+    task_hop(core);
+    int on = cpu_id();
+    if (on != core) atomic_add64(&g_st_heap_bad, 1);
+    uint8_t *blk[8] = { 0 };
+    uint32_t len[8] = { 0 };
+    for (int i = 0; i < ST_HEAP_ROUNDS + 8; i++) {
+        int k = i & 7;
+        if (blk[k]) {                                       // still as this task left it
+            for (uint32_t j = 0; j < len[k]; j++)
+                if (blk[k][j] != (uint8_t)(on * 37 + k + j)) { atomic_add64(&g_st_heap_bad, 1); break; }
+            kfree(blk[k]);
+            blk[k] = 0;
+        }
+        if (i >= ST_HEAP_ROUNDS) continue;                  // the last rounds only give back
+        if (i < ST_HEAP_KEEP) g_st_rand[on][i] = rand64();
+        uint32_t r = rand32();
+        len[k] = r % 3 == 0 ? 8192 : 16 + (r >> 8) % 2000;
+        blk[k] = kmalloc(len[k]);
+        if (!blk[k]) { atomic_add64(&g_st_heap_bad, 1); continue; }
+        for (uint32_t j = 0; j < len[k]; j++) blk[k][j] = (uint8_t)(on * 37 + k + j);
+        if (i % 8 == 0) {
+            uint64_t f = pmm_alloc_frame();
+            if (f) pmm_free_frame(f); else atomic_add64(&g_st_heap_bad, 1);
+        }
+        if (spin_held_here() != 0 || cpu_id() != on) atomic_add64(&g_st_heap_bad, 1);
+    }
+    atomic_add64(&g_st_heap_done, 1);
+}
+
 static int st_wait(volatile uint64_t *v, uint64_t want, int ms) {
     for (int t = 0; t < ms / 10 && atomic_read64(v) < want; t++) task_sleep_ms(10);
     return atomic_read64(v) >= want;
@@ -476,13 +519,16 @@ static void st_run(cmd_ctx_t *c) {
     int fails = 0;
     g_st_moves = g_st_wrong = g_st_done = g_st_logged = g_st_seen = g_st_spins = 0;
     g_st_spin_core = g_st_block_core = g_st_woke_core = -1;
+    g_st_heap_done = g_st_heap_bad = 0;
     uint64_t t0 = pit_ticks();
-    int movers = 0;
+    int movers = 0, heaps = 0;
     for (int i = 0; i < ST_MOVERS; i++)
         if (task_spawn_kernel("cpu-mover", st_mover, (void *)(uintptr_t)i)) movers++;
+    for (int k = 0; k < g_ncores; k++)
+        if (task_spawn_kernel("cpu-heap", st_heap, (void *)(uintptr_t)k)) heaps++;
     task_t *bl = task_spawn_kernel("cpu-block", st_blocker, 0);
     task_t *sp = task_spawn_kernel("cpu-spin", st_spinner, 0);
-    if (movers < ST_MOVERS || !bl || !sp) { cmd_out(c, "selftest FAILED: could not start its tasks"); return; }
+    if (movers < ST_MOVERS || heaps < g_ncores || !bl || !sp) { cmd_out(c, "selftest FAILED: could not start its tasks"); return; }
 
     // blocked on the last core, woken from here: it goes on where it was
     for (int t = 0; t < 1000 && !(g_st_block_core >= 0 && task_is_blocked(bl)); t++) task_sleep_ms(10);
@@ -536,6 +582,23 @@ static void st_run(cmd_ctx_t *c) {
     fails += !ok;
     ksnprintf(b, sizeof(b), "a task ended while it ran with interrupts off on core %d, then blocked: %d of %d ended: %s",
               g_ncores - 1, ended, tries, ok ? "ok" : "WRONG");
+    cmd_out(c, b);
+
+    // the heap, the page allocator and the random numbers from every core
+    // at once: blocks intact, no lock left held, no two cores given the
+    // same random number, and the heap's walk finds nothing wrong
+    int hdone = st_wait(&g_st_heap_done, (uint64_t)heaps, 120000);
+    const uint64_t *rv = &g_st_rand[0][0];
+    int nrv = g_ncores * ST_HEAP_KEEP, alike = 0;
+    for (int i = 0; hdone && i < nrv; i++)
+        for (int j = i + 1; j < nrv; j++) if (rv[i] == rv[j]) alike++;
+    int hfaults = kheap_check(1);
+    uint64_t hbad = atomic_read64(&g_st_heap_bad);
+    ok = hdone && !hbad && !alike && !hfaults;
+    fails += !ok;
+    ksnprintf(b, sizeof(b), "the heap, the page allocator and random numbers on %d core%s at once: %lu wrong, %d alike, %d heap faults: %s",
+              g_ncores, g_ncores == 1 ? "" : "s", (unsigned long)hbad, alike, hfaults,
+              ok ? "ok" : hdone ? "WRONG" : "WRONG (not finished)");
     cmd_out(c, b);
 
     // the movers

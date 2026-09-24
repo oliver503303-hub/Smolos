@@ -15,6 +15,11 @@
 // "the hop"), where irq_save_cli() is enough; the lock order and what
 // runs on which core are in STABILITY.md. tools/test_spinlock.c runs
 // this code on the host with real threads under ThreadSanitizer.
+//
+// v5.6 Phase 4: each core counts the spinlocks it holds
+// (spin_held_here()): a task must not move to another core, or wait, with
+// one held. The count stays right across a task switch: g_sched, the one
+// lock held across a switch, is let go on the core that took it.
 #ifndef SMOLOS_SPINLOCK_H
 #define SMOLOS_SPINLOCK_H
 #include <stdint.h>
@@ -48,6 +53,18 @@ typedef struct {
 #define SPIN_STR(x)  SPIN_STR2(x)
 #define SPIN_HERE    __FILE__ ":" SPIN_STR(__LINE__)
 
+// v5.6 Phase 4: the spinlocks each core holds now. Only its own core
+// changes a core's count, with interrupts off (a cache line each: every
+// core writes its own often).
+#ifdef SPINLOCK_HOST
+static __thread int t_spin_held;                 // host tests: a thread plays a core
+#define SPIN_HELD(me) t_spin_held
+#else
+typedef struct { int n; int pad[15]; } spin_held_t;
+extern spin_held_t g_spin_held[SMP_MAX];         // spinlock.c
+#define SPIN_HELD(me) g_spin_held[(me)].n
+#endif
+
 static inline void spin_lock_at(spinlock_t *l, const char *where) {
     int me = SPIN_CPU();
     if (__atomic_load_n(&l->cpu, __ATOMIC_RELAXED) == me)
@@ -66,12 +83,14 @@ static inline void spin_lock_at(spinlock_t *l, const char *where) {
     __atomic_store_n(&l->cpu, me, __ATOMIC_RELAXED);
     __atomic_store_n(&l->where, where, __ATOMIC_RELAXED);
     __atomic_store_n(&l->since, SPIN_NOW(), __ATOMIC_RELAXED);
+    SPIN_HELD(me)++;
 }
 
 static inline void spin_unlock(spinlock_t *l) {
     int me = SPIN_CPU();
     if (__atomic_load_n(&l->cpu, __ATOMIC_RELAXED) != me)
         spin_report("released by a core that does not hold it", l->name, me, l->where, l->since);
+    SPIN_HELD(me)--;
     __atomic_store_n(&l->cpu, -1, __ATOMIC_RELAXED);
     __atomic_store_n(&l->reported, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&l->serving, __atomic_load_n(&l->serving, __ATOMIC_RELAXED) + 1, __ATOMIC_RELEASE);
@@ -97,6 +116,20 @@ static inline uint64_t spin_lock_irqsave_at(spinlock_t *l, const char *where) { 
 static inline void spin_unlock_irqrestore(spinlock_t *l, uint64_t fl) { (void)fl; spin_unlock(l); }
 #define spin_lock_irqsave(l) spin_lock_irqsave_at((l), SPIN_HERE)
 #endif
+
+// v5.6 Phase 4: how many spinlocks this core holds. 0 in a task that
+// holds none, whichever core it runs on (a task that holds one has
+// interrupts off, so it stays where it is).
+static inline int spin_held_here(void) {
+#ifdef SPINLOCK_HOST
+    return t_spin_held;
+#else
+    uint64_t fl = irq_save_cli();               // no move to another core between the two reads
+    int n = g_spin_held[cpu_id()].n;
+    irq_restore(fl);
+    return n;
+#endif
+}
 
 // v5.6: counters more than one core adds to
 static inline void atomic_add64(volatile uint64_t *p, uint64_t v) { __atomic_fetch_add(p, v, __ATOMIC_RELAXED); }

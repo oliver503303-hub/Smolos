@@ -2,7 +2,9 @@
 // real threads: eight "cores" add to shared counters under one lock; the
 // totals must come out exact, and ThreadSanitizer must see no data race
 // (the lock's acquire/release orders the counters' plain accesses). Also:
-// taking a lock twice on one core and releasing one not held are caught.
+// taking a lock twice on one core and releasing one not held are caught,
+// and each core counts the locks it holds (v5.6 Phase 4: spin_held_here,
+// also with a second lock taken inside the first).
 //
 //   gcc -O1 -g -fsanitize=thread -pthread tools/test_spinlock.c -o /tmp/ts && /tmp/ts
 #define _GNU_SOURCE
@@ -40,18 +42,32 @@ static void spin_report(const char *what, const char *name, int cpu, const char 
 #define ROUNDS 200000
 
 static spinlock_t g_lock = SPINLOCK_INIT("test");
-static uint64_t g_a, g_b;                               // plain: only under the lock
+static spinlock_t g_inner = SPINLOCK_INIT("inner");    // taken inside g_lock only
+static uint64_t g_a, g_b, g_c;                          // plain: only under the locks
 static uint64_t g_order[CORES];
 static volatile uint64_t g_atomic;
+static volatile uint64_t g_held_bad;                    // (atomic) a wrong spin_held_here()
+
+static void held(int want) { if (spin_held_here() != want) atomic_add64(&g_held_bad, 1); }
 
 static void *core(void *arg) {
     t_core = (int)(long)arg;
     for (int i = 0; i < ROUNDS; i++) {
+        held(0);
         spin_lock(&g_lock);
+        held(1);
         g_a++;
         g_b += 2;
         if ((g_a & 1023) == 0) g_order[t_core]++;       // who got it (a rough fairness count)
+        if ((i & 63) == 0) {                            // now and then a second lock inside the first
+            spin_lock(&g_inner);
+            held(2);
+            g_c++;
+            spin_unlock(&g_inner);
+            held(1);
+        }
         spin_unlock(&g_lock);
+        held(0);
         atomic_add64(&g_atomic, 1);
     }
     return 0;
@@ -65,7 +81,9 @@ int main(void) {
     uint64_t want = (uint64_t)CORES * ROUNDS;
 #define CHECK(c, what) do { if (c) { passed++; printf("PASS %s\n", what); } else { failed++; printf("FAIL %s\n", what); } } while (0)
     CHECK(g_a == want && g_b == 2 * want, "8 cores x 200000 increments under one lock: exact totals");
+    CHECK(g_c == (uint64_t)CORES * ((ROUNDS + 63) / 64), "a second lock inside the first: exact total");
     CHECK(atomic_read64(&g_atomic) == want, "atomic_add64 from 8 cores: exact");
+    CHECK(atomic_read64(&g_held_bad) == 0 && spin_held_here() == 0, "each core counts the locks it holds (0, 1, 2, 1, 0)");
     int starved = 0;
     for (int i = 0; i < CORES; i++) if (!g_order[i]) starved++;
     CHECK(starved == 0, "every core got the lock (no one starved)");
