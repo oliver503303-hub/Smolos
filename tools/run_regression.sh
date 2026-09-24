@@ -70,13 +70,15 @@ suite_net() {
     local d=$OUT/net-host; mkdir -p "$d"
     head -c 2000000 /dev/urandom > "$d/big.bin"; echo "hello from the host" > "$d/hello.txt"
     (cd "$d" && exec python3 -m http.server 8000 > http.log 2>&1) & local hp=$!
-    python3 "$top/tools/ntpserver.py" 1123 > "$d/ntp.log" 2>&1 & local np=$!
+    python3 "$top/tools/ntpserver.py" 1123 --forge > "$d/ntp.log" 2>&1 & local np=$!
     sleep 1
     cp "$IMG" "$OUT/net.img"
     run net "$OUT/net.img" "$top/tools/qemu_net.txt" --nic "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:18080-:80"; local r=$?
     kill $hp $np 2>/dev/null
-    check net $r
+    check net $r net_clock_ok
 }
+# v5.5: the time server answers twice falsely first (tools/ntpserver.py --forge): the clock is set to this year all the same
+net_clock_ok() { want net "clock set from" serial.log && ! grep -q -- "-> 203[12]-" "$OUT/net/serial.log"; }
 suite_web() {
     cp "$IMG" "$OUT/web.img"
     run web "$OUT/web.img" "$top/tools/qemu_web.txt" --nic "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:18080-:80,hostfwd=tcp:127.0.0.1:18081-:8080"

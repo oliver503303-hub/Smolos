@@ -193,6 +193,10 @@ def agent_boot(img, out):
         ok(r.get('return') == 1 and '[qga] C: frozen for a backup' in vm.serial(), 'guest-fsfreeze-freeze freezes C:', r)
         r = a.call('guest-fsfreeze-status')
         ok(r.get('return') == 'frozen', 'guest-fsfreeze-status while frozen', r)
+        # (before v5.5 a second freeze hung the agent, and C: stayed frozen)
+        r = a.call('guest-fsfreeze-freeze')
+        ok(r.get('error', {}).get('class') == 'GenericError' and a.call('guest-fsfreeze-status').get('return') == 'frozen',
+           'a second freeze is refused and the agent keeps answering', r)
         r = a.call('guest-get-fsinfo')
         ok(r.get('return') and r['return'][0].get('total-bytes', 0) > 0, 'guest-get-fsinfo answers while frozen (no deadlock)', r)
         r = a.call('guest-fsfreeze-thaw')
@@ -620,6 +624,17 @@ def update_boot(img, out):
         ok('listening on port 5001' in vm.serial(), 'HTTPS is up (for the upload)')
         w = Web(15511)
         ok(w.login('Oliver', 'secret'), 'signed in to the web admin')
+        # v5.5 security check: a line break in what someone types (here a
+        # sign-in name) cannot make a log line of its own (a forged event)
+        Web(15511).login('zz\n[auth] FORGED-7731 accepted', 'wrong-password')
+        time.sleep(2.5)
+        sl = vm.serial()
+        ok('FORGED-7731' in sl and not any(l.startswith('[auth] FORGED') for l in sl.splitlines()),
+           'a sign-in name with a line break stays on one line of the log', [l for l in sl.splitlines() if 'FORGED' in l])
+        st, j = w.req('GET', '/webapi/log?limit=400&q=FORGED')
+        ents = j.get('entries', [])
+        ok(st == 200 and ents and not any(e[2] == 'auth' and e[3].startswith('FORGED') for e in ents),
+           'the Log Center shows no forged "[auth]" entry', ents[:4])
         bad = bytearray(sup)
         bad[len(bad) // 3] ^= 0x10
         st, j = w.req('POST', '/webapi/update', bytes(bad), 'application/octet-stream')

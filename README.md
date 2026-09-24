@@ -589,6 +589,13 @@ checks it (SHA-256 of every part, the edition, the kernel's and the
 programs' own checksums), asks, writes it with read-back, and restarts.
 Update files are not signed; take a VM snapshot first.
 
+**Security check:** before release the new code was read again for
+security problems (the owner asked). What it found and fixed (forged
+log lines, a guest-agent freeze that could leave C: frozen, mDNS name
+take-over, a time client that took any packet, one big copy holding
+up every shell, the sign-in cookie) is in `STABILITY.md` and
+`versions/server-v5.5/changes.md`.
+
 What is not there yet: extra virtual disks as volumes, SATA/SCSI/VirtIO
 disks (use IDE), scheduled backups, your own packages. Tested in
 Chromium.

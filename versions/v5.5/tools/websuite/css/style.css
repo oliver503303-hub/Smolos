@@ -1,0 +1,7 @@
+@import url("extra.css");
+:root { --accent: rgb(12, 34, 56); }
+body { font-family: sans-serif; margin: 0; padding: 0 16px; background: #f4f6fb url("../img/bg.png") repeat-x; }
+header { display: flex; align-items: center; gap: 8px; }
+#probe { color: var(--accent); }
+#utf8::after { content: " ✓"; }
+@media (max-width: 600px) { #title { font-size: 20px; } }

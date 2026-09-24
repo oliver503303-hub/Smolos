@@ -48,7 +48,14 @@ void kvprintf(const char *fmt, __builtin_va_list ap) {
             case 's': {
                 const char *s = __builtin_va_arg(ap, const char *);
                 if (!s) s = "(null)";
+#ifdef PIHOLE_BUILD
                 serial_puts(s);
+#else
+                // v5.5: an argument is one piece of text: a line break or
+                // an escape in a name someone typed (a path in "[acc] access
+                // denied ...") shows as '?' and cannot start a line of its own
+                for (; *s; s++) serial_putc(((unsigned char)*s < 0x20 && *s != '\t') || *s == 0x7F ? '?' : *s);
+#endif
                 break;
             }
             case 'd':

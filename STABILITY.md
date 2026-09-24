@@ -1203,7 +1203,7 @@ checked (DNS rebinding); failed sign-ins cost a pause per address.
 ASan/UBSan (the platform layer is `tools/daemon_host.c`) and
 `tools/test_webadmin.py` drives it over HTTP and HTTPS: setup, sign-in,
 sessions, CSRF, host names, every API, File Station, the update upload,
-and a fuzzer of the HTTP parser and the API (136 checks, 3000 fuzz
+and a fuzzer of the HTTP parser and the API (149 checks, 3000 fuzz
 requests, no sanitizer report). `tools/server_ui_check.js` runs the
 whole journey in headless Chromium against the real server in QEMU.
 
@@ -1228,7 +1228,7 @@ progress finishes, no other starts), so the snapshot sees C: between
 two operations; the sector cache writes through, so nothing waits in
 memory. A freeze without a thaw ends after 60 s, and the shutdown path
 thaws first. Broken JSON, overlong lines and bursts are tested
-(`tools/test_vm.py`, 32 checks with the agent and 1 with it switched off, on
+(`tools/test_vm.py`, 33 checks with the agent and 1 with it switched off, on
 both editions).
 
 **The serial console is a login on the machine's first port.** Only
@@ -1319,7 +1319,8 @@ a power cut, right again after the next clean one).
   disk with the new CD and checks the guard; `tools/test_vm.py` starts
   an installed server with its CD left in. (Every other caller tests
   `< 0`.) The Pi-hole edition is frozen (the owner's decision) and keeps
-  the old test.
+  the old test. The status bar of Setup's "already installed" screen
+  was 68 columns wide on a 64-column screen; it is shorter now.
 
 **The owner's security check (v5.5).** The new network-facing code was
 read again for security problems: the web admin (request parsing,
@@ -1336,11 +1337,67 @@ ran 30 000 requests (ASan/UBSan, no report). Found and fixed:
   from this link: only our subnet and 169.254/16 count now, and unicast
   answers are limited to 5 a second. `tools/fuzz_mdns.c` compiles the
   real responder on the host and sends it 2 000 000 random and mutated
-  packets (every one in a malloc of its exact size) and 67 checks of
-  what it answers; 3 of them fail without the fix.
+  packets (every one in a malloc of its exact size) and 77 checks of
+  what it answers and how it handles conflicts (3 of them failed before
+  this fix).
+- One forged answer renamed the server (`smolos.local` is the address its
+  screen gives for the setup). Conflicts now follow RFC 6762 §8-9: an
+  answer for our name while we use it only makes us probe the name
+  again, and only an answer to that probe gives it up ("-2"); two
+  computers probing at once compare the addresses they propose (the
+  later one wins, as in other responders; before, the lower source
+  address won); after 15 conflicts in 10 seconds probes are 5 seconds
+  apart. UDP port 5353 is the kernel's (a program holding it while
+  `.local` answers were off kept them off), and not getting the port is
+  logged. (A computer on the LAN that answers our probes can still take
+  a name: mDNS has no authentication.)
 - A server without an IDE disk (SCSI, VirtIO or SATA disks, a q35
   machine) looked healthy while C: was in memory. The VM screen and the
   web admin say so now (`tools/test_vm.py`, `nodisk_boot`).
+- Text someone typed could make kernel log lines of its own: a line
+  break in a sign-in name (SSH, the web admin), in a web server request
+  path (`%0A`) or in a file path in an `[acc] access denied` line forged
+  events such as `[auth] ... accepted` in the Log Center. Every `%s` of
+  `kprintf` now shows control characters as `?`, and so does a
+  program's output (`SYS_WRITE`); a line another writer began is ended
+  before the next writer's text; a program an account started has
+  `[app <name>]` in front of each of its lines; and a line longer than
+  1000 bytes goes on in a new one (before, a line longer than the
+  reader's 32 KiB buffer stalled the Log Center until 64 KiB more had
+  been written, which pushed out everything logged in between). The ring
+  is `klog.c` now; `tools/test_klog.c` compiles it on the host (21
+  checks, ASan/UBSan), `tools/test_webadmin.py` and `tools/test_vm.py`
+  sign in with a line break in the name.
+- The guest agent: a second `guest-fsfreeze-freeze` asked for the disk's
+  sizes, whose lock the first freeze held. The agent hung, and with it
+  the 60 s thaw, so C: stayed frozen until the power went off (a backup
+  retrying after a lost thaw would do it). It is refused now, as qemu-ga
+  refuses it, and the thaw's test-and-clear is atomic (the agent's thaw
+  and the shutdown's could both unlock).
+- The time client (older than v5.5) took any UDP packet to its port as
+  the time: anyone on the network could set the clock. It now takes only
+  an answer from the server it asked (address and port) that carries
+  the random transmit time it sent (RFC 4330 §5), and not stratum 0.
+  The `net` suite's time server sends two forged answers first.
+- A copy in the Terminal held the shell lock until it was done: a
+  Standard user copying a big file over SSH held up the web admin's
+  buttons and settings, the serial console, the desktop's Terminal and
+  even the `kill` that could stop it. The copy itself runs without the
+  lock now (its buffer is its own), and counts in 64 bits (a copy over
+  2 GiB overflowed an `int`).
+- The web admin: the sign-in cookie's name carries a random tag made at
+  each start, and every value of it in a request is tried (a page on
+  another port of the same host, whose cookies browsers do not keep
+  apart, could set one with a longer path that the browser sends first:
+  the Administrator looked signed out; and two servers reached through
+  one address, as port forwards on 127.0.0.1, signed each other out).
+  The Cookie line is read whole (it was cut at 511 bytes). The Origin
+  check compares the port too. The web Terminal wipes the window only for
+  `cls` and `clear`: a file shown with `type` that held a "clear screen"
+  escape wiped it, and escape codes are dropped now. User & Group's
+  Delete read its "Also delete its folder" box after the dialog had
+  closed, so the folder always stayed (`tools/server_ui_check.js` checks
+  both).
 
 **Known limits.** Update files are not signed (the SHA-256 finds damage,
 not the author). One disk and one volume: extra virtual disks are not
@@ -1349,4 +1406,5 @@ used. IDE only, 28-bit addresses: C: up to 128 GiB. A grow carries up to
 Tested under QEMU with the devices `versions/server-v5.5/proxmox.md` sets up
 (i440fx, an IDE disk, a VirtIO network card, the guest agent's
 virtio-serial), not on a Proxmox host; the web admin is tested in
-Chromium only.
+Chromium only. SSH serves one command at a time in one process: a long
+command from one user delays the other SSH sessions.

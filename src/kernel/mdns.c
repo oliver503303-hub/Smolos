@@ -10,6 +10,15 @@
 // (per RFC 6762 §6), legacy unicast queries (from a port other than 5353)
 // get a unicast answer with the question repeated.
 //
+// Conflicts (RFC 6762 §8.2, §9): an answer from another computer for our
+// name while we use it makes us probe the same name again; only an answer
+// to that probe gives the name up (before v5.5 one forged packet renamed
+// the server). Two computers probing for one name at once: the one whose
+// address is lexicographically later goes on, the other waits a second
+// and probes again. After 15 conflicts in 10 seconds probes are 5
+// seconds apart (§8.1). UDP port 5353 is the kernel's (sys_bind refuses
+// it to programs).
+//
 // Only questions for our own name are answered: nothing is ever sent for
 // other names, and answers other computers send are only read for our
 // name (to notice a conflict). Only packets from this link count (RFC
@@ -34,8 +43,12 @@ enum { M_OFF, M_PROBE, M_ANNOUNCE, M_RUN };
 static volatile int g_state;
 static int g_step;
 static uint64_t g_next;
-static volatile int g_conflict;
+static volatile int g_conflict;       // another computer answered for our name
+static volatile int g_defer;          // another computer probing for it at the same time wins the tie-break
 static uint32_t g_announced_ip;
+static uint64_t g_conflict_t[15];     // when the last 15 conflicts were (RFC 6762 §8.1)
+static int g_conflict_i;
+static int g_port_warned;
 static uint64_t g_last_answer;
 static uint64_t g_uni_sec;
 static int g_uni_n;
@@ -216,9 +229,26 @@ static void rx(uint32_t src_ip, uint16_t sport, const uint8_t *p, uint32_t len, 
             if (qc & 0x8000) unicast = 1;
         }
     }
-    // a probe from someone else for our name while we probe too: they may
-    // have it first (simplified tie-break: the lower address keeps probing)
-    if (want && ns && g_state == M_PROBE && src_ip < net_local_ip()) g_conflict = 1;
+    // a probe from someone else for our name while we probe too (RFC 6762
+    // §8.2): the address it proposes (its authority record) against ours;
+    // the lexicographically later one goes on, the other waits a second
+    // and probes again
+    if (want && ns && g_state == M_PROBE) {
+        for (uint32_t i = 0; i < an + ns && i < 32; i++) {
+            int ours = name_is_ours(p, len, &off);
+            if (ours < 0 || off + 10 > len) return;
+            uint16_t type = (uint16_t)((p[off] << 8) | p[off + 1]);
+            uint16_t rdlen = (uint16_t)((p[off + 8] << 8) | p[off + 9]);
+            off += 10;
+            if (off + rdlen > len) return;
+            if (i >= an && ours == 1 && type == 1 && rdlen == 4) {
+                uint32_t a = ((uint32_t)p[off] << 24) | ((uint32_t)p[off + 1] << 16) | ((uint32_t)p[off + 2] << 8) | p[off + 3];
+                if (a > net_local_ip()) g_defer = 1;
+            }
+            off += rdlen;
+        }
+        return;
+    }
     if (!want || g_state != M_RUN) return;
     if (sport != MDNS_PORT) { if (unicast_ok()) send_answer(src_ip, sport, id, 1); return; }   // legacy unicast resolver
     if (unicast) { if (unicast_ok()) send_answer(src_ip, MDNS_PORT, 0, 0); return; }
@@ -234,6 +264,59 @@ static void start_probe(void) {
     g_next = pit_ticks() + 25 + rand32() % 25;               // 250-500 ms, then every 250 ms
 }
 
+// RFC 6762 §8.1: after 15 conflicts in 10 seconds, 5 seconds between probes
+static int conflict_flood(uint64_t now) {
+    g_conflict_t[g_conflict_i] = now;
+    g_conflict_i = (g_conflict_i + 1) % 15;
+    uint64_t oldest = g_conflict_t[g_conflict_i];            // the 15th most recent
+    return oldest && now - oldest < 1000;
+}
+
+// One round of the responder (every 50 ms): probe, announce, and conflicts.
+static void step(void) {
+    uint32_t ip = net_local_ip();
+    if (!ip) { g_state = M_OFF; return; }
+    if (g_state == M_OFF || (g_state == M_RUN && ip != g_announced_ip)) start_probe();
+    uint64_t now = pit_ticks();
+    if (g_conflict) {
+        // answered while we probe: the name is someone else's. Answered
+        // while we use it: probe the same name again (§9); it is given up
+        // only if that probe is answered too
+        int taken = g_state == M_PROBE;
+        int slow = conflict_flood(now);
+        if (taken) {
+            kprintf("[mdns] another computer uses %s\n", g_name);
+            g_suffix = g_suffix ? g_suffix + 1 : 2;
+            if (g_suffix > 99) g_suffix = 2;
+        } else {
+            kprintf("[mdns] another computer answered for %s: checking the name again\n", g_name);
+        }
+        start_probe();
+        g_defer = 0;
+        if (slow) g_next = now + 500;
+        return;
+    }
+    if (g_defer) {                                           // lost a tie-break: probe again in a second
+        g_defer = 0;
+        start_probe();
+        g_next = now + 100;
+        return;
+    }
+    if (now < g_next) return;
+    if (g_state == M_PROBE) {
+        if (g_step < 3) { send_probe(); g_step++; g_next = now + 25; }
+        else { g_state = M_ANNOUNCE; g_step = 0; g_next = now; }
+    } else if (g_state == M_ANNOUNCE) {
+        send_answer(0, MDNS_PORT, 0, 0);
+        if (++g_step >= 2) {
+            g_state = M_RUN; g_announced_ip = ip;
+            char ips[20]; net_ip_str(ip, ips, sizeof(ips));
+            kprintf("[mdns] answering %s -> %s\n", g_name, ips);
+        }
+        g_next = now + 100;
+    }
+}
+
 static void mdns_task(void *arg) {
     (void)arg;
     for (;;) {
@@ -244,33 +327,14 @@ static void mdns_task(void *arg) {
             continue;
         }
         if (!g_registered) {
-            if (udp_register(MDNS_PORT, rx, 0) < 0) { task_sleep_ms(2000); continue; }
+            if (udp_register(MDNS_PORT, rx, 0) < 0) {
+                if (!g_port_warned) { g_port_warned = 1; kprintf("[mdns] UDP port 5353 is in use: .local names are not answered\n"); }
+                task_sleep_ms(2000);
+                continue;
+            }
             g_registered = 1;
         }
-        uint32_t ip = net_local_ip();
-        if (!ip) { g_state = M_OFF; continue; }
-        if (g_state == M_OFF || (g_state == M_RUN && ip != g_announced_ip)) start_probe();
-        uint64_t now = pit_ticks();
-        if (g_conflict) {
-            kprintf("[mdns] another computer uses %s\n", g_name);
-            g_suffix = g_suffix ? g_suffix + 1 : 2;
-            if (g_suffix > 99) g_suffix = 2;
-            start_probe();
-            continue;
-        }
-        if (now < g_next) continue;
-        if (g_state == M_PROBE) {
-            if (g_step < 3) { send_probe(); g_step++; g_next = now + 25; }
-            else { g_state = M_ANNOUNCE; g_step = 0; g_next = now; }
-        } else if (g_state == M_ANNOUNCE) {
-            send_answer(0, MDNS_PORT, 0, 0);
-            if (++g_step >= 2) {
-                g_state = M_RUN; g_announced_ip = ip;
-                char ips[20]; net_ip_str(ip, ips, sizeof(ips));
-                kprintf("[mdns] answering %s -> %s\n", g_name, ips);
-            }
-            g_next = now + 100;
-        }
+        step();
     }
 }
 

@@ -108,6 +108,7 @@ DESKTOP_C := $(SRC)/kernel/wm.c \
              $(SRC)/kernel/session.c \
              $(SRC)/kernel/logon.c \
              $(SRC)/kernel/sysstat.c \
+             $(SRC)/kernel/klog.c \
              $(SRC)/kernel/netcfg.c \
              $(SRC)/kernel/mdns.c \
              $(SRC)/kernel/shutdown.c \

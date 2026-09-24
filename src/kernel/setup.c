@@ -550,7 +550,11 @@ void setup_run(const boot_info_t *bi) {
     // A disk that already carries SmolOS: give the user the choice XP
     // gave ("Press any key to boot from CD"), defaulting to the disk.
     if (d.present && d.has_boot && d.has_smolfs) {
+#ifdef PIHOLE_BUILD
         screen("Any key=Run Setup   (starting SmolOS from the hard disk otherwise)");
+#else
+        screen("Any key=Run Setup   (else SmolOS starts from the hard disk)");   // v5.5: fits the bar (64 columns)
+#endif
         para(2, 3, g_cols - 4, "SmolOS is already installed on this computer's hard disk.", COL_TXT);
         int r = para(2, 5, g_cols - 4, "Press any key to run Setup (reinstall or repair). Otherwise "
                      "SmolOS starts from the hard disk in 10 seconds.", COL_TXT);

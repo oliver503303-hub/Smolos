@@ -497,7 +497,7 @@ answers, the plan, and a status table saying what differs from it).
   `ui_assets.c` (gzip) by `tools/gen_webui.py` — commit the generated
   file with the UI change.
 - **Kernel pieces**: `SYS_ACCOUNT` 69, `SYS_STATS` 70, `SYS_KLOG` 71;
-  the kernel log ring (`sysstat.c`); `netcfg.c` + `mdns.c` + the
+  the kernel log ring (`klog.c`); `netcfg.c` + `mdns.c` + the
   fixed/fallback address in `net_proto.c`; `shutdown.c` (clean
   shutdown); `acpi.c` (FADT, power button on the SCI); `qga.c` (QEMU
   guest agent: a *polled* legacy virtio-console with the multiport
@@ -514,11 +514,14 @@ answers, the plan, and a status table saying what differs from it).
   layout in `update_fmt.h`. The kernel checks everything a boot checks
   (kernel header CRC, pack CRCs, sizes against the disk layout) before
   writing; the web admin keeps the upload at `C:\system\update.sup`.
-- **Tests**: host — `tools/test_webadmin.sh` (136 API checks + an HTTP
+- **Tests**: host — `tools/test_webadmin.sh` (149 API checks + an HTTP
   fuzzer, ASan/UBSan; `tools/daemon_host.c` has stand-ins for the
   kernel commands the web admin runs, including the real update
-  checker), `tools/test_printf.c`, `tools/test_update.c`; QEMU suites
-  `server` (Chromium: `tools/server_ui_check.js`, 58 checks, 31
+  checker), `tools/test_printf.c`, `tools/test_update.c`,
+  `tools/fuzz_mdns.c` (the real mDNS responder: 2 000 000 packets, 77
+  checks), `tools/test_klog.c` (the kernel log ring: forged lines, long
+  lines, control characters); QEMU suites
+  `server` (Chromium: `tools/server_ui_check.js`, 64 checks, 34
   screenshots), `vm` (`tools/test_vm.py`: guest agent, agent off, power
   button, serial console, no serial port, an update installed through
   the web admin, an install from the Server CD), `lan`
@@ -529,7 +532,7 @@ answers, the plan, and a status table saying what differs from it).
   SSH) and `python3 tools/test_grow.py build/smolos.img OUT desktop`
   (`disk grow` over SSH, no grow by itself) run them there (suites
   `vmdesk`, `growdesk`); suite `upgrade` (`tools/test_upgrade.py`)
-  repairs versions/v5.4's disk with the new CD. 26 suites in all.
+  repairs versions/v5.4's disk with the new CD. 25 suites in all.
   `tools/qemu_drive.py` gained
   `serial_sock=` (COM1 on a unix socket, output still in serial.log),
   `serial_none=`, and the script verbs `qmp` and `waitexit`.

@@ -21,11 +21,22 @@ static int g_tz_min;                     // v5.5: the time zone (minutes east of
 void ntp_set_tz(int minutes) { g_tz_min = minutes; }
 int  ntp_tz(void) { return g_tz_min; }
 
+// v5.5: only the server we asked, answering our own request: the reply
+// must come from its address and port and carry, as its originate time,
+// the random transmit time we sent (RFC 4330 section 5). Before, any
+// packet to our port set the clock.
+static volatile uint32_t g_want_ip;
+static volatile uint16_t g_want_port;
+static uint8_t g_nonce[8];
+
 static void ntp_cb(uint32_t src_ip, uint16_t sport, const uint8_t *body, uint32_t len, void *user) {
-    (void)src_ip; (void)sport; (void)user;
+    (void)user;
     if (len < 48) return;
+    if (src_ip != g_want_ip || sport != g_want_port) return;         // not the server we asked
+    if (memcmp(body + 24, g_nonce, 8)) return;                        // not an answer to our request
     if ((body[0] & 0x07) != 4 && (body[0] & 0x07) != 2) return;      // server / symmetric passive mode only
     if (((body[0] >> 6) & 3) == 3) return;                            // clock not synchronised
+    if (body[1] == 0) return;                                         // stratum 0: a "kiss-o'-death", no time
     uint32_t secs = ((uint32_t)body[40] << 24) | ((uint32_t)body[41] << 16) | ((uint32_t)body[42] << 8) | body[43];
     if (secs < NTP_EPOCH_OFFSET + 1600000000ULL - NTP_EPOCH_OFFSET) return;
     g_reply_unix = (uint64_t)secs - NTP_EPOCH_OFFSET;
@@ -51,10 +62,13 @@ static int do_sync(void) {
         if (r == -1 || pit_ticks() > dl) { ksnprintf(g_status, sizeof(g_status), "on: cannot resolve %s", host); return -1; }
         task_sleep_ms(50);
     }
+    rand_bytes(g_nonce, sizeof(g_nonce));                              // our transmit time: the server sends it back
+    g_want_ip = ip; g_want_port = port;
     g_client_port = (uint16_t)(50123 + (rand32() % 1000));
     if (udp_register(g_client_port, ntp_cb, 0) < 0) { ksnprintf(g_status, sizeof(g_status), "on: no UDP port"); return -1; }
     uint8_t pkt[48]; memset(pkt, 0, sizeof(pkt));
     pkt[0] = 0x23;                                                     // LI 0, VN 4, mode 3 (client)
+    memcpy(pkt + 40, g_nonce, 8);
     g_reply_ok = 0;
     int sent = 0;
     for (int attempt = 0; attempt < 3 && !g_reply_ok; attempt++) {

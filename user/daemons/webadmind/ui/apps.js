@@ -167,12 +167,13 @@ CP_PAGES.users = async (m) => {
   };
   const del = async () => {
     if (!need()) return;
+    // (keep the box itself: the dialog is gone from the page when it answers)
+    const tree = h('input#deltree', { type: 'checkbox' });
     const v = await dialog('Delete ' + sel + '?', h('div', h('p', { style: 'margin-top:0' }, 'The account can no longer sign in anywhere.'),
-      h('label.check', h('input#deltree', { type: 'checkbox' }), `Also delete its folder C:\\Users\\${sel}`)),
+      h('label.check', tree, `Also delete its folder C:\\Users\\${sel}`)),
       [{ label: 'Cancel', value: null }, { label: 'Delete', value: 'go', danger: true }]);
     if (v !== 'go') return;
-    const tree = document.getElementById('deltree');
-    run({ op: 'remove', name: sel, delete_files: tree && tree.checked ? 1 : 0 }, 'The account was deleted.');
+    run({ op: 'remove', name: sel, delete_files: tree.checked ? 1 : 0 }, 'The account was deleted.');
     sel = null;
   };
   toolbar.append(h('button.btn.primary.small', { type: 'button', onclick: create }, 'Create'), h('button.btn.small', { type: 'button', onclick: edit }, 'Edit'),
@@ -661,8 +662,10 @@ APPS.terminal = {
       inp.disabled = true;
       try {
         const r = await api('shell', { line, cwd });
-        let text = r.out || '';
-        if (text.includes('\x1b[2J')) { out.innerHTML = ''; text = text.replace(/\x1b\[2J\x1b\[H/g, ''); }
+        // only cls / clear wipe the window: a file's text (type) cannot, and
+        // other control characters are dropped, not shown
+        if (/^\s*(cls|clear)\s*$/i.test(line)) out.innerHTML = '';
+        const text = (r.out || '').replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, '').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
         if (text.trim()) print(text.replace(/\n$/, ''));
         cwd = r.cwd || cwd;
         setPrompt();

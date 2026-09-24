@@ -608,11 +608,22 @@ static int conn_open(hconn_t *c, int cid) {
     return 0;
 }
 
+// what a visitor sent, for the kernel log: a line break (%0A in the path)
+// must not start a log line of its own that looks like another event (v5.5)
+static void log_safe(char *out, size_t cap, const char *in) {
+    size_t k = 0;
+    for (; *in && k + 1 < cap; in++) out[k++] = ((unsigned char)*in < 0x20 || *in == 0x7F) ? '?' : *in;
+    out[k] = 0;
+}
+
 // The response is out: log it, then wait for the next request or close.
 static void finish(hrun_t *run, hconn_t *c) {
     log_request(c->ip, c->method, c->path, c->status, c->bytes);
-    if (c->status >= 400 || c->status == 0) kprintf("[httpd] %s %s -> %d\n", c->method, c->path, c->status);
-    else kprintf("[httpd] %s %s -> %d (%lu B)\n", c->method, c->path, c->status, (unsigned long)c->bytes);
+    char m[8], pth[200];
+    log_safe(m, sizeof(m), c->method);
+    log_safe(pth, sizeof(pth), c->path);
+    if (c->status >= 400 || c->status == 0) kprintf("[httpd] %s %s -> %d\n", m, pth, c->status);
+    else kprintf("[httpd] %s %s -> %d (%lu B)\n", m, pth, c->status, (unsigned long)c->bytes);
     if (c->fh >= 0) { vfs_close(c->fh); c->fh = -1; }
     if (c->gen) { kfree(c->gen); c->gen = 0; }
     c->out_n = c->out_off = 0;

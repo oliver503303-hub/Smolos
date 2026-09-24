@@ -25,7 +25,7 @@
 #include "smolos/version.h"
 
 extern int system_shutdown(int reboot);                 // shutdown.c (v5.5)
-extern int64_t klog_read(uint64_t *pos, char *out, uint64_t cap);   // sysstat.c
+extern int64_t klog_read(uint64_t *pos, char *out, uint64_t cap);   // klog.c
 #ifdef SERVER_BUILD
 #define EDITION_NAME "Server"
 #else
@@ -56,8 +56,24 @@ void cmd_out(cmd_ctx_t *c, const char *text) {
 static int t_path(cmd_ctx_t *c, const char *arg, char *canon) {
     return vfs_normalize(c->cwd[0] ? c->cwd : "/", arg, canon, VFS_PATH_MAX);
 }
+// Commands run one at a time (some keep big buffers in statics).
+static volatile int g_cmd_locked;
+static void cmd_lock(void) {
+    for (;;) {
+        uint64_t fl = irq_save_cli();
+        if (!g_cmd_locked) { g_cmd_locked = 1; irq_restore(fl); return; }
+        irq_restore(fl);
+        sched_yield();
+    }
+}
+static void cmd_unlock(void) { g_cmd_locked = 0; }
+
 // Streaming copy through the VFS (any size). Returns bytes or -errno.
-static int t_copy(const char *from, const char *to) {
+// v5.5: the copy itself runs without the shell lock (its buffer is its
+// own): a Standard user copying a big file held up every other shell
+// before, the web admin's power buttons and settings, the serial
+// console, the desktop's Terminal, even the "kill" that could stop it.
+static int64_t t_copy(const char *from, const char *to) {
     vfs_stat_t st;
     if (vfs_stat(from, &st) < 0) return -VFS_ENOENT;
     if (st.is_dir) return -VFS_EISDIR;
@@ -69,20 +85,25 @@ static int t_copy(const char *from, const char *to) {
         const char *base = from; for (const char *p = from; *p; p++) if (*p == '/') base = p + 1;
         ksnprintf(dst, sizeof(dst), "%s%s%s", to, strcmp(to, "/") ? "/" : "", base);
     }
+    uint8_t *buf = (uint8_t *)kmalloc(8192);
+    if (!buf) return -VFS_ENOMEM;
     int in = vfs_open(from, VFS_O_RDONLY);
-    if (in < 0) return in;
+    if (in < 0) { kfree(buf); return in; }
     int out = vfs_open(dst, VFS_O_WRONLY | VFS_O_CREAT | VFS_O_TRUNC);
-    if (out < 0) { vfs_close(in); return out; }
-    static uint8_t buf[8192]; int total = 0, rc = 0;
+    if (out < 0) { vfs_close(in); kfree(buf); return out; }
+    int64_t total = 0, rc = 0;
+    cmd_unlock();
     for (;;) {
-        int64_t n = vfs_read(in, buf, sizeof(buf));
-        if (n < 0) { rc = (int)n; break; }
+        int64_t n = vfs_read(in, buf, 8192);
+        if (n < 0) { rc = n; break; }
         if (n == 0) break;
         int64_t w = vfs_write(out, buf, (uint64_t)n);
-        if (w != n) { rc = w < 0 ? (int)w : -VFS_ENOSPC; break; }
-        total += (int)n;
+        if (w != n) { rc = w < 0 ? w : -VFS_ENOSPC; break; }
+        total += n;
     }
+    cmd_lock();
     vfs_close(in); vfs_close(out);
+    kfree(buf);
     return rc < 0 ? rc : total;
 }
 
@@ -307,9 +328,9 @@ static void run_locked(cmd_ctx_t *c, char *line) {
     } else if ((!strcmp(argv[0], "cp") || !strcmp(argv[0], "copy")) && argc >= 3) {
         char a[VFS_PATH_MAX], b[VFS_PATH_MAX];
         if (t_path(c, argv[1], a) < 0 || t_path(c, argv[2], b) < 0) { cmd_out(c, "bad path"); return; }
-        int r = t_copy(a, b);
-        if (r < 0) cmd_out(c, vfs_strerror(r));
-        else { char m[64]; ksnprintf(m, sizeof(m), "copied %d bytes", r); cmd_out(c, m); }
+        int64_t r = t_copy(a, b);
+        if (r < 0) cmd_out(c, vfs_strerror((int)r));
+        else { char m[64]; ksnprintf(m, sizeof(m), "copied %lu bytes", (unsigned long)r); cmd_out(c, m); }
     } else if ((!strcmp(argv[0], "mv") || !strcmp(argv[0], "ren") || !strcmp(argv[0], "move")) && argc >= 3) {
         char a[VFS_PATH_MAX], b[VFS_PATH_MAX];
         if (t_path(c, argv[1], a) < 0 || t_path(c, argv[2], b) < 0) { cmd_out(c, "bad path"); return; }
@@ -645,16 +666,9 @@ static void run_locked(cmd_ctx_t *c, char *line) {
 }
 
 
-static volatile int g_cmd_locked;
-
 void cmd_run(cmd_ctx_t *c, char *line) {
-    for (;;) {
-        uint64_t fl = irq_save_cli();
-        if (!g_cmd_locked) { g_cmd_locked = 1; irq_restore(fl); break; }
-        irq_restore(fl);
-        sched_yield();
-    }
+    cmd_lock();
     if (!c->cwd[0]) strcpy(c->cwd, "/");
     run_locked(c, line);
-    g_cmd_locked = 0;
+    cmd_unlock();
 }

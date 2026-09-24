@@ -127,6 +127,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await sleep(500);
   await snap(page, 'cp-network');
   ok('Network shows the address', await page.isVisible('.win >> text=10.0.2.15'));
+  await page.click('.win .side button:has-text("File Services")');
+  await page.waitForSelector('.win h2:has-text("File Services")');
+  await sleep(400);
+  await snap(page, 'cp-file-services');
   await page.click('.win .side button:has-text("User & Group")');
   await page.waitForSelector('.win table.grid >> text=Oliver');
   await page.click('.win button:has-text("Create")');
@@ -138,6 +142,25 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   ok('User & Group created the account anna', true);
   await sleep(500);
   await snap(page, 'cp-users');
+  // v5.5: Delete with "Also delete its folder" ticked removes C:\Users\<name>
+  // (the box was read after the dialog had left the page: always "no")
+  await page.click('.win button:has-text("Create")');
+  await page.fill('.dialog input[name=name]', 'temp');
+  await page.fill('.dialog input[name=password]', 'temp-pass-123');
+  await page.fill('.dialog input[name=confirm]', 'temp-pass-123');
+  await page.click('.dialog button:has-text("Create")');
+  await page.waitForSelector('.win table.grid >> text=temp', { timeout: 30000 });
+  await page.evaluate(() => api('files', { op: 'mkdir', path: '/Users', name: 'temp' }).catch(() => 0));
+  const homes = () => page.evaluate(async () => (await api('files?path=' + encodeURIComponent('/Users'))).entries.map(e => e[0]));
+  const before = await homes();
+  await page.click('.win table.grid >> text=temp');
+  await page.click('.win button.danger:has-text("Delete")');
+  await page.check('.dialog #deltree');
+  await page.click('.dialog button:has-text("Delete")');
+  await page.waitForFunction(() => !/\btemp\b/.test((document.querySelector('.win table.grid') || {}).textContent || ''), null, { timeout: 30000 });
+  await sleep(500);
+  const after = await homes();
+  ok('Delete with "Also delete its folder" removes C:\\Users\\temp', before.includes('temp') && !after.includes('temp'), JSON.stringify([before, after]));
   await page.click('.win .side button:has-text("Info Center")');
   await page.waitForSelector('.win h2:has-text("Info Center")');
   await sleep(800);
@@ -154,12 +177,16 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await snap(page, 'cp-regional');
   await page.click('.win .side button:has-text("Login Portal")');
   await page.waitForSelector('.win h2:has-text("Login Portal")');
+  await sleep(400);
+  await snap(page, 'cp-login-portal');
   await page.click('.win .side button:has-text("Hardware & Power")');
   await page.waitForSelector('.win h2:has-text("Hardware & Power")');
   await sleep(400);
   await snap(page, 'cp-power');
   await page.click('.win .side button:has-text("Web Station")');
   await page.waitForSelector('.win h2:has-text("Web Station")');
+  await sleep(400);
+  await snap(page, 'cp-web-station');
   await page.click('.win .side button:has-text("Security")');
   await page.waitForSelector('.win h2:has-text("Security")');
   await sleep(400);
@@ -227,6 +254,24 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const tout = await page.textContent('.win .term .out');
   ok('Terminal: ver says SmolOS Server', /SmolOS Server v5\.5/.test(tout), tout.slice(0, 200));
   ok('Terminal: whoami is Oliver (Administrator)', /Oliver \(Administrator\)/.test(tout));
+  // v5.5: only cls clears the window: a file with a "clear screen" escape
+  // in it (shown with type) cannot wipe what is there or colour it
+  const upStatus = await page.evaluate(async () => {
+    const r = await fetch('/webapi/upload?dir=' + encodeURIComponent('/Users/Oliver') + '&name=esc.txt&overwrite=1',
+      { method: 'POST', headers: { 'X-CSRF-Token': S.csrf, 'Content-Type': 'application/octet-stream' }, body: 'before\x1b[2J\x1b[Hafter\x1b[31m red\n' });
+    await r.text();                                   // (an answer left unread counts as a failed request at sign-out)
+    return r.status;
+  });
+  await page.fill(term, 'type esc.txt');
+  await page.press(term, 'Enter');
+  await sleep(1200);
+  const t2 = await page.textContent('.win .term .out');
+  ok('Terminal: a file\'s escape codes do not clear the window', upStatus === 200 && /SmolOS Server v5\.5/.test(t2) && /beforeafter red/.test(t2) && !/\x1b/.test(t2), t2.slice(-200));
+  await page.fill(term, 'cls');
+  await page.press(term, 'Enter');
+  await sleep(900);
+  const t3 = await page.textContent('.win .term .out');
+  ok('Terminal: cls clears it', !/SmolOS Server v5\.5/.test(t3) && !/before/.test(t3), t3.slice(0, 200));
   await closeTop();
 
   console.log('== Resource Monitor, Log Center, Package Center, Storage Manager, Help');

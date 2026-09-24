@@ -14,8 +14,13 @@
 //   - a query from outside our subnet gets no answer (RFC 6762 §11);
 //   - unicast answers are rate limited like multicast ones (a spoofed
 //     flood does not turn the server into a reflector);
-//   - every packet sent is a well-formed answer, at most 256 bytes;
-//   - long computer names and "-NN" suffixes still fit.
+//   - every packet sent is a well-formed answer (or one of our probes),
+//     at most 256 bytes;
+//   - long computer names and "-NN" suffixes still fit;
+//   - conflicts as RFC 6762 §8-9 says: an answer for our name while we
+//     use it only makes us probe it again, an answer to that probe gives
+//     it up ("-2"), the tie-break between two probes, and 5 s between
+//     probes after 15 conflicts in 10 s.
 //
 //   gcc -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
 //       -Iinclude -Isrc/kernel tools/fuzz_mdns.c -o build/fuzz_mdns
@@ -52,7 +57,12 @@ static uint8_t g_last[512]; static int g_last_len; static uint32_t g_last_to;
 static void check_answer(const void *data, uint16_t len) {
     const uint8_t *p = data;
     if (len > 256 || len < 12 + 2 + 10 + 4) { printf("FAIL: answer of %u bytes\n", len); g_bad++; return; }
-    if (!(p[2] & 0x80)) { printf("FAIL: an answer without the response bit\n"); g_bad++; }
+    if (!(p[2] & 0x80)) {
+        // one of our probes (the responder's rounds): one question, no
+        // answer, our proposed record in the authority section
+        if (p[5] != 1 || p[7] != 0 || p[9] != 1) { printf("FAIL: a query that is not a probe\n"); g_bad++; }
+        return;
+    }
     memcpy(g_last, data, len); g_last_len = len;
 }
 int net_send_udp(uint32_t dst_ip, uint16_t src_port, uint16_t dst_port, const void *data, uint16_t len) {
@@ -192,11 +202,85 @@ static void semantic_checks(void) {
     g_conflict = 0;
 }
 
+// an answer for smolos.local with address `a` (what another computer sends)
+static int build_answer(uint8_t *r, uint32_t a) {
+    int k = 12;
+    memset(r, 0, 12); r[2] = 0x84; r[7] = 1;
+    r[k++] = 6; memcpy(r + k, "smolos", 6); k += 6; r[k++] = 5; memcpy(r + k, "local", 5); k += 5; r[k++] = 0;
+    r[k++] = 0; r[k++] = 1; r[k++] = 0x80; r[k++] = 1; r[k++] = 0; r[k++] = 0; r[k++] = 0; r[k++] = 120; r[k++] = 0; r[k++] = 4;
+    r[k++] = (uint8_t)(a >> 24); r[k++] = (uint8_t)(a >> 16); r[k++] = (uint8_t)(a >> 8); r[k++] = (uint8_t)a;
+    return k;
+}
+// a probe for smolos.local proposing address `a` (question ANY/QU + authority A record)
+static int build_probe(uint8_t *r, uint32_t a) {
+    int k = 12;
+    memset(r, 0, 12); r[5] = 1; r[9] = 1;
+    r[k++] = 6; memcpy(r + k, "smolos", 6); k += 6; r[k++] = 5; memcpy(r + k, "local", 5); k += 5; r[k++] = 0;
+    r[k++] = 0; r[k++] = 255; r[k++] = 0x80; r[k++] = 1;
+    r[k++] = 0xC0; r[k++] = 12;                              // the same name, compressed
+    r[k++] = 0; r[k++] = 1; r[k++] = 0; r[k++] = 1; r[k++] = 0; r[k++] = 0; r[k++] = 0; r[k++] = 120; r[k++] = 0; r[k++] = 4;
+    r[k++] = (uint8_t)(a >> 24); r[k++] = (uint8_t)(a >> 16); r[k++] = (uint8_t)(a >> 8); r[k++] = (uint8_t)a;
+    return k;
+}
+// run the responder's rounds (50 ms each) until `state`, at most `rounds`
+static int run_until(int state, int rounds) {
+    for (int i = 0; i < rounds; i++) { g_ticks += 5; step(); if (g_state == state) return 1; }
+    return 0;
+}
+
+// v5.5: RFC 6762 §8.1, §8.2 and §9 (before, one forged answer renamed the server)
+static void conflict_checks(void) {
+    uint8_t r[128];
+    uint32_t lan = 0x0A000205u;
+    snprintf(g_computer, sizeof(g_computer), "SmolOS"); g_suffix = 0; g_state = M_OFF; g_conflict = g_defer = 0;
+    memset(g_conflict_t, 0, sizeof(g_conflict_t));
+    ok("a name nobody answers for is taken after probing and announcing", run_until(M_RUN, 100) && !strcmp(g_name, "smolos.local"));
+    int k = build_answer(r, 0x0A000263u);
+    deliver(lan, 5353, r, k);
+    step();
+    ok("an answer for our name while we use it: the same name is probed again", g_state == M_PROBE && !strcmp(g_name, "smolos.local"));
+    ok("nobody answers that probe: the name stays", run_until(M_RUN, 100) && !strcmp(g_name, "smolos.local"));
+    deliver(lan, 5353, r, k);
+    step();
+    g_ticks += 30; step();                                   // the first probe goes out
+    deliver(lan, 5353, r, k);                                 // ... and is answered
+    step();
+    ok("an answer to our probe: the name is taken, smolos-2.local is probed", g_state == M_PROBE && !strcmp(g_name, "smolos-2.local"));
+    ok("smolos-2.local is then used", run_until(M_RUN, 100) && !strcmp(g_name, "smolos-2.local"));
+    // two computers probing for one name at once
+    g_suffix = 0; g_state = M_OFF; step();
+    ok("probing smolos.local again", g_state == M_PROBE && !strcmp(g_name, "smolos.local"));
+    k = build_probe(r, 0x0A000201u);                          // 10.0.2.1 < 10.0.2.15: we win
+    deliver(0x0A000201u, 5353, r, k);
+    ok("a probe proposing an earlier address loses to ours (ignored)", !g_defer && !g_conflict);
+    k = build_probe(r, 0x0A0002F0u);                          // 10.0.2.240 > 10.0.2.15: they win
+    deliver(0x0A0002F0u, 5353, r, k);
+    ok("a probe proposing a later address wins the tie-break", g_defer == 1 && !g_conflict);
+    uint64_t t0 = g_ticks;
+    step();
+    ok("the loser waits a second and probes the same name again", g_state == M_PROBE && g_next >= t0 + 100 && !strcmp(g_name, "smolos.local"));
+    // a conflict storm: 15 in 10 s, then 5 s between probes
+    memset(g_conflict_t, 0, sizeof(g_conflict_t));
+    g_state = M_RUN;
+    int slowed = 0;
+    for (int i = 0; i < 16; i++) {
+        g_ticks += 20;
+        g_state = M_RUN; g_conflict = 1;
+        uint64_t t = g_ticks;
+        step();
+        if (g_next >= t + 500) slowed = i + 1;
+    }
+    ok("after 15 conflicts in 10 seconds the next probe waits 5 seconds", slowed >= 15);
+    g_suffix = 0; g_state = M_RUN; make_name();
+    memset(g_conflict_t, 0, sizeof(g_conflict_t));
+}
+
 int main(int argc, char **argv) {
     long iters = argc > 1 ? atol(argv[1]) : 1000000;
     if (argc > 2) { g_rng ^= (uint64_t)atoll(argv[2]) * 0x2545F4914F6CDD1Dull; srand((unsigned)atoi(argv[2])); }
     mdns_set_enabled(1);
     semantic_checks();
+    conflict_checks();
     // long names and suffixes still fit the answer
     static const char *const names[] = { "SmolOS", "a", "x-y-z", "----", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", "my server!", "" };
     for (int i = 0; i < 7; i++) {
@@ -245,7 +329,8 @@ int main(int argc, char **argv) {
         g_ticks += rn(200);
         uint32_t src = rn(4) ? 0x0A000200u + rn(256) : rand32();
         deliver(src, rn(2) ? 5353 : (uint16_t)rn(65536), pkt, len);
-        g_conflict = 0;
+        if (rn(8) == 0) step();                            // the responder's round with whatever that packet set
+        g_conflict = g_defer = 0;
         if (it && it % 200000 == 0) { fprintf(stderr, "fuzz_mdns %ld/%ld\n", it, iters); }
     }
     printf("fuzz_mdns: %ld checks passed, %ld failed; %ld packets, %ld answers sent (%ld unicast), %ld malformed answers\n",
