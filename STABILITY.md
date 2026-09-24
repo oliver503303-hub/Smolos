@@ -1319,7 +1319,8 @@ a power cut, right again after the next clean one).
   disk with the new CD and checks the guard; `tools/test_vm.py` starts
   an installed server with its CD left in. (Every other caller tests
   `< 0`.) The Pi-hole edition is frozen (the owner's decision) and keeps
-  the old test.
+  the old test. The status bar of Setup's "already installed" screen
+  was 68 columns wide on a 64-column screen; it is shorter now.
 
 **The owner's security check (v5.5).** The new network-facing code was
 read again for security problems: the web admin (request parsing,

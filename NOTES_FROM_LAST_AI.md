@@ -521,7 +521,7 @@ answers, the plan, and a status table saying what differs from it).
   `tools/fuzz_mdns.c` (the real mDNS responder: 2 000 000 packets, 77
   checks), `tools/test_klog.c` (the kernel log ring: forged lines, long
   lines, control characters); QEMU suites
-  `server` (Chromium: `tools/server_ui_check.js`, 58 checks, 31
+  `server` (Chromium: `tools/server_ui_check.js`, 64 checks, 34
   screenshots), `vm` (`tools/test_vm.py`: guest agent, agent off, power
   button, serial console, no serial port, an update installed through
   the web admin, an install from the Server CD), `lan`

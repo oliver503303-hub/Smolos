@@ -61,18 +61,13 @@ static int ustr_ok(const char *s, uint64_t max) {
     return 0;
 }
 
-#ifndef PIHOLE_BUILD
 void klog_prog(int pid, const char *tag, const char *s, uint64_t n);   // klog.c
 void serial_port_putc(char c);                                       // serial.c
-#endif
 
 static int64_t sys_write(int fd, const char *buf, uint64_t n) {
     (void)fd;
     if (n > 4096) n = 4096;
     if (!uok(buf, n)) return -1;
-#ifdef PIHOLE_BUILD
-    for (uint64_t i = 0; i < n; i++) serial_putc(buf[i]);
-#else
     // v5.5: control characters but tab and newline show as '?' (in the log
     // and on the port), and a program an account started is named in front
     // of its lines in the log (klog_prog): it cannot write lines that look
@@ -89,7 +84,6 @@ static int64_t sys_write(int fd, const char *buf, uint64_t n) {
         for (uint64_t i = 0; i < m; i++) if (k[i] != '\r') serial_port_putc(k[i]);
         off += m;
     }
-#endif
     return (int64_t)n;
 }
 

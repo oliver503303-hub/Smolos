@@ -163,6 +163,18 @@ static int header_clear(uint32_t at) {
 }
 
 // C: over [plba, plba+plen), the partition table, then the archive back
+// The record at off, whole inside the archive (64-bit sums: a size near
+// 4 GiB must not wrap past the check): 1 and its path length and size,
+// else 0. (The archive's SHA-256 was checked, so a bad record means a
+// bug; it is still never read past its end.)
+static int rec_at(const uint8_t *arch, uint32_t abytes, uint32_t off, uint32_t *pl, uint32_t *size) {
+    if ((uint64_t)off + REC_HDR > abytes) return 0;
+    const uint8_t *r = arch + off;
+    *pl = (uint32_t)r[1] | ((uint32_t)r[2] << 8);
+    *size = rd32(r + 7);
+    return *pl && *pl < VFS_PATH_MAX && (uint64_t)off + REC_HDR + *pl + *size <= abytes;
+}
+
 static int rebuild(const uint8_t *arch, uint32_t abytes, uint32_t plba, uint32_t plen) {
     kprintf("[storage] formatting C: over %u MiB\n", plen / 2048);
     if (vfs_remake_volume(plba, plen) < 0) { kprintf("[storage] formatting C: failed\n"); return -1; }
@@ -177,8 +189,8 @@ static int rebuild(const uint8_t *arch, uint32_t abytes, uint32_t plba, uint32_t
     // folders and files in the order they were listed (a folder before its contents)
     for (uint32_t off = 0; off < abytes && arch[off]; ) {
         const uint8_t *r = arch + off;
-        uint32_t pl = (uint32_t)r[1] | ((uint32_t)r[2] << 8), size = rd32(r + 7);
-        if (off + REC_HDR + pl + size > abytes || pl == 0 || pl >= VFS_PATH_MAX) return -1;
+        uint32_t pl, size;
+        if (!rec_at(arch, abytes, off, &pl, &size)) return -1;
         char path[VFS_PATH_MAX];
         memcpy(path, r + REC_HDR, pl); path[pl] = 0;
         int e;
@@ -192,7 +204,8 @@ static int rebuild(const uint8_t *arch, uint32_t abytes, uint32_t plba, uint32_t
     static uint8_t cmpbuf[64 * 1024];
     for (uint32_t off = 0; off < abytes && arch[off]; ) {
         const uint8_t *r = arch + off;
-        uint32_t pl = (uint32_t)r[1] | ((uint32_t)r[2] << 8), size = rd32(r + 7);
+        uint32_t pl, size;
+        if (!rec_at(arch, abytes, off, &pl, &size)) return -1;
         char path[VFS_PATH_MAX];
         memcpy(path, r + REC_HDR, pl); path[pl] = 0;
         if (r[0] == REC_FILE && size) {

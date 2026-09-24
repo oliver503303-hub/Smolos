@@ -259,6 +259,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const upStatus = await page.evaluate(async () => {
     const r = await fetch('/webapi/upload?dir=' + encodeURIComponent('/Users/Oliver') + '&name=esc.txt&overwrite=1',
       { method: 'POST', headers: { 'X-CSRF-Token': S.csrf, 'Content-Type': 'application/octet-stream' }, body: 'before\x1b[2J\x1b[Hafter\x1b[31m red\n' });
+    await r.text();                                   // (an answer left unread counts as a failed request at sign-out)
     return r.status;
   });
   await page.fill(term, 'type esc.txt');

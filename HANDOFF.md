@@ -19,8 +19,6 @@ tested (`STABILITY.md`, "v5.5").
 
 Small things noticed and left for later:
 
-- Setup's status bar on the "already installed" screen is cut off at
-  the right edge ("...from the hard disk otherw"), all editions.
 - Update files are not signed; a signing key and a check would be the
   next step if updates are ever downloaded instead of uploaded.
 - sshd serves every connection from one process: a long command in one
