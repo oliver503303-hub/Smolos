@@ -1470,7 +1470,12 @@ atomically; `rand_bytes` folds every core's ring into the pool under
 `rand`, so two cores never get the same bytes.
 The serial port has an owner flag, not a lock (a core waits a while for
 another core's line, then writes anyway): a slow or missing UART must
-not stop the other cores.
+not stop the other cores. Phase 7: a piece of kprintf text goes out with
+interrupts off while the port takes each byte at once (`serial_write`,
+Server build), so a task switch on the same core cannot put another
+task's line inside it (the release run saw "listening on po[swap] off:
+... rt 80" and the test waiting for that line timed out). A port that is
+not ready is waited for with interrupts on again, as before.
 
 **The scheduler's lock crosses a switch.** `g_sched` is held from the
 pick through `task_switch`; the task switched to lets go of it
