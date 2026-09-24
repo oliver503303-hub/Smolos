@@ -104,6 +104,7 @@ typedef struct {
     uint32_t procs, tasks, tcp_conns, tcp_listen;
     uint32_t ip, mask, gateway, dns, addr_source, link_up, desktop, edition;
     uint32_t vol_on_disk;                   // 0: C: is a RAM disk (no IDE disk found)
+    uint32_t cores;                         // v5.6: cores running
     uint64_t boot_unix;
     char     cpu[48];
 } plat_stats_t;

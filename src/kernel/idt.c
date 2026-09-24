@@ -61,3 +61,8 @@ void idt_init(void) {
     idt_load((uint64_t)&g_idt_ptr);
     kprintf("[idt] 256 vectors installed (#DF on IST1)\n");
 }
+
+// v5.6: another core uses the same table
+void idt_load_cpu(void) {
+    idt_load((uint64_t)&g_idt_ptr);
+}

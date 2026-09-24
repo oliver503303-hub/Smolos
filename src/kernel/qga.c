@@ -329,7 +329,23 @@ static void answer(const char *req, int len) {
         sb_fmt(&s, "{\"return\": [{\"name\": \"C:\", \"mountpoint\": \"C:\\\\\", \"type\": \"vfat\", \"used-bytes\": %lu, \"total-bytes\": %lu, \"disk\": []}]}\n",
                (unsigned long)used, (unsigned long)total);
     } else if (!strcmp(cmd, "guest-get-vcpus")) {
+#ifdef SERVER_BUILD
+        // v5.6: every core the machine has; online = started (at most 8)
+        extern int smp_cores(void);
+        extern int smp_machine_cores(void);
+        int run = smp_cores(), all = smp_machine_cores();
+        if (all < run) all = run;
+        if (all > 64) all = 64;
+        sb_put(&s, "{\"return\": [");
+        for (int i = 0; i < all; i++) {
+            char e[96];
+            ksnprintf(e, sizeof(e), "%s{\"online\": %s, \"can-offline\": false, \"logical-id\": %d}", i ? ", " : "", i < run ? "true" : "false", i);
+            sb_put(&s, e);
+        }
+        sb_put(&s, "]}\n");
+#else
         sb_put(&s, "{\"return\": [{\"online\": true, \"can-offline\": false, \"logical-id\": 0}]}\n");
+#endif
     } else if (!strcmp(cmd, "guest-get-users")) {
         sb_put(&s, "{\"return\": []}\n");
     } else if (!strcmp(cmd, "guest-fsfreeze-status")) {

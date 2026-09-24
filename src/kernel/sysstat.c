@@ -52,6 +52,10 @@ void sysstat_fill(smol_stats_t *s) {
     s->desktop = setup_desktop_on ? (uint32_t)setup_desktop_on() : 1;
 #ifdef SERVER_BUILD
     s->edition = 1;
+    extern int smp_cores(void);
+    s->cores = (uint32_t)smp_cores();       // v5.6
+#else
+    s->cores = 1;
 #endif
     uint64_t now = rtc_unix_now(), up = s->ticks / 100;
     s->boot_unix = now > up ? now - up : 0;

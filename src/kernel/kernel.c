@@ -273,6 +273,13 @@ void kmain(boot_info_t *bi) {
     }
 #endif
 
+#ifdef SERVER_BUILD
+    // v5.6: the other cores (up to 8; C:\system\cpu.cfg). They sleep in
+    // this phase; with one core nothing changes (srv_smp.c)
+    extern void smp_init(void);
+    smp_init();
+#endif
+
     // Stand up the scheduler. The window manager owns the desktop and
     // dispatches input from now on; the legacy text shell is one app
     // among many (Terminal in the Programs menu).

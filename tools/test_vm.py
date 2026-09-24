@@ -196,6 +196,11 @@ def agent_boot(img, out):
            and fs[0].get('total-bytes', 0) > 0, 'guest-get-fsinfo shows C:', r)
         r = a.call('guest-get-vcpus')
         ok(r.get('return') and r['return'][0].get('online') is True, 'guest-get-vcpus', r)
+        if not DESKTOP:
+            # v5.6: every core of the VM, the ones started (at most 8) online
+            cpus = r.get('return') or []
+            ok(len(cpus) == vm.smp and sum(1 for c in cpus if c.get('online')) == min(vm.smp, 8),
+               'guest-get-vcpus lists the VM\'s %d cores, %d online' % (vm.smp, min(vm.smp, 8)), r)
         r = a.call('guest-get-users')
         ok(isinstance(r.get('return'), list), 'guest-get-users', r)
         # what a Proxmox backup does around its snapshot

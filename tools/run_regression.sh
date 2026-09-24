@@ -7,7 +7,7 @@
 # v5.6: the owner froze the Desktop Edition at v5.5 (and the Pi-hole
 # edition at pihole-v2.0): the default suites are the Server Edition's
 # (make BUILD=build-server SERVER=1):
-#   server srvweb vm lan grow srvprog srvmem8g srvnet srvboot  (srvsmp: from Phase 1)
+#   server srvweb vm lan grow srvprog srvmem8g srvnet srvboot srvsmp
 # The Desktop Edition's suites still run by name, against build/smolos.img:
 #   smoke libc proc fs kill mem8g install users net web https webpages
 #   vmdesk growdesk upgrade ssh sftp share account browser browser2 (and pihole)
@@ -34,7 +34,7 @@ SMP=${SMP:-1}
 export SMOLOS_SMP=$SMP
 MAXVMS=4
 [ "$SMP" -gt 2 ] && MAXVMS=2
-ALL="server srvweb vm lan grow srvprog srvmem8g srvnet srvboot"
+ALL="server srvweb vm lan grow srvprog srvmem8g srvnet srvboot srvsmp"
 SUITES=${*:-$ALL}
 IMG=$top/build/smolos.img
 ISO=$top/build/smolos.iso

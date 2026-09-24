@@ -270,7 +270,7 @@ CP_PAGES.info = async (m) => {
   const i = await api('info');
   const net = i.net || {}, svc = i.services || {};
   const pages = {
-    General: () => kvTable([['Server name', i.name], ['Product', 'SmolOS Server ' + i.version], ['CPU', i.cpu], ['Memory', fmtBytes(i.mem_total)],
+    General: () => kvTable([['Server name', i.name], ['Product', 'SmolOS Server ' + i.version], ['CPU', i.cpu], ['Cores in use', i.cores || 1], ['Memory', fmtBytes(i.mem_total)],
       ['Used memory', fmtBytes(i.mem_used)], ['Time', i.time], ['Up for', fmtUptime(i.uptime)], ['Programs running', i.procs], ['Kernel tasks', i.tasks],
       ['Accounts', i.accounts], ['Signed-in web sessions', i.sessions], ['Desktop on the server\'s screen', i.desktop ? 'On' : 'Off']]),
     Network: () => kvTable([['Status', net.status], ['Address', net.ip], ['Subnet mask', net.mask], ['Gateway', net.gateway], ['DNS server', net.dns],
