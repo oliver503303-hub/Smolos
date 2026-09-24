@@ -146,11 +146,13 @@ void mem_cmd(cmd_ctx_t *c, int argc, char **argv) {
     uint64_t total = pmm_total_frames(), free = pmm_free_count_frames(), cache = bcache_frames();
     mm_counts_t m;
     mm_counts(&m);
-    uint64_t used = free + cache + m.program_frames;
+    extern uint64_t vm_ram_frames(void);                   // VM Station (srv_vm.c)
+    uint64_t vms = vm_ram_frames();
+    uint64_t used = free + cache + m.program_frames + vms;
     uint64_t kern = total > used ? total - used : 0;
-    ksnprintf(b, sizeof(b), "memory: %lu MiB; free %lu MiB, disk cache %lu MiB, programs %lu MiB, kernel %lu MiB",
+    ksnprintf(b, sizeof(b), "memory: %lu MiB; free %lu MiB, disk cache %lu MiB, programs %lu MiB, virtual machines %lu MiB, kernel %lu MiB",
               (unsigned long)(total >> 8), (unsigned long)(free >> 8), (unsigned long)(cache >> 8),
-              (unsigned long)(m.program_frames >> 8), (unsigned long)(kern >> 8));
+              (unsigned long)(m.program_frames >> 8), (unsigned long)(vms >> 8), (unsigned long)(kern >> 8));
     cmd_out(c, b);
     ksnprintf(b, sizeof(b), "  promised to programs: %lu MiB of at most %lu MiB (memory and swap, less what the kernel keeps); refused %lu times",
               (unsigned long)(m.committed >> 8), (unsigned long)(m.commit_limit >> 8), (unsigned long)m.commit_refused);

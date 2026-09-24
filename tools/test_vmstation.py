@@ -152,12 +152,38 @@ def tiny(sh, name, timeout=60):
     return con, s.get('why', '')
 
 
+def no_svm(img, out):
+    """a CPU without AMD-V (QEMU's default model): VM Station says so and starts nothing"""
+    simg = os.path.join(out, 'nosvm.img')
+    shutil.copy(img, simg)
+    T.fatput(simg, '--users', 'Oliver:secret:admin', 'system/services.cfg:"icmp=1\\nwebadmin=1\\n"', 'system/cpu.cfg:"reserve=1\\n"')
+    sock = os.path.join(tempfile.mkdtemp(prefix='vn'), 'ttyS0.sock')
+    vm = VM(simg, os.path.join(out, 'nosvm'), serial_sock=sock, mem=1024, smp=3)
+    vm.start()
+    try:
+        t = Tty(sock)
+        vm.wait_serial(T.READY, 400)
+        sh = T.Shell(t, 'Oliver', 'secret')
+        p = kv(sh.run('vm probe', 60))
+        T.ok(p.get('svm') == 'no' and 'AMD-V' in p.get('svm_text', '') and p.get('probe') == 'failed',
+             'without AMD-V: vm probe says so (%s)' % p.get('svm_text'), p)
+        got = sh.run('vm create x mem=64', 60)
+        got2 = sh.run('vm start x', 60)
+        T.ok("created 'x'" in got and 'cannot run here' in got2, 'without AMD-V: a VM can be made but not started', (got, got2))
+        got = sh.run('vm tiny spin', 60)
+        T.ok('cannot run here' in got, 'without AMD-V: the test guest does not start either', got)
+        T.ok('deleted' in sh.run('vm delete x', 60) and 'SmolOS' in sh.run('ver'), 'the server goes on as before')
+    finally:
+        vm.stop()
+
+
 def main():
     img, out = sys.argv[1], sys.argv[2]
     quick = '--quick' in sys.argv
     adir = sys.argv[sys.argv.index('--alpine') + 1] if '--alpine' in sys.argv else os.path.join(HERE, '.cache', 'alpine')
     os.makedirs(out, exist_ok=True)
     files = {} if quick else alpine_files(adir)
+    no_svm(img, out)
     simg = os.path.join(out, 'vms.img')
     shutil.copy(img, simg)
     T.fatput(simg, '--users', 'Oliver:secret:admin', 'system/services.cfg:"icmp=1\\nwebadmin=1\\n"',

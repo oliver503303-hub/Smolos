@@ -33,7 +33,7 @@ import test_vmstation as VS  # noqa: E402
 from qemu_drive import VM  # noqa: E402
 from test_vm import Tty  # noqa: E402
 
-P_HTTP, P_WEB, P_FILES = 18650, 18081, 18090
+P_HTTP, P_HTTPS, P_WEB, P_FILES = 18650, 18651, 18081, 18090
 VM_IP = '10.0.2.16'           # slirp's DHCP hands out .15 (the server), then .16 (the VM)
 
 
@@ -119,8 +119,8 @@ def main():
              'system/cpu.cfg:"reserve=1\\n"', 'system/grow-c:"yes\\n"')
     os.truncate(simg, 2 << 30)
     sock = os.path.join(tempfile.mkdtemp(prefix='ct'), 'ttyS0.sock')
-    nic = ('user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:%d-:5000,hostfwd=tcp:127.0.0.1:%d-%s:8080'
-           % (P_HTTP, P_WEB, VM_IP))
+    nic = ('user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:%d-:5000,hostfwd=tcp:127.0.0.1:%d-:5001,hostfwd=tcp:127.0.0.1:%d-%s:8080'
+           % (P_HTTP, P_HTTPS, P_WEB, VM_IP))
     vm = VM(simg, os.path.join(out, 'vm'), serial_sock=sock, mem=3072, smp=4, extra=['-cpu', 'EPYC'], nic_spec=nic)
     vm.start()
     try:
@@ -204,6 +204,15 @@ def main():
             T.ok('Welcome to nginx' in page, 'the container answers on the VM\'s port 8080 (nginx\'s page)', page[:200])
             rc, o = ag.ask('ps', timeout=120)
             T.ok(rc == 0 and re.search(r'\|web\|nginx:alpine\|running\|', o) is not None, 'ps lists web, running', o)
+            node = shutil.which('node')
+            if node:                   # the web admin's Container Manager with the container running
+                root = subprocess.run(['npm', 'root', '-g'], stdout=subprocess.PIPE, text=True).stdout.strip()
+                r = subprocess.run([node, os.path.join(HERE, 'vm_ui_check.js'), out, 'https://127.0.0.1:%d' % P_HTTPS, 'Oliver', 'secret',
+                                    'containers', '--containers', 'web'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                   timeout=900, env=dict(os.environ, NODE_PATH=root))
+                open(os.path.join(out, 'ui.txt'), 'w').write(r.stdout)
+                T.ok(r.returncode == 0, 'the web admin: Container Manager lists web running, its images (%s)' % (r.stdout.strip().splitlines()[-1:] or [''])[0],
+                     [l for l in r.stdout.splitlines() if 'FAIL' in l][:5])
             rc, o = ag.ask('logs', ['web'], timeout=120)
             T.ok(rc == 0 and 'GET / HTTP' in o, 'logs web shows the request', o[-300:])
             rc, o = ag.ask('run', ['bad', '--privileged', '', ''], timeout=60)
@@ -228,7 +237,12 @@ def main():
                 T.ok(rc == 0, 'rmi nginx:alpine', o[-200:])
             open(os.path.join(out, 'console-2.txt'), 'w').write(VS.Console(sh, 'containers').poll())
         T.lines.append('INFO ' + sh.run('vm stat containers').strip().replace('\n', ' | '))
-        sh.run('vm stop containers', 60)
+        got = sh.run('vm shutdown containers', 60)
+        s = VS.wait_state(sh, 'containers', ('stopped',), 120)
+        T.ok('shutting down' in got and s.get('state') == 'stopped' and 'turned itself off' in s.get('why', ''),
+             'vm shutdown containers: its agent powers it off cleanly (%s)' % s.get('why'), (got, s.get('why')))
+        if s.get('state') != 'stopped':
+            sh.run('vm stop containers', 60)
         heap = sh.run('heap check', 60)
         T.ok(re.search(r'heap check: 0 fault', heap) is not None, 'the kernel heap is intact', heap)
         log = sh.log(3000) + vm.serial()

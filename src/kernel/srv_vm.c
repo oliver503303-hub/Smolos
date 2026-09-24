@@ -613,11 +613,11 @@ static void run(vm_t *V) {
 }
 
 // ---------------------------------------------------------------- disks
+// (on core 0: blk_notify moved there) one segment of a request
 void vm_blk_io(vm_t *V, int disk, int write, uint64_t off, uint64_t gpa, uint32_t len, int *err) {
     vm_disk_t *d = &V->disk[disk];
     *err = 0;
-    if (d->h < 0 || !vm_ram_ok(V, gpa, len)) { *err = 1; return; }
-    task_hop(0);                                         // the files are core 0's
+    if (d->h < 0 || !vm_ram_ok(V, gpa, len) || cpu_id() != 0) { *err = 1; return; }
     if (vfs_lseek(d->h, (int64_t)off, VFS_SEEK_SET) < 0) *err = 1;
     while (!*err && len) {
         uint64_t o = gpa & (VM_CHUNK - 1), k = VM_CHUNK - o < len ? VM_CHUNK - o : len;
@@ -625,7 +625,6 @@ void vm_blk_io(vm_t *V, int disk, int write, uint64_t off, uint64_t gpa, uint32_
         if ((write ? vfs_write(d->h, p, k) : vfs_read(d->h, p, k)) != (int64_t)k) *err = 1;
         gpa += k; len -= (uint32_t)k;
     }
-    task_hop(V->core);
 }
 
 // ---------------------------------------------------------------- the bridge
@@ -1077,6 +1076,7 @@ void ksha256_init(void *ctx);
 void ksha256_add(void *ctx, const void *p, size_t n);
 void ksha256_end(void *ctx, uint8_t out[32]);
 static uint64_t num(const char *s);
+static int ct_poweroff(vm_t *V);
 
 // a file's SHA-256 in hex; 0, or -1 when it cannot be read
 static int file_sha256(const char *path, char hex[65]) {
@@ -1410,6 +1410,12 @@ void vm_cmd(cmd_ctx_t *c, int argc, char **argv) {
     if (!V) { ksnprintf(b, sizeof(b), "no virtual machine called '%s' (vm list)", argv[2]); cmd_out(c, b); return; }
     if (!strcmp(sub, "show")) { show(c, V, ""); return; }
     if (!strcmp(sub, "start")) { start(c, V); return; }
+    if (!strcmp(sub, "shutdown")) {                      // Container Manager's VM: a clean power-off by its agent
+        if (!V->running) { cmd_out(c, "it is not running"); return; }
+        cmd_out(c, ct_poweroff(V) ? "shutting down: it stops by itself within a minute"
+                                  : "only Container Manager's VM can be shut down this way: stop it (vm stop NAME) or shut it down from its console");
+        return;
+    }
     if (!strcmp(sub, "stop")) {
         if (!V->running && !V->starting) { cmd_out(c, "it is not running"); return; }
         vm_stop_why(V, "stopped by an Administrator (like pulling the plug)");
@@ -1550,6 +1556,51 @@ static void boot_task(void *arg) {
     }
 }
 void vm_log_line(cmd_ctx_t *c, const char *text) { (void)c; kprintf("[vm] %s\n", text); }
+
+// the frames the running VMs' memory takes (`mem`, srv_mem.c)
+uint64_t vm_ram_frames(void) {
+    uint64_t n = 0;
+    for (int i = 0; i < VM_MAX; i++) if (g_vm[i]) n += (uint64_t)g_vm[i]->nchunks * (VM_CHUNK / PAGE_SIZE);
+    return n;
+}
+
+// Container Manager's VM powers itself off (its agent runs `poweroff`:
+// Docker stops the containers, the data disk is unmounted): 1 if asked
+static int ct_poweroff(vm_t *V) {
+    if (!V->running || strcmp(V->name, CT_NAME)) return 0;
+    static const char req[] = "1 poweroff\n";
+    vm_uart_t *u = &V->uart[1];
+    for (const char *q = req; *q; q++) { u->in[u->in_w % VM_IN] = *q; __atomic_add_fetch(&u->in_w, 1, __ATOMIC_RELEASE); }
+    smp_kick(V->core);
+    return 1;
+}
+
+// the server shuts down (shutdown.c, after the programs): Container
+// Manager's VM is asked to power off (30 s at most), the others stop at once
+void vm_stop_all(void) {
+    int asked = 0;
+    for (int i = 0; i < VM_MAX; i++) if (g_vm[i]) asked |= ct_poweroff(g_vm[i]);
+    for (int t = 0; asked && t < 300; t++) {
+        int left = 0;
+        for (int i = 0; i < VM_MAX; i++) if (g_vm[i] && g_vm[i]->running && !strcmp(g_vm[i]->name, CT_NAME)) left = 1;
+        if (!left) break;
+        task_sleep_ms(100);
+    }
+    int any = 0;
+    for (int i = 0; i < VM_MAX; i++) {
+        vm_t *V = g_vm[i];
+        if (!V || (!V->running && !V->starting)) continue;
+        vm_stop_why(V, "the server shut down");
+        smp_kick(V->core);
+        any = 1;
+    }
+    for (int t = 0; any && t < 100; t++) {
+        int left = 0;
+        for (int i = 0; i < VM_MAX; i++) if (g_vm[i] && (g_vm[i]->running || g_vm[i]->starting)) left = 1;
+        if (!left) break;
+        task_sleep_ms(100);
+    }
+}
 void vm_boot(void) {
     if (smp_cores() < 2) return;
     task_spawn_kernel("vm-boot", boot_task, 0);

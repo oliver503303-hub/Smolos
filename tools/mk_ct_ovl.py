@@ -19,7 +19,8 @@ appended to initramfs-virt (VM Station's "second initrd"), at
   "ID OUT <base64 of the output>" and "ID END <exit code>" (an empty ARG is
   sent as "-", which decodes to nothing). Only these:
   info, ps, images, pull IMAGE, run NAME IMAGE [HOSTPORT:PORT] [KEY=VALUE],
-  start/stop/restart/rm/logs NAME, rmi IMAGE; every name and image checked.
+  start/stop/restart/rm/logs NAME, rmi IMAGE, poweroff (the server asks for it
+  when it shuts down: vm_stop_all); every name and image checked.
 The output is reproducible (fixed times, gzip without a time stamp).
 """
 import gzip, io, os, sys, tarfile
@@ -91,6 +92,7 @@ while IFS= read -r line <&3; do
     rm) ok "$a1" && { out=$(docker rm -f "$a1" 2>&1); rc=$?; } ;;
     rmi) ok "$a1" && { out=$(docker rmi "$a1" 2>&1); rc=$?; } ;;
     logs) ok "$a1" && { out=$(docker logs --tail 200 "$a1" 2>&1); rc=$?; } ;;
+    poweroff) reply "$id" "powering off" 0; poweroff; exit 0 ;;
     esac
     reply "$id" "$out" "$rc"
 done

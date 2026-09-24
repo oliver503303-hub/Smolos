@@ -341,9 +341,12 @@ static int vq_avail(vm_t *V, vm_vdev_t *d, int qi, uint16_t *head) {
 
 // virtio-blk: every request's buffers checked inside guest RAM; the data moves
 // between the disk file and guest RAM on core 0 (vm_blk_io)
+// Every request waiting is served in one visit to core 0 (the files are
+// core 0's): a request of many segments, or many requests, move the VM's
+// task there and back once.
 static void blk_notify(vm_t *V, vm_vdev_t *d) {
     uint16_t head;
-    int did = 0;
+    int did = 0, at0 = 0;
     vm_disk_t *dk = &V->disk[d->disk];
     while (vq_avail(V, d, 0, &head)) {
         vdesc_t *x = vq_desc(V, d, 0, head);
@@ -360,9 +363,11 @@ static void blk_notify(vm_t *V, vm_vdev_t *d) {
         while (cur && (cur->flags & 1) && guard++ < 256) {  // data descriptors (the last one is the status)
             int err = 0;
             if (!vm_ram_ok(V, cur->addr, cur->len) || cur->len > (1u << 20)) st = 1;
+            else if (st) { }                                 // (a segment before failed: the request did)
             else if (type == 0 || type == 1) {
                 if (off > dk->size || cur->len > dk->size - off || (type == 1 && dk->ro)) st = 1;
                 else {
+                    if (!at0) { task_hop(0); at0 = 1; }
                     vm_blk_io(V, d->disk, type == 1, off, cur->addr, cur->len, &err);
                     if (err) st = 1;
                     else if (type == 0) written += cur->len;
@@ -384,6 +389,7 @@ static void blk_notify(vm_t *V, vm_vdev_t *d) {
         V->n_blk++;
         did = 1;
     }
+    if (at0) task_hop(V->core);
     if (did) { d->isr |= 1; vd_irq(V, d); }
 }
 

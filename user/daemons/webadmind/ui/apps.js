@@ -1282,7 +1282,12 @@ APPS.containers = {
         h('span', { style: 'flex:1' }),
         vm.state === 'stopped' ? h('button.btn.primary', { type: 'button', onclick: async () => { vmSay(await vmsh('vm start containers')); CT.ready = ''; CT.pos = -1; status(); } }, 'Start') : null,
         h('button.btn', { type: 'button', onclick: () => openApp('vmconsole', 'containers') }, 'Console'),
-        vm.state === 'running' ? h('button.btn', { type: 'button', onclick: refresh }, 'Refresh') : null);
+        vm.state === 'running' ? h('button.btn', { type: 'button', onclick: refresh }, 'Refresh') : null,
+        vm.state === 'running' ? h('button.btn', { type: 'button', onclick: async () => {
+          if (await confirmBox('Shut down Container Manager?', 'Docker stops the containers and the VM turns itself off. The containers set to run start again with the VM.', 'Shut down')) {
+            vmSay(await vmsh('vm shutdown containers')); CT.ready = ''; info = {}; status();
+          }
+        } }, 'Shut down') : null);
       main.appendChild(head);
       if (vm.state === 'stopped' && vm.why) main.appendChild(h('p.hint', 'Stopped: ' + vm.why));
       if (vm.state !== 'running' || !CT.ready) return;

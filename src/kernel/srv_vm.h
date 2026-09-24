@@ -126,6 +126,6 @@ int      vm_ram_ok(vm_t *V, uint64_t gpa, uint64_t len);
 void     vm_stop_why(vm_t *V, const char *why);
 void     vm_uart_put(vm_uart_t *u, char c);
 // srv_vm.c: disk I/O between a disk file and guest memory, on core 0
-void     vm_blk_io(vm_t *V, int disk, int write, uint64_t off, uint64_t gpa, uint32_t len, int *err);
+void     vm_blk_io(vm_t *V, int disk, int write, uint64_t off, uint64_t gpa, uint32_t len, int *err);   // (the caller is on core 0)
 void     vm_net_kick(vm_t *V);               // frames wait in V->txq
 #endif

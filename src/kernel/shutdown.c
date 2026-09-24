@@ -33,6 +33,10 @@ static void shutdown_task(void *arg) {
         if (!left) break;
         task_sleep_ms(100);
     }
+#ifdef SERVER_BUILD
+    extern void vm_stop_all(void);
+    vm_stop_all();                               // VM Station: the virtual machines, before the disk goes idle
+#endif
     vfs_quiesce();
     kprintf("[power] the disk is idle: %s\n", g_reboot ? "restarting" : "power off");
     if (g_reboot) power_reboot();

@@ -1,16 +1,22 @@
 // SmolOS Server: VM Station and Container Manager in a real browser
 // (headless Chromium via Playwright), for tools/test_vmstation.py.
 //
-//   NODE_PATH=$(npm root -g) node tools/vm_ui_check.js OUTDIR HTTPS-URL USER PASSWORD [VM]
+//   NODE_PATH=$(npm root -g) node tools/vm_ui_check.js OUTDIR HTTPS-URL USER PASSWORD [VM] [--containers NAME]
 //
 // Signs in, opens Package Center > VM Station, checks the list shows VM
 // (when given) and opens its console (the Linux shell it runs), then opens
-// Container Manager. Screenshots go to OUTDIR/vm-NN-name.png; "ok" / "FAIL"
+// Container Manager: with --containers NAME it must show Docker running and
+// the container NAME in its list (tools/test_containers.py), else its
+// Install page. Screenshots go to OUTDIR/vm-NN-name.png; "ok" / "FAIL"
 // lines; exit 1 on a failed check or a JavaScript error of the page.
 const { chromium } = require('playwright');
 const path = require('path');
 
-const [OUT, BASE, USER, PASS, VMNAME] = process.argv.slice(2);
+const argv = process.argv.slice(2);
+const ci = argv.indexOf('--containers');
+const CTNAME = ci >= 0 ? argv[ci + 1] : '';
+if (ci >= 0) argv.splice(ci, 2);
+const [OUT, BASE, USER, PASS, VMNAME] = argv;
 let passed = 0, failed = 0, shot = 0;
 const errors = [];
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -66,15 +72,17 @@ async function snap(page, name) {
       await page.click(`.win[aria-label="VM Station"] tr:has-text("${VMNAME}") button:has-text("Console")`);
       await page.waitForSelector('.win[aria-label="VM console"] pre', { timeout: 30000 });
       await sleep(3000);
-      const inp = '.win[aria-label="VM console"] input.input';
-      await page.fill(inp, 'echo FROM-THE-BROWSER-$((20+22))');
-      await page.press(inp, 'Enter');
-      let seen = false;
-      for (let i = 0; i < 40 && !seen; i++) {
-        await sleep(1000);
-        seen = /FROM-THE-BROWSER-42/.test(await page.textContent('.win[aria-label="VM console"] pre'));
+      if (!CTNAME) {             // (Container Manager's VM shows a sign-in prompt: nothing to run there)
+        const inp = '.win[aria-label="VM console"] input.input';
+        await page.fill(inp, 'echo FROM-THE-BROWSER-$((20+22))');
+        await page.press(inp, 'Enter');
+        let seen = false;
+        for (let i = 0; i < 40 && !seen; i++) {
+          await sleep(1000);
+          seen = /FROM-THE-BROWSER-42/.test(await page.textContent('.win[aria-label="VM console"] pre'));
+        }
+        ok('a line typed in the console window runs in the VM (FROM-THE-BROWSER-42)', seen);
       }
-      ok('a line typed in the console window runs in the VM (FROM-THE-BROWSER-42)', seen);
       await snap(page, 'vm-console');
       const c = await page.$('.win[aria-label="VM console"] button.close');
       if (c) await c.click();
@@ -84,9 +92,21 @@ async function snap(page, name) {
       await page.click('.win[aria-label="Package Center"] .pkg:has-text("Container Manager") button:has-text("Open")');
     });
     await page.waitForSelector('.win[aria-label="Container Manager"] h2:has-text("Container Manager")', { timeout: 30000 });
-    await sleep(4000);
-    ok('Container Manager offers Install (not installed yet)', await page.isVisible('.win[aria-label="Container Manager"] button:has-text("Install")'));
-    await snap(page, 'container-manager');
+    if (CTNAME) {
+      const row = `.win[aria-label="Container Manager"] table.grid tr:has-text("${CTNAME}")`;
+      await page.waitForSelector(row, { timeout: 120000 }).catch(() => {});
+      ok('Container Manager shows Docker running', await page.isVisible('.win[aria-label="Container Manager"] >> text=/Docker \\d/'));
+      ok(`Container Manager lists the container ${CTNAME}, running`, await page.isVisible(`${row} >> text=/Up /`));
+      await snap(page, 'container-manager-running');
+      await page.click('.win[aria-label="Container Manager"] .tabs button:has-text("Images")');
+      await sleep(1500);
+      ok('the Images tab lists nginx:alpine', await page.isVisible('.win[aria-label="Container Manager"] table.grid >> text=nginx:alpine'));
+      await snap(page, 'container-manager-images');
+    } else {
+      await sleep(4000);
+      ok('Container Manager offers Install (not installed yet)', await page.isVisible('.win[aria-label="Container Manager"] button:has-text("Install")'));
+      await snap(page, 'container-manager');
+    }
   } catch (e) {
     ok('the walk through VM Station finished', false, e.message);
     await page.screenshot({ path: path.join(OUT, 'vm-error.png') }).catch(() => {});
