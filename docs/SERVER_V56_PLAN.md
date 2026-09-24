@@ -256,6 +256,81 @@ Default roles (home roles: an idle core helps the busy ones):
    (ChaCha20, the kernel's own), so nothing readable is left on the
    disk. Kernel memory is never swapped.
 
+The work goes in steps, each landing on its own and passing the full
+run: 0 measure; 1 correctness first (the kernel clears the direction
+flag on entry, copies memory a word at a time, a stricter TLB shootdown,
+a task waiting for the disk sleeps until it is free); 2 faster
+programmed I/O and fewer disk commands (each still flushed); 3 the disk
+cache; 4 DMA; then checked and pinned pointers, shared code, pages on
+first use, memory given back, the swap file, swap, the accounting.
+
+**Step 0: measured before anything changes.** New, and nothing else
+changes: `disk stats` (the disk's read, write and flush commands since
+the start: how many, their sectors and time; how busy core 0 was), `disk
+bench` (Administrators: raw reads of C: in commands of 1 to 128 sectors,
+then 4 MiB through the file system in 32 KiB calls), the hops in `cpu`,
+a program's start time in the log (`spawned ... in N us`), the test
+program `memtest`, the `srvmem` suite (`tools/test_srv.py ... mem`: the
+server at 64, 96, 128 and 1024 MiB), new keys in `tools/bench_srv.py`,
+and `tools/fakedisk.c`, a disk in memory for host tests (every command
+logged, a power cut at any command, torn writes, errors), tested with
+fat32.c by `tools/test_fakedisk.c`. The numbers (`tools/bench_srv.py`,
+QEMU 8.2 without KVM on a 4-core host other VMs shared: rough, for
+comparing builds):
+
+| What | 1 core | 4 cores |
+| --- | --- | --- |
+| SFTP up / down / the same file again (4 MiB), MB/s | 0.18 / 0.31 / 0.31 | 0.21 / 0.31 / 0.29 |
+| the disk busy during them | 49 / 10 / 10 % | 38 / 10 / 10 % |
+| core 0 busy during them | 54 / 25 / 25 % | 42 / 19 / 22 % |
+| SMB up / down, MB/s (the disk busy) | 0.21 (41 %) / 0.29 (11 %) | 0.19 (41 %) / 0.30 (9 %) |
+| File Station download, MB/s (the disk busy) | 0.33 (12 %) | 0.34 (11 %) |
+| disk writes per 32 KiB uploaded, each flushed | 385 | 385 |
+| `disk bench`: a raw read of 1 / 128 sectors | 97 µs / 14 ms | 129 µs / 18 ms |
+| `disk bench`: 32 KiB written / read by the file system | 66 ms / 8 ms | 52 ms / 9 ms |
+| a program's start (`hello_c`, 75 pages) | 1.02 ms | 1.05 ms |
+| a page of heap (`memtest pagebench`) | 13 µs | 12 µs |
+| a hop to core 0 (the average) | — | 163 µs |
+
+At 64, 96, 128 and 1024 MiB every network service starts, and 54, 86,
+118 and 1014 MiB stay free. The four network programs take 3.0 MiB at
+start (webadmind 1568 KiB, httpsd 588, sshd 584, smbd 360), 6.0 MiB
+after the bench's transfers.
+
+What things cost today, and so what each step can win:
+
+- Reading costs 100-160 µs of core 0 a sector, whatever the command's
+  size: QEMU makes a request per sector for READ SECTORS, and core 0
+  reads each sector 2 bytes at a time (256 port reads). Step 2 (READ
+  MULTIPLE, a request per 16 sectors; 4 bytes at a time) and step 4 (DMA:
+  no port reads, core 0 free meanwhile) go after exactly this. A write
+  costs about 50 µs a sector; the flush after it 85-470 µs (the host's
+  disk sync, which varies with the host's load).
+- Uploads: 32 KiB written on the 16 MiB test image (512-byte clusters)
+  is 385 write commands, each flushed: per cluster four FAT writes (the
+  new entry and the link, each in both FATs), a zeroed sector and the
+  data, then the folder entry (225 with 1 KiB clusters, 105 with 4 KiB):
+  52-66 ms, two thirds of it in flushes. That is 40-50 % of an upload's
+  time; TCP's 8 KiB window is the rest. Step 2 makes it about 6
+  commands, so uploads can get up to twice as fast before TCP (Phase 4)
+  holds them.
+- Downloads: TCP holds them at about 0.3 MB/s (8 KiB buffers, 4 segments
+  in flight); the disk is 10 % of their time. A second download reads
+  the disk again; with the cache (step 3) it will not, but downloads get
+  faster only once Phase 4 grows TCP's buffers.
+- Memory: every page a program may use is taken and zeroed when it
+  starts or moves its break: 12 µs a page on core 0 (a touch afterwards:
+  0.3 µs). Memory a program frees comes back only when it ends (`memtest
+  hold`: 32 MiB freed, nothing back until then).
+- A hop takes 0.16-0.35 ms at 4 cores (more when core 0 is busy): a page
+  fault through core 0 (step 7) pays it twice.
+- Found: a program that sets the direction flag makes the kernel copy
+  backwards (`memtest std`: read, write and stat come back right, but
+  SYS_STATS writes 232 bytes below the program's buffer and hands it as
+  much of the kernel heap); and a task waiting for the disk looks again
+  only every 10 ms, so one sending command after command can keep it
+  waiting (2.5 s once during `disk bench`). Step 1 fixes both.
+
 ## Phase 7 — release server-v5.6
 
 Before/after numbers at 1/2/4/8 cores; STABILITY.md (the multicore

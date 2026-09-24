@@ -196,6 +196,13 @@ void kmain(boot_info_t *bi) {
     rand_init();
     pcspk_init();
     pci_init();
+#ifdef SERVER_BUILD
+    // v5.6 Phase 6: the TSC's rate is measured against the PIT from here
+    // on (srv_smp.c): the disk's timings and those of the programs
+    // started at boot need it
+    extern void smp_tsc_mark(void);
+    smp_tsc_mark();
+#endif
     ata_init();
     atapi_init();
     // v4.0: the app pack (user programs) comes from the boot medium —

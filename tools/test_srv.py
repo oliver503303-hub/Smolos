@@ -25,13 +25,18 @@ PART is one of
   smp       the cores (v5.6): at 1, 2, 4, 8 and 12 cores, how many run
             (at most 8), `cpu`, `cpu ping`, what the sleeping cores cost
             the host, the 1-core switch (cpu.cfg) across a restart
+  mem       memory (v5.6 Phase 6): the server at 64, 96, 128 and 1024 MiB
+            of RAM with its four network programs on: which services
+            start, the free frames, what each program takes; then
+            memtest's modes (at 1024 MiB) as they behave now. Also
+            OUTDIR/mem.json.
 
 Every part boots its own VM. SMOLOS_SMP=N runs them with N cores (the
 smp part sets its own).
 Writes OUTDIR/checks.txt; the last line reads
 "test_srv: N passed, 0 failed" when everything worked.
 """
-import hashlib, os, re, shutil, socket, subprocess, sys, tempfile, time
+import hashlib, json, os, re, shutil, socket, subprocess, sys, tempfile, time, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -738,7 +743,136 @@ def part_smp(img, out):
             vm.stop()
 
 
-PARTS = {'programs': part_programs, 'mem8g': part_mem8g, 'net': part_net, 'boot': part_boot, 'smp': part_smp}
+# ----------------------------------------------------------------------
+# mem: memory (v5.6 Phase 6; written before Phase 6 changes anything, so
+# it records how things are now: the later steps tighten its checks)
+# ----------------------------------------------------------------------
+MEM_SIZES = (64, 96, 128, 1024)
+MEM_SERVICES = (('web admin', 'listening on port 5000'), ('web admin HTTPS', 'listening on port 5001'),
+                ('SSH', 'listening on port 22'), ('file sharing', 'sharing \\\\'), ('HTTPS hosting', 'listening on port 443'))
+
+
+def info(text):
+    lines.append('INFO ' + text)
+    print(lines[-1], flush=True)
+
+
+def mem_boot(img, out, mem):
+    """a copy of the image with the four network programs on (web admin,
+    SSH, file sharing, HTTPS hosting), at `mem` MiB of RAM; (vm, tty,
+    seconds until every service listened, or 240 s went by)"""
+    name = 'mem%d' % mem
+    simg = os.path.join(out, name + '.img')
+    shutil.copy(img, simg)
+    fatput(simg, '--users', 'Oliver:secret:admin:sharepass1', 'system/services.cfg:"icmp=1\\nwebadmin=1\\nssh=1\\nsmb=1\\nhttps=1\\n"')
+    sock = os.path.join(tempfile.mkdtemp(prefix='st'), 'ttyS0.sock')
+    port = 16680
+    vm = VM(simg, os.path.join(out, name), serial_sock=sock, mem=mem,
+            nic_spec='user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:%d-:5000' % port)
+    t0 = time.time()
+    vm.start()
+    t = Tty(sock)
+    # HTTPS starts once the random generator has had enough input: network
+    # traffic (as tools/bench_srv.py does)
+    end = time.time() + 240
+    while time.time() < end and not all(n in vm.serial() for _, n in MEM_SERVICES):
+        try:
+            urllib.request.urlopen('http://127.0.0.1:%d/webapi/state' % port, timeout=2).read()
+        except Exception:
+            pass
+        time.sleep(0.5)
+    return vm, t, time.time() - t0
+
+
+def memtest(sh, args, timeout=300):
+    """run memtest with these arguments; (how it ended, what it printed, the log)"""
+    pid = sh.start('memtest ' + args)
+    how, got = sh.ended('memtest', pid, timeout)
+    at = got.find("spawned 'memtest' pid=%d " % pid)
+    return how, app_lines(got[at:] if at >= 0 else '', 'memtest'), got
+
+
+def mem_modes(sh, res):
+    """memtest's modes as they behave now (Phase 6 step 0)"""
+    sh.run('cd \\')
+    how, said, _ = memtest(sh, 'hog 32 5')
+    ok(how == 'exited (0)' and any('every page right' in l for l in said), 'memtest hog 32: 32 MiB filled and checked for 5 s', (how, said[-3:]))
+    how, said, _ = memtest(sh, 'touch 16')
+    ok(how == 'exited (0)' and any('every page right' in l for l in said), 'memtest touch 16: a word in every page, all read back', (how, said[-2:]))
+    if said:
+        info(said[-1])
+    how, said, _ = memtest(sh, 'stack')
+    m = re.search(r'stack: (\d+) KiB of the stack used, every frame right', ' '.join(said))
+    ok(how == 'exited (0)' and m and int(m.group(1)) >= 240, 'memtest stack: %s KiB of the 256 KiB stack used and checked' % (m.group(1) if m else '?'), (how, said))
+    how, said, _ = memtest(sh, 'bss')
+    ok(how == 'exited (0)' and any('all zero at the start, the pattern came back right' in l for l in said), 'memtest bss: 1 MiB of .bss zero, then filled', (how, said))
+    how, said, got = memtest(sh, 'pastbrk', 60)
+    err = re.findall(r'\[exception\] vec=14 \(Page fault\) err=(0x\w+)', got)
+    ok(how == 'terminated: Page fault' and err and err[-1] == '0x6', 'memtest pastbrk: a write past the heap ends the program (err=%s)' % (err[-1] if err else '?'), (how, said))
+    how, said, _ = memtest(sh, 'pagebench')
+    ok(how == 'exited (0)' and any('us a page in all' in l for l in said), 'memtest pagebench (1024 pages) ends', (how, said))
+    for l in said:
+        if 'in all' in l:
+            info(l)
+            res['pagebench'] = l
+    how, said, _ = memtest(sh, 'writetext', 60)
+    info('%s (%s)' % (said[-1] if said else 'memtest writetext: no output', how))
+    res['writetext'] = how
+    how, said, _ = memtest(sh, 'readtext', 60)
+    ok(how == 'exited (0)' and any('the next file call works' in l for l in said), 'memtest readtext: after read() into its own code, the next file call works', (how, said))
+    info('; '.join(l for l in said if 'gave' in l) or 'memtest readtext: no read() result')
+    how, said, _ = memtest(sh, 'std', 60)
+    ok(how.startswith('exited') and 'SmolOS' in sh.run('ver'), 'memtest std: system calls with DF=1, and the kernel goes on (%s)' % how, (how, said))
+    info('; '.join(said) or 'memtest std: no output')
+    res['std'] = said
+    # hold: the free frames before, while it holds 32 MiB, after its free() (still running), after it ended
+    f0, _ = sh.free_frames()
+    pid = sh.start('memtest hold 32 8')
+    got = sh.log_wait("hold: 32 MiB in use (pid %d)" % pid, 120)
+    f1, _ = sh.free_frames()
+    got = sh.log_wait("hold: 32 MiB freed, still running", 60)
+    f2, _ = sh.free_frames()
+    how, got = sh.ended('memtest', pid, 120)
+    time.sleep(2)
+    f3, _ = sh.free_frames()
+    info('memtest hold 32: frames free before %d, holding %d, after free() while still running %d, after it ended %d' % (f0, f1, f2, f3))
+    res['hold'] = [f0, f1, f2, f3]
+    ok(how == 'exited (0)' and f1 <= f0 - 8192 and f3 >= f0 - 256, 'memtest hold 32: the 32 MiB are taken, and back when it ends', (how, f0, f1, f2, f3))
+
+
+def part_mem(img, out):
+    res = {}
+    for mem in MEM_SIZES:
+        vm, t, secs = mem_boot(img, out, mem)
+        try:
+            sl = vm.serial()
+            up = [what for what, needle in MEM_SERVICES if needle in sl]
+            sh = Shell(t, 'Oliver', 'secret')
+            free, total = sh.free_frames()
+            progs = dict((n, int(k)) for n, k in re.findall(r'^\s*\d+\s+(\S+)\s+\S+\s+(\d+) KiB', sh.run('ps'), re.M))
+            spawn = dict((n, [int(f), int(us)]) for n, f, us in re.findall(r"spawned '(\S+)' pid=\d+ .*frames=(\d+) in (\d+) us", sl))
+            r = res[mem] = {'boot_s': round(secs, 1), 'started': up, 'free_frames': free, 'total_frames': total,
+                            'programs_kib': progs, 'spawn_frames_us': spawn}
+            info('%d MiB: %s started (%.0f s); %d of %d frames free (%.1f MiB); programs (KiB): %s; their start (frames, us): %s'
+                 % (mem, ', '.join(up) or 'nothing', secs, free, total, free / 256.0,
+                    ', '.join('%s %d' % kv for kv in sorted(progs.items())), ', '.join('%s %d %d' % (n, f, us) for n, (f, us) in sorted(spawn.items()))))
+            ok(len(up) == len(MEM_SERVICES), '%d MiB: every network service starts' % mem, [w for w, _ in MEM_SERVICES if w not in up])
+            ok(total > 0 and free > 0, '%d MiB: free answers (%d of %d frames free)' % (mem, free, total))
+            if mem == MEM_SIZES[-1]:
+                mem_modes(sh, r)
+                for c in ('disk stats', 'cpu'):
+                    for l in sh.run(c).splitlines():
+                        if l.strip():
+                            info('%s: %s' % (c, l.strip()))
+            no_kernel_trouble(sh, vm, '%d MiB' % mem)
+            sh.signout()
+        finally:
+            vm.stop()
+    with open(os.path.join(out, 'mem.json'), 'w') as f:
+        json.dump(res, f, indent=1)
+
+
+PARTS = {'programs': part_programs, 'mem8g': part_mem8g, 'net': part_net, 'boot': part_boot, 'smp': part_smp, 'mem': part_mem}
 
 
 def main():

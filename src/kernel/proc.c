@@ -576,6 +576,14 @@ static const char *elf_load(proc_t *p, const uint8_t *img, uint32_t size, uint64
 // ----------------------------------------------------------------------
 // Spawn
 // ----------------------------------------------------------------------
+#ifdef SERVER_BUILD
+static inline uint64_t spawn_tsc(void) {
+    uint32_t lo, hi;
+    __asm__ __volatile__("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((uint64_t)hi << 32) | lo;
+}
+#endif
+
 static void proc_free_slot(proc_t *p) {
     if (p->evq) kfree(p->evq);
     for (int i = 0; i < SMOL_FD_MAX; i++) if (p->fds[i] >= 0) {
@@ -596,6 +604,9 @@ int proc_spawn(const char *exe, const char *arg, int ppid) {
 }
 
 int proc_spawn_as(const char *exe, const char *arg, int ppid, uint32_t uid, const char *cwd) {
+#ifdef SERVER_BUILD
+    uint64_t t0 = spawn_tsc();                          // v5.6 Phase 6: how long a start takes
+#endif
     const uint8_t *img; uint32_t size;
     if (pak_find(exe, &img, &size) < 0) {
         kprintf("[proc] spawn '%s': not in the app pack\n", exe);
@@ -650,8 +661,13 @@ int proc_spawn_as(const char *exe, const char *arg, int ppid, uint32_t uid, cons
     p->task = task_spawn_user(tname, entry, p->pml4, rsp, argva, argva + 256, uid, p);
     if (!p->task) { proc_free_slot(p); return -1; }
     p->task_tid = task_id(p->task);
-    kprintf("[proc] spawned '%s' pid=%d ppid=%d uid=%u entry=%p brk=%p frames=%lu\n",
-            p->name, p->pid, p->ppid, (unsigned)uid, (void *)entry, (void *)p->brk, (unsigned long)p->frames);
+    char took[32] = "";
+#ifdef SERVER_BUILD
+    // v5.6 Phase 6: the time it took on core 0 (tools/bench_srv.py: spawn_ms)
+    if (smp_tsc_khz()) ksnprintf(took, sizeof(took), " in %lu us", (unsigned long)smp_tsc_us(spawn_tsc() - t0));
+#endif
+    kprintf("[proc] spawned '%s' pid=%d ppid=%d uid=%u entry=%p brk=%p frames=%lu%s\n",
+            p->name, p->pid, p->ppid, (unsigned)uid, (void *)entry, (void *)p->brk, (unsigned long)p->frames, took);
     int pid = p->pid;
     // v5.6 Phase 3: programs run on the cores other than core 0 (the
     // kernel's); their system calls come to core 0 and go back (isr.c)

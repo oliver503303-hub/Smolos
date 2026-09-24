@@ -301,6 +301,13 @@ void   task_offload_end(int back);
 void   task_set_home(task_t *t, int core);
 int    task_home(task_t *t);
 void   sched_core_task(int core, char *out, int cap);
+// v5.6 Phase 6 (measuring): task_hop's moves, [0] to core 0 and [1] to the
+// other cores: how many, and their time in all and the longest (TSC cycles)
+void   sched_hop_stats(uint64_t n[2], uint64_t tsc[2], uint64_t max[2]);
+// the TSC's rate, measured against the PIT from early in the boot on
+// (srv_smp.c, Server Edition only): 0 in the first 100 ms
+uint64_t smp_tsc_khz(void);
+uint64_t smp_tsc_us(uint64_t cycles);         // cycles -> microseconds (0 while the rate is unknown)
 task_t *task_current(void);
 const char *task_name(task_t *t);
 int    task_id(task_t *t);
@@ -485,6 +492,19 @@ int         ata_read_sectors(uint32_t lba, uint32_t count, void *buf);
 int         ata_write_sectors(uint32_t lba, uint32_t count, const void *buf);
 void        ata_lock_external(void);
 void        ata_unlock_external(void);
+// v5.6 Phase 6: what the disk did since the start (Server Edition; all
+// zero in the other editions), for `disk stats` and `disk bench`
+enum { ATA_ST_READ, ATA_ST_WRITE, ATA_ST_FLUSH, ATA_ST_KINDS };
+#define ATA_ST_SIZES 8                      // sectors a command: 1, 2-3, 4-7, ..., 128-255
+typedef struct {
+    uint64_t cmds[ATA_ST_KINDS];            // commands that worked, of each kind
+    uint64_t sectors[ATA_ST_KINDS];
+    uint64_t tsc[ATA_ST_KINDS];             // the time they took (TSC cycles)
+    uint64_t sizes[2][ATA_ST_SIZES];        // reads and writes by sectors a command
+    uint64_t errors;                        // commands that failed (a timeout, a device error)
+    uint64_t waits, wait_tsc;               // callers that found the disk busy, and how long they waited
+} ata_stats_t;
+void        ata_stats(ata_stats_t *out);
 
 // ----- smolfs.c -----
 // v5.0: SmolFS is gone; the file system is FAT32 behind vfs.h.

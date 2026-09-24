@@ -215,6 +215,177 @@ static void run_program(cmd_ctx_t *c, int argc, char **argv) {
     }
 }
 
+#ifdef SERVER_BUILD
+// ----------------------------------------------------------------------
+// v5.6 Phase 6, measured before anything changes (tools/bench_srv.py
+// reads both): `disk stats`, what the disk did since the start (ata.c's
+// counters) and how busy core 0 was (it moves every byte); `disk bench`
+// (Administrators), how fast the disk is now: raw reads of C: (nothing is
+// written), then 4 MiB through the file system in 32 KiB calls, as a
+// program writes: C:\system\bench.tmp, read back and deleted.
+// ----------------------------------------------------------------------
+static inline uint64_t cmd_tsc(void) {
+    uint32_t lo, hi;
+    __asm__ __volatile__("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((uint64_t)hi << 32) | lo;
+}
+static unsigned long ms_of(uint64_t tsc) { return (unsigned long)(smp_tsc_us(tsc) / 1000); }
+static unsigned long us_each(uint64_t tsc, uint64_t n) { return n ? (unsigned long)smp_tsc_us(tsc / n) : 0; }
+
+static void disk_stats(cmd_ctx_t *c) {
+    char b[200];
+    ata_stats_t s;
+    ata_stats(&s);
+    uint64_t khz = smp_tsc_khz();
+    if (khz) ksnprintf(b, sizeof(b), "disk commands since the start (timed with the TSC, %lu MHz):", (unsigned long)(khz / 1000));
+    else ksnprintf(b, sizeof(b), "disk commands since the start (the TSC's rate is not known yet: no times):");
+    cmd_out(c, b);
+    static const char *const kind[ATA_ST_KINDS] = { "read ", "write", "flush" };
+    for (int k = 0; k < ATA_ST_KINDS; k++) {
+        uint64_t n = s.cmds[k], per = n ? s.sectors[k] * 10 / n : 0;     // sectors a command, in tenths
+        if (k == ATA_ST_FLUSH)
+            ksnprintf(b, sizeof(b), "  %s %8lu commands, %lu ms in all, %lu us each", kind[k], (unsigned long)n,
+                      ms_of(s.tsc[k]), us_each(s.tsc[k], n));
+        else
+            ksnprintf(b, sizeof(b), "  %s %8lu commands, %lu sectors (%lu.%lu a command), %lu ms in all, %lu us each", kind[k],
+                      (unsigned long)n, (unsigned long)s.sectors[k], (unsigned long)(per / 10), (unsigned long)(per % 10),
+                      ms_of(s.tsc[k]), us_each(s.tsc[k], n));
+        cmd_out(c, b);
+    }
+    for (int k = 0; k < 2; k++) {
+        int p = ksnprintf(b, sizeof(b), "  %s by sectors a command:", k ? "writes" : "reads ");
+        for (int i = 0; i < ATA_ST_SIZES; i++) {
+            uint32_t lo = 1u << i, hi = i == ATA_ST_SIZES - 1 ? 255 : (2u << i) - 1;
+            if (lo == hi) p += ksnprintf(b + p, sizeof(b) - p, " %u: %lu", lo, (unsigned long)s.sizes[k][i]);
+            else p += ksnprintf(b + p, sizeof(b) - p, " %u-%u: %lu", lo, hi, (unsigned long)s.sizes[k][i]);
+        }
+        cmd_out(c, b);
+    }
+    ksnprintf(b, sizeof(b), "  failed commands %lu; callers that waited for the disk %lu, %lu ms in all",
+              (unsigned long)s.errors, (unsigned long)s.waits, ms_of(s.wait_tsc));
+    cmd_out(c, b);
+    uint64_t sw, busy, idle;
+    sched_core_stats(0, &sw, &busy, &idle);
+    ksnprintf(b, sizeof(b), "  core 0 (it moves every byte): busy %lu ms, idle %lu ms since the start", ms_of(busy), ms_of(idle));
+    cmd_out(c, b);
+}
+
+#define BENCH_FILE  "/system/bench.tmp"
+#define BENCH_CALL  (32 * 1024)
+#define BENCH_CALLS 128                         // 4 MiB
+static uint64_t bench_word(uint32_t call, uint32_t i) { return ((uint64_t)call << 32 | i) * 0x9E3779B97F4A7C15ull; }
+static unsigned long hundredths(uint64_t bytes, uint64_t us) { return us ? (unsigned long)(bytes * 100 / us) : 0; }   // MB/s x 100
+
+static void disk_bench(cmd_ctx_t *c) {
+    static volatile int running;
+    char b[200];
+    if (!users_caller_is_admin()) { cmd_out(c, DENIED); return; }
+    uint32_t lba = 0, len = 0;
+    vfs_partition(&lba, &len);
+    if (!ata_present() || !vfs_uses_disk() || !lba || len < 4096) { cmd_out(c, "C: is not on a disk: nothing to measure"); return; }
+    if (!smp_tsc_khz()) { cmd_out(c, "the TSC's rate is not known yet: try again in a moment"); return; }
+    if (__atomic_exchange_n(&running, 1, __ATOMIC_ACQUIRE)) { cmd_out(c, "a disk bench is running already"); return; }
+    uint8_t *buf = (uint8_t *)kmalloc(128 * 512);
+    if (!buf) { cmd_out(c, "no memory for the bench"); __atomic_store_n(&running, 0, __ATOMIC_RELEASE); return; }
+
+    // 1. the same 2 MiB at the start of C: in commands of 1, 8, 64 and 128 sectors
+    cmd_out(c, "raw reads of C: (nothing is written), 2 MiB for each size:");
+    static const uint32_t sizes[] = { 1, 8, 64, 128 };
+    for (int i = 0; i < 4; i++) {
+        uint32_t n = sizes[i], cmds = 0;
+        int bad = 0;
+        uint64_t t0 = cmd_tsc();
+        for (uint32_t s = 0; s + n <= 4096; s += n, cmds++)
+            if (ata_read_sectors(lba + s, n, buf) < 0) { bad = 1; break; }
+        uint64_t us = smp_tsc_us(cmd_tsc() - t0);
+        unsigned long r = hundredths((uint64_t)cmds * n * 512, us);
+        ksnprintf(b, sizeof(b), "  %3u sector%s a command: %4u commands, %lu us each, %lu.%02lu MB/s%s", n, n == 1 ? " " : "s",
+                  cmds, (unsigned long)(cmds ? us / cmds : 0), r / 100, r % 100, bad ? "; a read FAILED" : "");
+        cmd_out(c, b);
+    }
+
+    // 2. through the file system (C:\system is the kernel's: as SYSTEM).
+    // It takes a while: the shell lock is let go meanwhile (the other
+    // shells go on; the buffer is this call's own), nothing is printed.
+    cmd_out(c, "C:\\system\\bench.tmp through the file system, 4 MiB in 32 KiB calls:");
+    if (vfs_free_bytes() < (5ull << 20)) {
+        cmd_out(c, "  not enough free space on C: (the bench needs 5 MiB)");
+        kfree(buf);
+        __atomic_store_n(&running, 0, __ATOMIC_RELEASE);
+        return;
+    }
+    ata_stats_t a0, a1, a2, a3;
+    uint64_t wt = 0, rt = 0;
+    int wcalls = 0, rcalls = 0, wrong = 0, gone;
+    uint32_t old = cred_enter_system();
+    cmd_unlock();
+    int h = vfs_open(BENCH_FILE, VFS_O_WRONLY | VFS_O_CREAT | VFS_O_TRUNC);
+    ata_stats(&a0);
+    for (int i = 0; h >= 0 && i < BENCH_CALLS; i++) {
+        uint64_t *w = (uint64_t *)buf;
+        for (uint32_t k = 0; k < BENCH_CALL / 8; k++) w[k] = bench_word((uint32_t)i, k);
+        uint64_t t = cmd_tsc();
+        int64_t r = vfs_write(h, buf, BENCH_CALL);
+        wt += cmd_tsc() - t;
+        if (r != BENCH_CALL) break;
+        wcalls++;
+    }
+    ata_stats(&a1);
+    if (h >= 0) vfs_close(h);
+    h = wcalls == BENCH_CALLS ? vfs_open(BENCH_FILE, VFS_O_RDONLY) : -1;
+    ata_stats(&a2);
+    for (int i = 0; h >= 0 && i < BENCH_CALLS; i++) {
+        uint64_t t = cmd_tsc();
+        int64_t r = vfs_read(h, buf, BENCH_CALL);
+        rt += cmd_tsc() - t;
+        if (r != BENCH_CALL) break;
+        rcalls++;
+        const uint64_t *w = (const uint64_t *)buf;
+        for (uint32_t k = 0; k < BENCH_CALL / 8; k++) if (w[k] != bench_word((uint32_t)i, k)) { wrong++; break; }
+    }
+    ata_stats(&a3);
+    if (h >= 0) vfs_close(h);
+    gone = vfs_unlink(BENCH_FILE) == 0;
+    cmd_lock();
+    cred_leave(old);
+
+    // what it cost (a call's commands and their times, from ata.c's counters)
+    uint64_t wus = smp_tsc_us(wt), rus = smp_tsc_us(rt);
+    uint64_t nw = a1.cmds[ATA_ST_WRITE] - a0.cmds[ATA_ST_WRITE], nf = a1.cmds[ATA_ST_FLUSH] - a0.cmds[ATA_ST_FLUSH];
+    uint64_t tw = a1.tsc[ATA_ST_WRITE] - a0.tsc[ATA_ST_WRITE], tf = a1.tsc[ATA_ST_FLUSH] - a0.tsc[ATA_ST_FLUSH];
+    uint64_t tdisk = tw + tf + a1.tsc[ATA_ST_READ] - a0.tsc[ATA_ST_READ];
+    if (wcalls) {
+        unsigned long each = (unsigned long)(wus / (uint64_t)wcalls), r = hundredths((uint64_t)wcalls * BENCH_CALL, wus);
+        ksnprintf(b, sizeof(b), "  write: %d calls, %lu.%lu ms each, %lu.%02lu MB/s; the disk %lu%% of the time, flushes %lu%%", wcalls,
+                  each / 1000, each % 1000 / 100, r / 100, r % 100, (unsigned long)(wt ? tdisk * 100 / wt : 0),
+                  (unsigned long)(wt ? tf * 100 / wt : 0));
+        cmd_out(c, b);
+        ksnprintf(b, sizeof(b), "    a call: %lu.%lu write commands (%lu us each), %lu.%lu flushes (%lu us each)",
+                  (unsigned long)(nw * 10 / (uint64_t)wcalls / 10), (unsigned long)(nw * 10 / (uint64_t)wcalls % 10), us_each(tw, nw),
+                  (unsigned long)(nf * 10 / (uint64_t)wcalls / 10), (unsigned long)(nf * 10 / (uint64_t)wcalls % 10), us_each(tf, nf));
+        cmd_out(c, b);
+    }
+    if (wcalls < BENCH_CALLS) {
+        ksnprintf(b, sizeof(b), "  the write FAILED after %d calls", wcalls);
+        cmd_out(c, b);
+    }
+    if (rcalls) {
+        uint64_t nr = a3.cmds[ATA_ST_READ] - a2.cmds[ATA_ST_READ], tr = a3.tsc[ATA_ST_READ] - a2.tsc[ATA_ST_READ];
+        unsigned long each = (unsigned long)(rus / (uint64_t)rcalls), r = hundredths((uint64_t)rcalls * BENCH_CALL, rus);
+        ksnprintf(b, sizeof(b), "  read: %d calls, %lu.%lu ms each, %lu.%02lu MB/s; the disk %lu%% of the time", rcalls,
+                  each / 1000, each % 1000 / 100, r / 100, r % 100, (unsigned long)(rt ? tr * 100 / rt : 0));
+        cmd_out(c, b);
+        ksnprintf(b, sizeof(b), "    a call: %lu.%lu read commands (%lu us each); %s", (unsigned long)(nr * 10 / (uint64_t)rcalls / 10),
+                  (unsigned long)(nr * 10 / (uint64_t)rcalls % 10), us_each(tr, nr),
+                  wrong ? "WRONG data read back" : rcalls == BENCH_CALLS ? "every byte read back" : "the read FAILED");
+        cmd_out(c, b);
+    }
+    cmd_out(c, gone ? "  C:\\system\\bench.tmp deleted" : "  could not delete C:\\system\\bench.tmp");
+    kfree(buf);
+    __atomic_store_n(&running, 0, __ATOMIC_RELEASE);
+}
+#endif
+
 static void run_locked(cmd_ctx_t *c, char *line) {
     while (*line == ' ') line++;
     if (!*line) return;
@@ -658,6 +829,11 @@ static void run_locked(cmd_ctx_t *c, char *line) {
         g_heap_sink = 0;
     } else if (!strcmp(argv[0], "disk")) {
         // v5.5: the disk and C: (Storage Manager); "disk grow" (vfs_grow.c)
+#ifdef SERVER_BUILD
+        // v5.6 Phase 6: measuring (above)
+        if (argc >= 2 && !strcmp(argv[1], "stats")) { disk_stats(c); return; }
+        if (argc >= 2 && !strcmp(argv[1], "bench")) { disk_bench(c); return; }
+#endif
         extern void disk_cmd(cmd_ctx_t *c, int argc, char **argv);
         disk_cmd(c, argc, argv);
     } else if (!strcmp(argv[0], "update")) {

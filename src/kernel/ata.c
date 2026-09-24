@@ -41,6 +41,38 @@ static int g_present = 0;
 static uint32_t g_sectors = 0;
 static char g_model[41];
 
+#ifdef SERVER_BUILD
+// v5.6 Phase 6, measured before anything changes (`disk stats`, `disk
+// bench`): per kind of command (read, write, flush) how many worked, their
+// sectors and the time they took from the command to the last word (TSC
+// cycles; interrupts stay on, so a time also holds whatever core 0 ran
+// meanwhile), how many sectors each carried, the failures, and the callers
+// that had to wait for the disk. Changed only with the disk's lock held.
+static ata_stats_t g_st;
+static inline uint64_t st_now(void) {
+    uint32_t lo, hi;
+    __asm__ __volatile__("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((uint64_t)hi << 32) | lo;
+}
+static void st_note(int kind, uint32_t sectors, uint64_t t0, uint64_t t1) {
+    g_st.cmds[kind]++;
+    g_st.sectors[kind] += sectors;
+    g_st.tsc[kind] += t1 - t0;
+    if (kind != ATA_ST_FLUSH) {
+        int b = 0;
+        while (b < ATA_ST_SIZES - 1 && sectors >= (2u << b)) b++;
+        g_st.sizes[kind][b]++;
+    }
+}
+static void st_error(void) { g_st.errors++; }
+static void st_waited(uint64_t t0) { g_st.waits++; g_st.wait_tsc += st_now() - t0; }
+#else
+static inline uint64_t st_now(void) { return 0; }
+static inline void st_note(int kind, uint32_t sectors, uint64_t t0, uint64_t t1) { (void)kind; (void)sectors; (void)t0; (void)t1; }
+static inline void st_error(void) { }
+static inline void st_waited(uint64_t t0) { (void)t0; }
+#endif
+
 static void ata_io_wait(void) {
     for (int i = 0; i < 4; i++) (void)inb(ATA_PRI_CTL);
 }
@@ -104,10 +136,17 @@ static int ata_poll_ready(int check_drq) {
 static volatile int g_ata_busy = 0;
 
 static void ata_lock(void) {
+    uint64_t t0 = 0;                        // v5.6 Phase 6: when it found the disk busy
     for (;;) {
         uint64_t fl = irq_save_cli();
-        if (!g_ata_busy) { g_ata_busy = 1; irq_restore(fl); return; }
+        if (!g_ata_busy) {
+            g_ata_busy = 1;
+            irq_restore(fl);
+            if (t0) st_waited(t0);
+            return;
+        }
         irq_restore(fl);
+        if (!t0) t0 = st_now() | 1;
         task_sleep_ms(1);
     }
 }
@@ -127,7 +166,20 @@ int ata_present(void)        { return g_present; }
 uint32_t ata_total_sectors(void) { return g_sectors; }
 const char *ata_model(void)  { return g_model; }
 
+// v5.6 Phase 6: a copy of the counters, taken with the disk's lock held
+// (no command is half counted)
+void ata_stats(ata_stats_t *out) {
+#ifdef SERVER_BUILD
+    ata_lock();
+    memcpy(out, &g_st, sizeof(*out));
+    ata_unlock();
+#else
+    memset(out, 0, sizeof(*out));
+#endif
+}
+
 static int ata_read_locked(uint32_t lba, uint32_t count, void *buf) {
+    uint64_t t0 = st_now();
     outb(ATA_PRI_DRIVE, 0xE0 | ((lba >> 24) & 0x0F));
     ata_io_wait();
     outb(ATA_PRI_SECCOUNT, (uint8_t)count);
@@ -141,6 +193,7 @@ static int ata_read_locked(uint32_t lba, uint32_t count, void *buf) {
         if (ata_poll_ready(1) < 0) return -1;
         for (int i = 0; i < 256; i++) out[s * 256 + i] = inw(ATA_PRI_DATA);
     }
+    st_note(ATA_ST_READ, count, t0, st_now());
     return (int)count;
 }
 
@@ -152,6 +205,7 @@ int ata_read_sectors(uint32_t lba, uint32_t count, void *buf) {
     if (!range_ok(lba, count)) return -1;
     ata_lock();
     int r = ata_read_locked(lba, count, buf);
+    if (r < 0) st_error();
     ata_unlock();
 #ifndef PIHOLE_BUILD
     extern void sysstat_disk(int write, uint32_t sectors);
@@ -161,6 +215,7 @@ int ata_read_sectors(uint32_t lba, uint32_t count, void *buf) {
 }
 
 static int ata_write_locked(uint32_t lba, uint32_t count, const void *buf) {
+    uint64_t t0 = st_now();
     outb(ATA_PRI_DRIVE, 0xE0 | ((lba >> 24) & 0x0F));
     ata_io_wait();
     outb(ATA_PRI_SECCOUNT, (uint8_t)count);
@@ -178,8 +233,11 @@ static int ata_write_locked(uint32_t lba, uint32_t count, const void *buf) {
             __asm__ __volatile__("nop");
         }
     }
+    uint64_t t1 = st_now();
+    st_note(ATA_ST_WRITE, count, t0, t1);
     outb(ATA_PRI_CMD, ATA_CMD_CACHE_FLUSH);
     if (ata_poll_ready(0) < 0) return -1;
+    st_note(ATA_ST_FLUSH, 0, t1, st_now());
     return (int)count;
 }
 
@@ -188,6 +246,7 @@ int ata_write_sectors(uint32_t lba, uint32_t count, const void *buf) {
     if (!range_ok(lba, count)) return -1;
     ata_lock();
     int r = ata_write_locked(lba, count, buf);
+    if (r < 0) st_error();
     ata_unlock();
 #ifndef PIHOLE_BUILD
     extern void sysstat_disk(int write, uint32_t sectors);

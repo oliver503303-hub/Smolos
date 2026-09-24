@@ -81,6 +81,31 @@ static int      g_tmr_on[SMP_MAX];          // the core's timer runs (only that 
 int smp_cores(void) { return g_ncores; }
 int smp_machine_cores(void) { return g_machine; }
 
+// v5.6 Phase 6: the time-stamp counter's rate, measured against the PIT
+// from early in the boot on (kernel.c calls smp_tsc_mark; the longer the
+// machine runs, the closer it gets), for the timings of `disk stats`,
+// `disk bench`, `cpu` and a program's start
+static uint64_t g_tsc0, g_tick0;
+static inline uint64_t tsc_now(void) {
+    uint32_t lo, hi;
+    __asm__ __volatile__("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((uint64_t)hi << 32) | lo;
+}
+void smp_tsc_mark(void) {
+    g_tick0 = pit_ticks();
+    g_tsc0 = tsc_now();
+}
+uint64_t smp_tsc_khz(void) {                    // cycles a millisecond (0: not known yet)
+    uint64_t ticks = pit_ticks() - g_tick0;
+    if (!g_tsc0 || ticks < 10) return 0;
+    return (tsc_now() - g_tsc0) / (ticks * 10);  // a tick is 10 ms
+}
+uint64_t smp_tsc_us(uint64_t cycles) {
+    uint64_t khz = smp_tsc_khz();
+    if (!khz) return 0;
+    return cycles / khz * 1000 + cycles % khz * 1000 / khz;
+}
+
 static uint32_t lapic_rd(uint32_t r) { return g_lapic[r / 4]; }
 static void lapic_wr(uint32_t r, uint32_t v) { g_lapic[r / 4] = v; }
 void lapic_eoi(void) { if (g_lapic) lapic_wr(LAPIC_EOI, 0); }
@@ -616,6 +641,16 @@ void smp_cmd(cmd_ctx_t *c, int argc, char **argv) {
         else ksnprintf(b, sizeof(b), "  core %d  APIC id %-3u programs; woken %lu time%s; %s; took over %lu; now: %s", n, g_apic[n],
                        (unsigned long)g_wakes[n], g_wakes[n] == 1 ? "" : "s", use,
                        (unsigned long)sched_core_steals(n), now[0] ? now : "idle");
+        cmd_out(c, b);
+    }
+    // v5.6 Phase 6: the hops (a program's system calls and faults go to
+    // core 0 and back): how many, and how long a move takes
+    uint64_t hn[2], ht[2], hm[2];
+    sched_hop_stats(hn, ht, hm);
+    static const char *const hop_what[2] = { "to core 0 (system calls, faults)", "back to the programs' cores" };
+    for (int k = 0; k < 2; k++) {
+        ksnprintf(b, sizeof(b), "  hops %s: %lu, %lu us each, longest %lu us", hop_what[k], (unsigned long)hn[k],
+                  (unsigned long)(hn[k] ? smp_tsc_us(ht[k] / hn[k]) : 0), (unsigned long)smp_tsc_us(hm[k]));
         cmd_out(c, b);
     }
 }
