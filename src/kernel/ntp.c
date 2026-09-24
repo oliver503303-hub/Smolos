@@ -17,6 +17,9 @@ static char g_status[128] = "off";
 static uint64_t g_last_sync_unix, g_last_try_tick;
 static volatile int g_reply_ok; static volatile uint64_t g_reply_unix;
 static uint16_t g_client_port = 0;
+static int g_tz_min;                     // v5.5: the time zone (minutes east of UTC); the clock keeps local time
+void ntp_set_tz(int minutes) { g_tz_min = minutes; }
+int  ntp_tz(void) { return g_tz_min; }
 
 static void ntp_cb(uint32_t src_ip, uint16_t sport, const uint8_t *body, uint32_t len, void *user) {
     (void)src_ip; (void)sport; (void)user;
@@ -62,7 +65,7 @@ static int do_sync(void) {
     udp_unregister(g_client_port);
     char ips[20]; net_ip_str(ip, ips, sizeof(ips));
     if (!g_reply_ok) { ksnprintf(g_status, sizeof(g_status), "on: no answer from %s (%s)%s", host, ips, sent ? "" : ", could not send"); return -1; }
-    rtc_set_unix(g_reply_unix);
+    rtc_set_unix((uint64_t)((int64_t)g_reply_unix + (int64_t)g_tz_min * 60));
     g_last_sync_unix = g_reply_unix;
     rtc_time_t t; rtc_read(&t);
     ksnprintf(g_status, sizeof(g_status), "on: clock set from %s (%s) at %02d:%02d:%02d UTC",

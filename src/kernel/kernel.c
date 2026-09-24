@@ -12,6 +12,7 @@
 #include "socket.h"
 #include "services.h"
 #include "users.h"
+#include "netcfg.h"
 #endif
 #include "io.h"
 #include "net.h"
@@ -48,7 +49,11 @@ static void draw_splash(void) {
     gfx_text_t(nx - 48, ny + 12, "S", COL_WHITE, 2);
     gfx_text_t(nx + 2, ny + 2, name, 0x303030, 4);
     gfx_text_bold(nx, ny, name, COL_WHITE, 4);
+#ifdef SERVER_BUILD
+    const char *ed = SMOLOS_EDITION_SERVER;
+#else
     const char *ed = SMOLOS_EDITION_DESKTOP;
+#endif
     gfx_text_t(nx + nw - strlen_(ed) * 8 * 2, ny + 36, ed, 0xF0A030, 2);
 
     // Progress trough with three sliding blue blocks.
@@ -121,6 +126,10 @@ void kmain(boot_info_t *bi) {
 #ifdef PIHOLE_BUILD
     kprintf("\n=== %s %s %s booting (build %s) ===\n",
             SMOLOS_NAME, SMOLOS_EDITION_PIHOLE,
+            SMOLOS_VERSION_TAG, SMOLOS_BUILD_DATE);
+#elif defined(SERVER_BUILD)
+    kprintf("\n=== %s %s %s booting (build %s) ===\n",
+            SMOLOS_NAME, SMOLOS_EDITION_SERVER,
             SMOLOS_VERSION_TAG, SMOLOS_BUILD_DATE);
 #else
     kprintf("\n=== %s %s %s booting (build %s) ===\n",
@@ -199,6 +208,11 @@ void kmain(boot_info_t *bi) {
     if (setup_should_run(bi)) setup_run(bi);
 
     syscall_init();
+#ifndef PIHOLE_BUILD
+    // v5.5: finish growing C: if a power cut interrupted it (vfs_grow.c)
+    extern void vfs_grow_recover(void);
+    vfs_grow_recover();
+#endif
     fs_init();
 
 #ifndef PIHOLE_BUILD
@@ -207,11 +221,25 @@ void kmain(boot_info_t *bi) {
     // Administrator's password itself (tshell.c); the desktop's Welcome
     // screen is part of the window manager (logon.c).
     users_init();
+    // v5.5: C: made again over a disk that was made bigger: on a new
+    // server by itself, otherwise when an Administrator asked (vfs_grow.c)
+    extern void vfs_grow_at_boot(int new_server);
+#ifdef SERVER_BUILD
+    vfs_grow_at_boot(users_demo());            // (no account was ever made: a new server)
+#else
+    vfs_grow_at_boot(0);
+#endif
+#ifdef SERVER_BUILD
+    // v5.5: the Server edition is set up from a web browser (webadmind's
+    // setup wizard), not on its own screen
+    if (setup_first_boot()) kprintf("[boot] first start: set this server up in a web browser\n");
+#else
     if (!boot_text_only() && setup_first_boot()) {
         // First start after Setup: computer name, user name, password.
         setup_oobe(g_user, sizeof(g_user));
         kprintf("[boot] first-boot setup done, user='%s'\n", g_user);
     }
+#endif
 #endif
     mouse_init();
 
@@ -234,7 +262,7 @@ void kmain(boot_info_t *bi) {
     pihole_v2_init();
 #endif
 
-#ifndef PIHOLE_BUILD
+#if !defined(PIHOLE_BUILD) && !defined(SERVER_BUILD)
     if (boot_text_only()) {
         // No scheduler in text-only mode — PIT IRQ is unmasked but the
         // tick handler is harmless without a sched_start. Run the text
@@ -294,9 +322,29 @@ void kmain(boot_info_t *bi) {
     if (!task_spawn_kernel("p2web", pihole2_webui_task, 0))
         kprintf("[boot] warning: pihole2 webui task spawn failed\n");
 #else
+    netcfg_init();                // v5.5: DHCP or a fixed address, the fallback address, mDNS (C:\\system\\network.cfg)
     services_init();              // v5.0: network services (off by default) from C:\\system\\services.cfg
+    extern void acpi_init(void);
+    acpi_init();                  // v5.5: the hypervisor's Shutdown (ACPI power button) shuts down cleanly
+    extern void qga_init(void);
+    qga_init();                   // v5.5: the QEMU guest agent (Proxmox shows the address, shuts down through it)
+#ifdef SERVER_BUILD
+    // v5.5: the screen shows the web admin's address; the desktop only
+    // when an Administrator turned it on
+    extern void srv_console_task(void *);
+    extern void srv_console_mark_wm(void);
+    extern void srv_serial_init(void);
+    srv_serial_init();            // v5.5: the serial console (Proxmox's serial terminal): Administrators sign in
+    if (setup_desktop_on() && !boot_text_only()) {
+        srv_console_mark_wm();
+        if (!task_spawn_kernel("wm", wm_main_task, (void *)g_user))
+            panic("boot: cannot spawn wm task");
+    } else if (!task_spawn_kernel("console", srv_console_task, 0))
+        kprintf("[boot] warning: console task spawn failed\n");
+#else
     if (!task_spawn_kernel("wm", wm_main_task, (void *)g_user))
         panic("boot: cannot spawn wm task");
+#endif
     if (net_present() && !task_spawn_kernel("net", net_task, 0))
         kprintf("[boot] warning: net task spawn failed, continuing offline\n");
 #endif

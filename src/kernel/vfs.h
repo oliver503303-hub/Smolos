@@ -57,6 +57,13 @@ typedef struct {
 void    vfs_init(void);                         // mount the disk volume or fall back to ramfs
 int     vfs_uses_disk(void);
 const char *vfs_volume_name(void);              // "FAT32 on IDE disk" / "ramfs"
+void     vfs_quiesce(void);           // v5.5: shutdown: no file operation after this
+void     vfs_partition(uint32_t *lba, uint32_t *len);          // v5.5: C:'s place on the disk (0 = none)
+int      vfs_remake_volume(uint32_t lba, uint32_t len);        // v5.5: format C: over [lba, lba+len) and mount it
+int      vfs_set_mtime(const char *canon, uint32_t unix_time);  // v5.5
+int      vfs_freeze(void);            // v5.5: guest agent: no file operation until vfs_thaw(); 1 = frozen now
+int      vfs_thaw(void);              //       1 = it was frozen
+int      vfs_frozen(void);
 uint64_t vfs_total_bytes(void);
 uint64_t vfs_free_bytes(void);
 

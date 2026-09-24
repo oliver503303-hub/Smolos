@@ -95,6 +95,10 @@ enum {
     SYS_USERINFO    = 66,  // (name or 0, uid or -1 = me, smol_userinfo_t *) -> 0 or -2 (no such account)
     SYS_SHAREHASH   = 67,  // (name, uint8_t hash[16]) -> uid, or -1 (no account / no sharing password); SYSTEM only
     SYS_ACCESS      = 68,  // (path, SMOL_ACC_*) -> 0 if the user the caller acts as may, -13 if not
+    // v5.5 (the Server edition's web admin; any program may call them)
+    SYS_ACCOUNT     = 69,  // (SMOL_ACCT_* op, a, b, c, n) change accounts as the user the caller acts as
+    SYS_STATS       = 70,  // (smol_stats_t *) counters for resource graphs
+    SYS_KLOG        = 71,  // (uint64_t *pos, buf, cap) -> bytes of whole log lines from *pos on; *pos advances
     SYS_MAX
 };
 
@@ -227,5 +231,45 @@ typedef struct {
     int32_t  screen_w, screen_h;
     int32_t  pid, ppid;
 } smol_sysinfo_t;
+
+// v5.5 SYS_ACCOUNT: every change is checked as the user the caller acts
+// as (an Administrator, or yourself for your own passwords), exactly as
+// Control Panel > User Accounts on the desktop. Strings a, b, c; number n.
+enum {
+    SMOL_ACCT_SETUP = 0,        // a name, b password, c computer name: the first Administrator (SYSTEM only, before any account exists)
+    SMOL_ACCT_ADD,              // a name, b password, n 1 = Administrator -> uid
+    SMOL_ACCT_REMOVE,           // a name, n 1 = delete C:\Users\<name> too
+    SMOL_ACCT_TYPE,             // a name, n 1 = Administrator, 0 = Standard user
+    SMOL_ACCT_PASSWORD,         // a name, b old password (your own account), c new password
+    SMOL_ACCT_SHAREPW,          // a name, b sharing password ("" removes it)
+    SMOL_ACCT_WWW,              // n 1 = Standard users may edit C:\www
+    SMOL_ACCT_AT,               // n index, a (smol_userinfo_t *) out -> 0, or 1 past the end
+    SMOL_ACCT_STATE,            // -> 0 accounts exist, 1 none yet (setup not done), 2 the account list is damaged
+    SMOL_ACCT_HOSTNAME,         // a computer name (Administrators): 1-15 letters, digits, '-'
+};
+// negative results: -1 wrong password, -3 not allowed, -4 bad name or
+// password, -5 exists, -6 would leave no Administrator, -7 cannot save,
+// -8 full (16 accounts), -9 no such account, -10 that is you, -11 damaged
+
+typedef struct {
+    uint64_t ticks;                     // PIT ticks since boot (100 Hz)
+    uint64_t idle_ticks;                // ticks the CPU had nothing to do
+    uint64_t net_rx_bytes, net_tx_bytes;
+    uint64_t net_rx_packets, net_tx_packets;
+    uint64_t disk_read_sectors, disk_write_sectors;   // 512-byte sectors
+    uint64_t disk_reads, disk_writes;   // requests
+    uint64_t mem_total, mem_free;       // bytes
+    uint64_t heap_used, heap_total;     // kernel heap, bytes
+    uint64_t vol_total, vol_free;       // C:, bytes
+    uint32_t procs, tasks;              // programs, kernel tasks
+    uint32_t tcp_conns, tcp_listen;
+    uint32_t ip, mask, gateway, dns;    // host order
+    uint32_t addr_source;               // 0 none, 1 DHCP, 2 fixed, 3 fallback
+    uint32_t link_up;
+    uint32_t desktop;                   // 1: the desktop runs on the computer's own screen
+    uint32_t edition;                   // 0 desktop, 1 server
+    uint64_t boot_unix;                 // RTC time (local) at boot
+    char     cpu[48];                   // CPU brand string
+} smol_stats_t;
 
 #endif

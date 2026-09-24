@@ -1,0 +1,933 @@
+// SmolOS Server — the apps of the web desktop: Control Panel, File
+// Station, Terminal, Resource Monitor, Log Center, Package Center,
+// Storage Manager and Help.
+'use strict';
+
+// ------------------------------------------------------------ shared bits for pages
+function section(title, ...kids) { return h('div.section', title ? h('h3', title) : null, ...kids); }
+function setrow(label, sub, ctl) { return h('div.setrow', h('div.l', h('b', label), sub ? h('span', sub) : null), ctl); }
+function sw(checked, onchange, label) {
+  const i = h('input', { type: 'checkbox', checked, 'aria-label': label || '' });
+  if (onchange) i.addEventListener('change', onchange);
+  return h('label.switch', i, h('span'));
+}
+function swVal(el) { return $('input', el).checked ? 1 : 0; }
+function input(value, attrs) { return h('input.input', Object.assign({ type: 'text', value: value == null ? '' : value, spellcheck: 'false', autocomplete: 'off' }, attrs || {})); }
+function select(value, options, attrs) { return h('select.input', attrs || {}, options.map(o => h('option', { value: o[0], selected: String(o[0]) === String(value) }, o[1]))); }
+function applyBar(onApply, onReset) {
+  const b = h('button.btn.primary', { type: 'button' }, 'Apply');
+  b.addEventListener('click', async () => {
+    b.disabled = true;
+    const old = b.textContent;
+    b.textContent = 'Saving...';
+    try { await onApply(); } finally { b.disabled = false; b.textContent = old; }
+  });
+  return h('div.bar-actions', onReset ? h('button.btn', { type: 'button', onclick: onReset }, 'Reset') : null, b);
+}
+async function saveSection(fields, okMsg) {
+  try {
+    const r = await api('settings', fields);
+    toast(okMsg || r.message || 'Saved.');
+    return true;
+  } catch (e) { toast(e.message, true); return false; }
+}
+function pill(on, onText, offText) { return h('span.pill' + (on ? '.green' : ''), on ? (onText || 'Running') : (offText || 'Stopped')); }
+function statusText(s) { return String(s || '').replace(/^on: /, ''); }
+function kvTable(rows) {
+  return h('table.kvt', h('tbody', rows.filter(Boolean).map(r => h('tr', h('th', r[0]), h('td', r[1] == null || r[1] === '' ? '-' : r[1])))));
+}
+function loading() { return h('div.empty', h('span.spin')); }
+
+// ------------------------------------------------------------ Control Panel
+const CP = [
+  { cat: 'File Sharing', items: [['fileservices', 'smb', 'File Services'], ['users', 'users', 'User & Group']] },
+  { cat: 'Connectivity', items: [['network', 'network', 'Network'], ['security', 'security', 'Security'], ['terminal', 'ssh', 'Terminal & SSH']] },
+  { cat: 'System', items: [['info', 'info', 'Info Center'], ['portal', 'login', 'Login Portal'], ['regional', 'time', 'Regional Options'],
+    ['power', 'power', 'Hardware & Power'], ['update', 'update', 'Update & Restore']] },
+  { cat: 'Services', items: [['web', 'web', 'Web Station']] },
+];
+const CP_PAGES = {};
+
+APPS.controlpanel = {
+  title: 'Control Panel', icon: 'controlpanel', w: 980, h: 640, help: true, keywords: 'settings network users',
+  open(w, page) {
+    const side = h('div.side', { role: 'navigation' });
+    const main = h('div.main');
+    w.body.append(side, main);
+    w.go = async id => {
+      main.innerHTML = '';
+      $$('button', side).forEach(b => b.classList.toggle('on', b.dataset.id === id));
+      if (!id) { side.style.display = 'none'; home(); w.setTitle('Control Panel'); return; }
+      side.style.display = '';
+      const item = CP.flatMap(c => c.items).find(i => i[0] === id);
+      w.setTitle('Control Panel - ' + item[2]);
+      main.appendChild(loading());
+      let st = null;
+      try { st = id === 'users' || id === 'info' ? null : await api('settings'); }
+      catch (e) { main.innerHTML = ''; main.appendChild(h('div.error', e.message)); return; }
+      main.innerHTML = '';
+      main.scrollTop = 0;
+      try { await CP_PAGES[id](main, st, w); } catch (e) { main.appendChild(h('div.error', e.message)); }
+    };
+    side.appendChild(h('button.home', { type: 'button', onclick: () => w.go(null) }, svg(line('grid')), 'All settings'));
+    CP.forEach(c => {
+      side.appendChild(h('div.grp', c.cat));
+      c.items.forEach(i => side.appendChild(h('button', { type: 'button', 'data-id': i[0], onclick: () => w.go(i[0]) }, svg(icon(i[1], 'icon')), i[2])));
+    });
+    function home() {
+      main.appendChild(h('div.cp-home', CP.map(c => h('div.cp-cat', h('div', c.cat),
+        h('div.cp-grid', c.items.map(i => h('button.cp-item', { type: 'button', onclick: () => w.go(i[0]) }, svg(icon(i[1], 'icon')), h('span', i[2]))))))));
+    }
+    w.onArg = id => w.go(id);
+    w.go(page || null);
+  },
+};
+
+CP_PAGES.fileservices = (m, st) => {
+  const svc = st.services, smb = st.smb;
+  const on = sw(svc.smb === '1', null, 'Enable SMB');
+  const share = input(smb.share || 'C', { maxlength: 32 });
+  const ro = sw(smb.read_only === '1', null, 'Read only');
+  const sign = select(smb.signing || 'required', [['required', 'Required (recommended)'], ['enabled', 'Enabled (older clients)']]);
+  m.append(h('h2', 'File Services'), h('p.desc', 'Share this server\'s disk with Windows, macOS and Linux computers over SMB. Each account signs in with its own sharing password (set it in User & Group) and sees what that account may see.'),
+    section('SMB',
+      setrow('Enable SMB service', statusText(svc.smb_status), on),
+      setrow('Share name', `Windows: \\\\${(S.info && S.info.net && S.info.net.ip) || 'address'}\\${smb.share || 'C'}`, share),
+      setrow('Read only', 'Other computers can read but not change files.', ro),
+      setrow('SMB signing', 'Signed messages cannot be changed on the way.', sign),
+      applyBar(async () => {
+        const ok = await saveSection({ section: 'smb', share: share.value.trim(), read_only: swVal(ro), signing: sign.value });
+        if (ok) await saveSection({ section: 'services', smb: swVal(on) });
+        CP_reload();
+      })));
+};
+
+CP_PAGES.users = async (m) => {
+  m.append(h('h2', 'User & Group'), h('p.desc', 'Accounts of this server. Administrators manage everything and may sign in here; Standard users use their own folder (C:\\Users\\name) and the shared ones, over SSH, file sharing and on the desktop.'));
+  const tbl = h('table.grid'), toolbar = h('div.toolbar.inline');
+  const www = h('div');
+  m.append(toolbar, h('div.tablebox', tbl), www);
+  let sel = null, list = [];
+  const load = async () => {
+    const r = await api('users');
+    list = r.users || [];
+    tbl.innerHTML = '';
+    tbl.appendChild(h('thead', h('tr', ['Name', 'Type', 'Password', 'Sharing password', ''].map(t => h('th', t)))));
+    const tb = h('tbody');
+    list.forEach(u => {
+      const tr = h('tr' + (sel === u.name ? '.sel' : ''), { tabindex: 0, onclick: () => { sel = u.name; load2(); } },
+        h('td', h('div.fs-name', svg(icon('users', 'icon')), h('b', u.name))),
+        h('td', u.admin ? h('span.pill.blue', 'Administrator') : h('span.pill', 'Standard user')),
+        h('td', u.password ? 'Set' : 'None'), h('td', u.sharing ? 'Set' : 'None'), h('td', u.me ? h('span.pill.green', 'You') : ''));
+      tr.addEventListener('dblclick', () => { sel = u.name; edit(); });
+      tb.appendChild(tr);
+    });
+    tbl.appendChild(tb);
+    www.innerHTML = '';
+    www.appendChild(section('Web site', setrow('Standard users may edit the web site', 'They may change the files in C:\\www (Web Station).',
+      sw(r.www_editors, async e => { try { await api('users', { op: 'www', on: e.target.checked ? 1 : 0 }); toast('Saved.'); } catch (x) { toast(x.message, true); e.target.checked = !e.target.checked; } }))));
+  };
+  const load2 = () => $$('tbody tr', tbl).forEach((tr, i) => tr.classList.toggle('sel', list[i] && list[i].name === sel));
+  const need = () => { if (!sel) { toast('Choose an account first.', true); return false; } return true; };
+  const run = async (fields, msg) => { try { await api('users', fields); toast(msg); await load(); } catch (e) { toast(e.message, true); } };
+  const create = async () => {
+    const v = await formDialog('Create an account', [
+      { name: 'name', label: 'Name', hint: '1 to 20 letters, digits, ".", "_" or "-".' },
+      { name: 'password', label: 'Password', type: 'password', autocomplete: 'new-password', hint: 'At least 8 characters.' },
+      { name: 'confirm', label: 'Confirm password', type: 'password', autocomplete: 'new-password' },
+      { name: 'admin', label: 'Type', type: 'select', value: '0', options: [['0', 'Standard user'], ['1', 'Administrator']] }], 'Create');
+    if (!v) return;
+    if (v.password !== v.confirm) { toast('The passwords do not match.', true); return; }
+    sel = v.name;
+    run({ op: 'add', name: v.name, password: v.password, admin: v.admin }, `The account ${v.name} was created.`);
+  };
+  const edit = async () => {
+    if (!need()) return;
+    const u = list.find(x => x.name === sel);
+    const v = await formDialog('Edit ' + sel, [{ name: 'admin', label: 'Type', type: 'select', value: u.admin ? '1' : '0', options: [['0', 'Standard user'], ['1', 'Administrator']] }], 'Save');
+    if (v) run({ op: 'type', name: sel, admin: v.admin }, 'Saved.');
+  };
+  const pw = async () => {
+    if (!need()) return;
+    const me = list.find(x => x.name === sel).me;
+    const f = [{ name: 'password', label: 'New password', type: 'password', autocomplete: 'new-password', hint: 'At least 8 characters.' },
+      { name: 'confirm', label: 'Confirm the new password', type: 'password', autocomplete: 'new-password' }];
+    if (me) f.unshift({ name: 'old', label: 'Current password', type: 'password', autocomplete: 'current-password' });
+    const v = await formDialog('Password of ' + sel, f, 'Change');
+    if (!v) return;
+    if (v.password !== v.confirm) { toast('The passwords do not match.', true); return; }
+    run({ op: 'password', name: sel, old: v.old || '', password: v.password }, 'The password was changed.');
+  };
+  const share = async () => {
+    if (!need()) return;
+    const v = await formDialog('Sharing password of ' + sel, [
+      { name: 'password', label: 'Sharing password', type: 'password', autocomplete: 'new-password', hint: 'Used by file sharing (SMB) only. 8 or more characters; empty removes it.' }], 'Save',
+      'File sharing uses its own password, so the account password never has to be stored in the weaker form SMB needs.');
+    if (v) run({ op: 'sharepw', name: sel, password: v.password }, v.password ? 'The sharing password was set.' : 'The sharing password was removed.');
+  };
+  const del = async () => {
+    if (!need()) return;
+    const v = await dialog('Delete ' + sel + '?', h('div', h('p', { style: 'margin-top:0' }, 'The account can no longer sign in anywhere.'),
+      h('label.check', h('input#deltree', { type: 'checkbox' }), `Also delete its folder C:\\Users\\${sel}`)),
+      [{ label: 'Cancel', value: null }, { label: 'Delete', value: 'go', danger: true }]);
+    if (v !== 'go') return;
+    const tree = document.getElementById('deltree');
+    run({ op: 'remove', name: sel, delete_files: tree && tree.checked ? 1 : 0 }, 'The account was deleted.');
+    sel = null;
+  };
+  toolbar.append(h('button.btn.primary.small', { type: 'button', onclick: create }, 'Create'), h('button.btn.small', { type: 'button', onclick: edit }, 'Edit'),
+    h('button.btn.small', { type: 'button', onclick: pw }, 'Password'), h('button.btn.small', { type: 'button', onclick: share }, 'Sharing password'),
+    h('button.btn.small.danger', { type: 'button', onclick: del }, 'Delete'));
+  await load();
+};
+
+CP_PAGES.network = (m, st) => {
+  const n = st.net;
+  const name = input(st.name, { maxlength: 15 });
+  const mode = n.mode === 'fixed' ? 'fixed' : 'dhcp';
+  const rd = v => h('input', { type: 'radio', name: 'netmode', value: v, checked: mode === v });
+  const r1 = rd('dhcp'), r2 = rd('fixed');
+  const bits = m2 => { let b = 0; String(m2).split('.').forEach(o => { let x = +o; while (x & 128) { b++; x = (x << 1) & 255; } }); return b; };
+  const ip = input(n.cfg_ip ? `${n.cfg_ip}/${bits(n.cfg_mask || '255.255.255.0')}` : (n.ip ? `${n.ip}/${bits(n.mask || '255.255.255.0')}` : ''), { placeholder: '192.168.1.20/24' });
+  const gw = input(n.cfg_gateway || n.gateway, { placeholder: '192.168.1.1' });
+  const dns = input(n.cfg_dns || n.dns, { placeholder: '192.168.1.1' });
+  const fbOn = sw(n.fallback !== 'off');
+  const fb = input(n.fallback === 'off' ? '192.168.1.250/24' : n.fallback);
+  const mdns = sw(n.mdns === '1');
+  const fixedBox = h('div.subfields', setrow('IP address', 'With the network size, e.g. 192.168.1.20/24', ip), setrow('Gateway', null, gw), setrow('DNS server', null, dns));
+  const sync = () => { fixedBox.style.display = r2.checked ? '' : 'none'; };
+  r1.addEventListener('change', sync); r2.addEventListener('change', sync);
+  sync();
+  const src = { dhcp: 'from DHCP', fixed: 'fixed', fallback: 'fallback (no DHCP server answered)', none: 'none yet' }[n.source] || n.source;
+  m.append(h('h2', 'Network'), h('p.desc', 'The server\'s name and address. It gets its address from DHCP; with no DHCP server it uses the fallback address after a minute. It answers as name.local (mDNS) on the local network.'),
+    section('General', setrow('Server name', 'Also its .local name and the name the certificate is made for. 1-15 letters, digits or "-".', name),
+      applyBar(async () => { if (await saveSection({ section: 'name', name: name.value.trim() })) { S.state.name = name.value.trim(); CP_reload(); } })),
+    section('Network interface (virtio-net)', kvTable([['Status', n.status], ['Address', n.ip ? `${n.ip} / ${n.mask}` : ''], ['Source', src], ['Gateway', n.gateway], ['DNS server', n.dns], ['MAC address', n.mac]])),
+    section('IPv4 settings',
+      h('label.radio-line', r1, h('span', h('b', 'Get the address automatically (DHCP)'))),
+      h('label.radio-line', r2, h('span', h('b', 'Use a fixed address'))),
+      fixedBox,
+      setrow('Fallback address', 'Used when no DHCP server answers within a minute.', h('div.inline', fbOn, fb)),
+      setrow('Answer as ' + (n.mdns_name || 'name.local'), 'mDNS on the local network (port 5353).', mdns),
+      applyBar(async () => {
+        const fixed = r2.checked;
+        if (fixed && !(await confirmBox('Change the address?', 'If the address changes, this page loses the server: open it again at https://' + ip.value.split('/')[0] + ':' + S.state.https_port + '/', 'Change'))) return;
+        await saveSection({ section: 'network', mode: fixed ? 'fixed' : 'dhcp', ip: ip.value.trim(), gateway: gw.value.trim(), dns: dns.value.trim(),
+          fallback: swVal(fbOn) ? fb.value.trim() : '', mdns: swVal(mdns) });
+        CP_reload();
+      })));
+};
+
+CP_PAGES.security = (m, st) => {
+  const icmp = sw(st.services.icmp === '1');
+  m.append(h('h2', 'Security'), h('p.desc', 'The certificate of this web admin and what the server answers on the network.'),
+    section('Certificate',
+      kvTable([['Certificate', st.cert_auto ? 'Made by this server (self-signed) for its name and address' : 'Your own (C:\\system\\webadmin\\cert.pem)'],
+        ['SHA-256 fingerprint', h('code.fp', st.cert_fingerprint || '-')]]),
+      h('p.hint', 'Your browser warns about a self-signed certificate once: compare the fingerprint it shows with this one. To use your own certificate, put cert.pem (the chain, server certificate first) and key.pem (EC or RSA) in C:\\system\\webadmin with File Station and restart.'),
+      h('div.bar-actions', h('button.btn', { type: 'button', onclick: async () => {
+        if (await confirmBox('Make a new certificate?', 'Browsers warn once more for the new one.', 'Make new')) { if (await saveSection({ section: 'cert' })) setTimeout(() => location.reload(), 1500); }
+      } }, 'Make a new certificate'))),
+    section('Network',
+      setrow('Answer ping (ICMP echo)', 'Other computers can see the server with ping.', icmp),
+      applyBar(async () => { await saveSection({ section: 'services', icmp: swVal(icmp) }); })),
+    section('Sign-in protection', h('p.hint', 'Failed sign-ins pause the address they come from; set how many in Login Portal.'),
+      h('div.bar-actions', h('button.btn', { type: 'button', onclick: () => APPS_go('controlpanel', 'portal') }, 'Open Login Portal'))));
+};
+
+CP_PAGES.terminal = (m, st) => {
+  const svc = st.services, ssh = st.ssh;
+  const on = sw(svc.ssh === '1');
+  const port = input(ssh.port || '22', { type: 'number', min: 1, max: 65535 });
+  const pwl = sw(ssh.password_login !== '0');
+  const max = input(ssh.max_sessions || '4', { type: 'number', min: 1, max: 8 });
+  const serial = sw(svc.serial !== '0');
+  m.append(h('h2', 'Terminal & SSH'), h('p.desc', 'Log on to this server with SSH (any account with a password), and copy files with sftp or scp. Keys go in C:\\Users\\name\\.ssh\\authorized_keys.'),
+    section('SSH',
+      setrow('Enable SSH service', statusText(svc.ssh_status), on),
+      setrow('Port', 'The normal SSH port is 22.', port),
+      setrow('Password logins', 'Off: only keys in authorized_keys work.', pwl),
+      setrow('Sessions at the same time', '1 to 8', max),
+      kvTable([['Host key fingerprint', h('code.fp', st.ssh_fingerprint || '(made when SSH first starts)')]]),
+      applyBar(async () => {
+        const ok = await saveSection({ section: 'ssh', port: port.value, password_login: swVal(pwl), max_sessions: max.value });
+        if (ok) await saveSection({ section: 'services', ssh: swVal(on) });
+        CP_reload();
+      })),
+    // v5.5: the serial console (COM1): Proxmox's Console > xterm.js, qm terminal, virsh console
+    section('Serial console',
+      setrow('Allow sign-in on the serial port', 'Administrators sign in with their password on the VM\'s serial port (Proxmox: add a Serial Port, then Console > xterm.js). The kernel log is written there too.', serial),
+      h('p.hint', statusText(svc.serial_status || '')),
+      applyBar(async () => { await saveSection({ section: 'services', serial: swVal(serial) }); CP_reload(); })));
+};
+
+CP_PAGES.info = async (m) => {
+  m.append(h('h2', 'Info Center'));
+  const tabs = h('div.tabs');
+  const body = h('div');
+  m.append(tabs, body);
+  const i = await api('info');
+  const net = i.net || {}, svc = i.services || {};
+  const pages = {
+    General: () => kvTable([['Server name', i.name], ['Product', 'SmolOS Server ' + i.version], ['CPU', i.cpu], ['Memory', fmtBytes(i.mem_total)],
+      ['Used memory', fmtBytes(i.mem_used)], ['Time', i.time], ['Up for', fmtUptime(i.uptime)], ['Programs running', i.procs], ['Kernel tasks', i.tasks],
+      ['Accounts', i.accounts], ['Signed-in web sessions', i.sessions], ['Desktop on the server\'s screen', i.desktop ? 'On' : 'Off']]),
+    Network: () => kvTable([['Status', net.status], ['Address', net.ip], ['Subnet mask', net.mask], ['Gateway', net.gateway], ['DNS server', net.dns],
+      ['MAC address', net.mac], ['Settings', net.mode === 'fixed' ? 'Fixed address' : 'DHCP'], ['Fallback address', net.fallback], ['mDNS name', net.mdns === '1' ? net.mdns_name : 'Off'],
+      ['Web admin', `http://${net.ip || 'address'}:${i.http_port}  ·  https://${net.ip || 'address'}:${i.https_port}`]]),
+    Storage: () => kvTable([['Volume', 'C: (FAT32)'], ['Capacity', fmtBytes(i.vol_total)], ['Used', fmtBytes(i.vol_total - i.vol_free)], ['Free', fmtBytes(i.vol_free)], ['Status', 'Healthy']]),
+    Services: () => h('table.grid', h('thead', h('tr', h('th', 'Service'), h('th', 'State'), h('th', 'Details'))),
+      h('tbody', [['webadmin', 'Web admin (this page)'], ['ssh', 'Terminal & SSH'], ['smb', 'File Services (SMB)'], ['http', 'Web Station (HTTP)'],
+        ['https', 'Web Station (HTTPS)'], ['ntp', 'Time sync (NTP)'], ['icmp', 'Ping']].map(s => h('tr', h('td', s[1]), h('td', pill(svc[s[0]] === '1')), h('td', statusText(svc[s[0] + '_status'])))))),
+  };
+  const show = name => { $$('button', tabs).forEach(b => b.classList.toggle('on', b.textContent === name)); body.innerHTML = ''; body.appendChild(pages[name]()); };
+  Object.keys(pages).forEach(k => tabs.appendChild(h('button', { type: 'button', onclick: () => show(k) }, k)));
+  show('General');
+};
+
+CP_PAGES.portal = (m, st) => {
+  const p = st.portal;
+  const hp = input(p.http_port, { type: 'number', min: 1, max: 65535 }), sp = input(p.https_port, { type: 'number', min: 1, max: 65535 });
+  const red = sw(p.redirect == 1);
+  const to = input(p.timeout, { type: 'number', min: 1, max: 1440 });
+  const att = input(p.attempts, { type: 'number', min: 1, max: 100 }), pa = input(p.pause, { type: 'number', min: 1, max: 1440 });
+  const hosts = input(p.hosts, { placeholder: 'server.home.lan, nas.example.org' });
+  m.append(h('h2', 'Login Portal'), h('p.desc', 'How this web admin is reached, and how it protects the sign-in.'),
+    section('Web admin',
+      setrow('HTTP port', 'Plain HTTP (the setup wizard, then only a pointer to HTTPS).', hp),
+      setrow('HTTPS port', 'Where Administrators sign in.', sp),
+      setrow('Send HTTP visitors to HTTPS', 'Recommended: the password never goes over the network unencrypted.', red),
+      setrow('More host names', 'Names (other than the address and name.local) the web admin answers to, comma separated. Other names are refused (DNS rebinding).', hosts)),
+    section('Sign-in',
+      setrow('End a sign-in after', 'minutes without activity', to),
+      setrow('Failed sign-ins before a pause', 'from one address', att),
+      setrow('Pause', 'minutes', pa),
+      applyBar(async () => {
+        const ok = await saveSection({ section: 'portal', http_port: hp.value, https_port: sp.value, redirect: swVal(red), timeout: to.value, attempts: att.value, pause: pa.value, hosts: hosts.value.trim() });
+        if (ok && String(sp.value) !== String(p.https_port) && location.protocol === 'https:') {
+          setTimeout(() => { location.href = `https://${location.hostname}:${sp.value}/`; }, 1500);
+        }
+      })));
+};
+
+CP_PAGES.regional = (m, st) => {
+  const svc = st.services;
+  const tzm = parseInt(svc.tz || '0', 10);
+  const tzOpts = [];
+  for (let q = -12 * 4; q <= 14 * 4; q++) {
+    const min = q * 15;
+    if (min % 30 !== 0 && ![345, 525, 765].includes(Math.abs(min))) continue;
+    const a = Math.abs(min), s = (min < 0 ? '-' : '+') + String(Math.floor(a / 60)).padStart(2, '0') + ':' + String(a % 60).padStart(2, '0');
+    tzOpts.push([s, 'UTC' + s]);
+  }
+  const cur = (tzm < 0 ? '-' : '+') + String(Math.floor(Math.abs(tzm) / 60)).padStart(2, '0') + ':' + String(Math.abs(tzm) % 60).padStart(2, '0');
+  const tz = select(cur, tzOpts);
+  const ntp = sw(svc.ntp === '1');
+  const server = input(svc.ntp_server || 'pool.ntp.org');
+  const dt = input('', { type: 'datetime-local', step: 1 });
+  const t = String(st.time || '').replace(' ', 'T');
+  dt.value = t;
+  m.append(h('h2', 'Regional Options'), h('p.desc', 'The server\'s clock keeps local time. Time sync asks an NTP server and adds the time zone.'),
+    section('Time', kvTable([['Current time', st.time], ['Time sync', statusText(st.ntp_status)]]),
+      setrow('Time zone', null, tz),
+      setrow('Synchronize with an NTP server', null, ntp),
+      setrow('NTP server', 'e.g. pool.ntp.org or 192.168.1.1', server),
+      applyBar(async () => { await saveSection({ section: 'time', tz: tz.value, ntp: swVal(ntp), ntp_server: server.value.trim() }); CP_reload(); })),
+    section('Set the time by hand', setrow('Date and time', 'Only when time sync is off (it would change it again).', dt),
+      applyBar(async () => { if (!dt.value) return; await saveSection({ section: 'time', date: dt.value.replace('T', ' ') }); CP_reload(); })));
+};
+
+CP_PAGES.power = (m, st) => {
+  const desk = sw(st.services.desktop === '1');
+  const qga = sw(st.services.qga !== '0');
+  m.append(h('h2', 'Hardware & Power'), h('p.desc', 'The server\'s own screen and turning it off.'),
+    section('Screen', setrow('Show the desktop on the server\'s screen', 'Off: the screen shows the address of this web admin. On: the SmolOS desktop with its Welcome screen (starts at once; turning it off takes effect after a restart).', desk),
+      applyBar(async () => { await saveSection({ section: 'desktop', on: swVal(desk) }); })),
+    section('Power',
+      setrow('Restart', 'Stops every service and program, then starts again.', h('button.btn', { type: 'button', onclick: () => power('restart') }, 'Restart')),
+      setrow('Shut down', 'Stops every service and program, then turns the server off.', h('button.btn.danger', { type: 'button', onclick: () => power('shutdown') }, 'Shut down')),
+      h('p.hint', 'The hypervisor\'s Shutdown button (ACPI) and the QEMU guest agent do the same.')),
+    // v5.5: the QEMU guest agent (virtio-serial port org.qemu.guest_agent.0)
+    section('Virtual machine',
+      setrow('Answer the QEMU guest agent', 'With the agent on in Proxmox (Options > QEMU Guest Agent) Proxmox shows this server\'s address, shuts it down cleanly and freezes the disk for backups. The agent never runs programs or changes files.', qga),
+      h('p.hint', statusText(st.services.qga_status || '')),
+      applyBar(async () => { await saveSection({ section: 'services', qga: swVal(qga) }); CP_reload(); })));
+};
+
+CP_PAGES.update = (m, st) => {
+  const file = h('input', { type: 'file', accept: '.txt,text/plain', style: 'display:none' });
+  file.addEventListener('change', async () => {
+    const f = file.files[0];
+    file.value = '';
+    if (!f) return;
+    if (f.size > 60000) { toast('That file is too large for a settings file.', true); return; }
+    const text = await f.text();
+    if (!/\[server\]/.test(text)) { toast('That is not a SmolOS Server settings file.', true); return; }
+    if (!(await confirmBox('Import these settings?', 'The server name, network, services and the programs\' settings are replaced by the ones in ' + f.name + '. Accounts do not change.', 'Import'))) return;
+    try { const r = await api('import', { data: text }); toast(`Imported: ${r.applied} settings applied${r.skipped ? ', ' + r.skipped + ' skipped' : ''}.`); }
+    catch (e) { toast(e.message, true); }
+  });
+  // v5.5: the manual update, as DSM's "Manual DSM Update": upload the file,
+  // the server checks it, you confirm, it installs and restarts
+  const sup = h('input', { type: 'file', accept: '.sup', style: 'display:none' });
+  const bar = h('i'), pct = h('span.pct'), what = h('span');
+  const prog = h('div.up.inline', { style: 'display:none' }, h('div.up-top', what, pct), h('div.track', bar));
+  const upBtn = h('button.btn.primary', { type: 'button', onclick: () => sup.click() }, 'Manual update...');
+  sup.addEventListener('change', () => {
+    const f = sup.files[0];
+    sup.value = '';
+    if (!f) return;
+    if (!/\.sup$/i.test(f.name)) { toast('Choose a SmolOS update file (.sup).', true); return; }
+    if (f.size < 256 || f.size > 2718464) { toast('That file is not a SmolOS update file (its size is wrong).', true); return; }
+    upBtn.disabled = true;
+    prog.style.display = ''; prog.classList.remove('bad');
+    what.textContent = 'Uploading ' + f.name; pct.textContent = '0 %'; bar.style.width = '0';
+    const x = new XMLHttpRequest();
+    x.open('POST', '/webapi/update');
+    x.setRequestHeader('X-CSRF-Token', S.csrf);
+    x.setRequestHeader('Content-Type', 'application/octet-stream');
+    x.upload.onprogress = e => { if (e.lengthComputable) { const p = Math.floor(e.loaded * 100 / e.total); bar.style.width = p + '%'; pct.textContent = p + ' %'; } };
+    x.upload.onload = () => { what.textContent = 'Checking ' + f.name + '...'; pct.textContent = ''; bar.style.width = '100%'; };
+    x.onerror = () => { upBtn.disabled = false; prog.classList.add('bad'); pct.textContent = 'The connection broke.'; };
+    x.onload = async () => {
+      let j = {};
+      try { j = JSON.parse(x.responseText); } catch (e) { /* not JSON */ }
+      upBtn.disabled = false;
+      if (x.status === 401) { sessionEnded(); return; }
+      if (x.status !== 200 || !j.ok) { prog.classList.add('bad'); what.textContent = f.name; pct.textContent = j.error || ('Error ' + x.status); return; }
+      prog.style.display = 'none';
+      const again = j.version === j.installed;
+      const body = h('div',
+        kvTable([['Update file', f.name], ['Version', 'SmolOS Server ' + j.version]].concat(j.build ? [['Build', j.build]] : [],
+          [['Installed now', 'SmolOS Server ' + j.installed], ['Size', fmtBytes(j.size)]])),
+        again ? h('p.hint', 'This is the version installed now: installing it again rewrites the system files (a repair).') : '',
+        h('p.hint.warn', 'The server restarts when the update is installed; everyone connected is disconnected for about a minute.'),
+        h('p.hint', 'Take a snapshot of this virtual machine first (Proxmox: Snapshots > Take Snapshot). If the power fails while the update is being written, the server may not start.'));
+      const go = await dialog('Update SmolOS Server?', body, [{ label: 'Cancel', value: false }, { label: 'Update now', value: true, primary: true }]);
+      if (!go) { try { await api('update/discard', {}); } catch (e) { /* it stays in C:\system */ } return; }
+      const ov = h('div.overlay', h('div.dialog.busy', h('div.db', h('div.spin'), h('div', 'Installing the update. Do not turn off the server...'))));
+      document.body.appendChild(ov);
+      try {
+        const r = await api('update/apply', {});
+        ov.remove();
+        waitForRestart('Restarting ' + S.state.name + ' with SmolOS Server ' + r.version + '...');
+      } catch (e) { ov.remove(); toast(e.message, true); }
+    };
+    x.send(f);
+  });
+  m.append(h('h2', 'Update & Restore'), h('p.desc', 'Updates and a copy of the settings.'),
+    section('SmolOS Server update', kvTable([['Installed version', 'SmolOS Server ' + S.state.version]]),
+      h('p.hint', 'Updates come as a file (smolos-<version>-server.sup) that you upload here; the server checks it, asks you, installs it and restarts. The server never downloads software by itself.'),
+      h('div.bar-actions', sup, upBtn), prog),
+    section('Configuration backup',
+      h('p.hint', 'One text file with the server name, network, services, SSH, file sharing, web site and web admin settings. Accounts and passwords are not in it.'),
+      h('div.bar-actions', file, h('button.btn', { type: 'button', onclick: () => file.click() }, 'Import...'), h('a.btn.primary', { href: '/webapi/export', download: '' }, 'Export'))));
+};
+
+CP_PAGES.web = (m, st) => {
+  const svc = st.services, web = st.web;
+  const http = sw(svc.http === '1'), https = sw(svc.https === '1');
+  const name = input(web.name, { maxlength: 60 });
+  const port = input(web.port || '80', { type: 'number', min: 1, max: 65535 }), hport = input(web.https_port || '443', { type: 'number', min: 1, max: 65535 });
+  const home = input(web.home || 'index.html'), nf = input(web.not_found);
+  const listing = sw(web.listing === '1'), log = sw(web.log !== '0');
+  const ip = (S.info && S.info.net && S.info.net.ip) || location.hostname;
+  m.append(h('h2', 'Web Station'), h('p.desc', 'Host a web site: the files of C:\\www (edit them with File Station).'),
+    section('Web servers',
+      setrow('HTTP', statusText(svc.http_status), http),
+      setrow('HTTPS', statusText(svc.https_status), https),
+      h('div.bar-actions', h('a.btn', { href: `http://${ip}:${port.value}/`, target: '_blank', rel: 'noopener' }, 'Open the site'),
+        h('button.btn', { type: 'button', onclick: () => APPS_go('files', '/www') }, 'Edit the files'))),
+    section('Site',
+      setrow('Site name', 'Shown on the built-in error page and folder lists.', name),
+      setrow('HTTP port', null, port), setrow('HTTPS port', null, hport),
+      setrow('Home page', 'File sent for "/" and every folder.', home),
+      setrow('Not-found page', 'Empty: a built-in page.', nf),
+      setrow('List folders without a home page', null, listing),
+      setrow('Request log', 'C:\\system\\web.log', log),
+      applyBar(async () => {
+        const ok = await saveSection({ section: 'web', name: name.value, port: port.value, https_port: hport.value, home: home.value.trim(), not_found: nf.value.trim(), listing: swVal(listing), log: swVal(log) });
+        if (ok) await saveSection({ section: 'services', http: swVal(http), https: swVal(https) });
+        CP_reload();
+      })));
+};
+
+function CP_reload() { const w = WM.wins.find(x => x.app === 'controlpanel'); if (w) { const on = $('.side button.on', w.el); if (on) w.go(on.dataset.id); } }
+function APPS_go(app, arg) { openApp(app, arg); }
+
+// ------------------------------------------------------------ File Station
+APPS.files = {
+  title: 'File Station', icon: 'files', w: 1000, h: 620, help: true, keywords: 'files upload download',
+  open(w, start) {
+    let cwd = start || '/', entries = [], sel = new Set(), clip = null;
+    const tree = h('div.side.fs-tree');
+    const crumbs = h('div.crumbs');
+    const filter = h('input.input.small', { type: 'search', placeholder: 'Filter', 'aria-label': 'Filter' });
+    const upBtn = h('button.btn.small', { type: 'button', title: 'Up one folder', onclick: () => { if (cwd !== '/') go(cwd.replace(/\/[^/]*$/, '') || '/'); } }, svg(line('up')));
+    const file = h('input', { type: 'file', multiple: true, style: 'display:none' });
+    const tb = h('div.toolbar',
+      upBtn,
+      h('button.btn.small.primary', { type: 'button', onclick: () => file.click() }, 'Upload'),
+      h('button.btn.small', { type: 'button', onclick: () => newFolder() }, 'Create folder'),
+      h('button.btn.small', { type: 'button', onclick: e => actions(e) }, 'Action ▾'),
+      h('button.btn.small', { type: 'button', title: 'Refresh', onclick: () => go(cwd) }, svg(line('refresh'))),
+      h('div.spacer'), filter, file);
+    const tbl = h('table.grid.fs');
+    const listBox = h('div.fs-list', tbl, h('div.drop-hint', 'Drop files to upload them here'));
+    const status = h('div.statusbar');
+    const prog = h('div.uploads');
+    w.body.append(tree, h('div.fs-main', tb, h('div.fs-path', crumbs), listBox, prog, status));
+    // the left tree: the top folders
+    const loadTree = async () => {
+      try {
+        const r = await api('files?path=' + encodeURIComponent('/'));
+        tree.innerHTML = '';
+        tree.appendChild(h('div.grp', 'Volume C:'));
+        tree.appendChild(h('button', { type: 'button', 'data-p': '/', onclick: () => go('/') }, svg(icon('storage', 'icon')), 'C:'));
+        r.entries.filter(e => e[1]).forEach(e => tree.appendChild(h('button', { type: 'button', 'data-p': '/' + e[0], onclick: () => go('/' + e[0]) }, svg(icon('folder', 'icon')), e[0])));
+        tree.appendChild(h('div.grp', 'Your folder'));
+        tree.appendChild(h('button', { type: 'button', 'data-p': '/Users/' + S.user, onclick: () => go('/Users/' + S.user) }, svg(icon('folder', 'icon')), S.user));
+        markTree();
+      } catch (e) { tree.innerHTML = ''; tree.appendChild(h('div.error', e.message)); }
+    };
+    const markTree = () => $$('button', tree).forEach(b => b.classList.toggle('on', b.dataset.p === cwd));
+    const full = n => (cwd === '/' ? '' : cwd) + '/' + n;
+    async function go(p) {
+      try {
+        const r = await api('files?path=' + encodeURIComponent(p));
+        cwd = r.path; entries = r.entries; sel.clear();
+        w.setTitle('File Station - C:' + cwd.replace(/\//g, '\\'));
+        draw();
+        status.textContent = `${entries.length} item${entries.length === 1 ? '' : 's'}${r.more ? ' (more not shown)' : ''}  ·  ${fmtBytes(r.free)} free of ${fmtBytes(r.total)}`;
+        markTree();
+      } catch (e) { toast(e.message, true); }
+    }
+    function draw() {
+      crumbs.innerHTML = '';
+      const parts = cwd.split('/').filter(Boolean);
+      crumbs.appendChild(h('button', { type: 'button', onclick: () => go('/') }, 'C:'));
+      parts.forEach((p, i) => { crumbs.appendChild(h('span.sep', '›')); crumbs.appendChild(h('button', { type: 'button', onclick: () => go('/' + parts.slice(0, i + 1).join('/')) }, p)); });
+      const q = filter.value.trim().toLowerCase();
+      tbl.innerHTML = '';
+      tbl.appendChild(h('thead', h('tr', h('th', 'Name'), h('th.num', 'Size'), h('th', 'Type'), h('th', 'Modified'))));
+      const body = h('tbody');
+      entries.filter(e => !q || e[0].toLowerCase().includes(q)).forEach(e => {
+        const [name, dir, size, mtime] = e;
+        const ext = dir ? 'Folder' : (name.includes('.') ? name.split('.').pop().toUpperCase() + ' file' : 'File');
+        const tr = h('tr' + (sel.has(name) ? '.sel' : ''), { tabindex: 0, 'data-n': name },
+          h('td', h('div.fs-name', svg(icon(dir ? 'folder' : 'file', 'icon')), h('span', name))),
+          h('td.num', dir ? '' : fmtBytes(size)), h('td', ext), h('td', fmtDate(mtime)));
+        tr.addEventListener('click', ev => {
+          if (!(ev.ctrlKey || ev.metaKey)) sel.clear();
+          if (sel.has(name) && (ev.ctrlKey || ev.metaKey)) sel.delete(name); else sel.add(name);
+          $$('tr', body).forEach(r => r.classList.toggle('sel', sel.has(r.dataset.n)));
+        });
+        tr.addEventListener('dblclick', () => { if (dir) go(full(name)); else download(name); });
+        tr.addEventListener('keydown', ev => { if (ev.key === 'Enter') { if (dir) go(full(name)); else download(name); } if (ev.key === 'Delete') { sel.clear(); sel.add(name); del(); } });
+        tr.addEventListener('contextmenu', ev => { ev.preventDefault(); if (!sel.has(name)) { sel.clear(); sel.add(name); $$('tr', body).forEach(r => r.classList.toggle('sel', sel.has(r.dataset.n))); } actions(ev); });
+        body.appendChild(tr);
+      });
+      if (!body.children.length) body.appendChild(h('tr', h('td.empty', { colspan: 4 }, q ? 'Nothing matches the filter.' : 'This folder is empty. Drop files here to upload them.')));
+      tbl.appendChild(body);
+    }
+    filter.addEventListener('input', draw);
+    const selected = () => Array.from(sel);
+    function download(name) {
+      const a = h('a', { href: '/webapi/download?path=' + encodeURIComponent(full(name)), download: name });
+      document.body.appendChild(a); a.click(); a.remove();
+    }
+    async function newFolder() {
+      const v = await formDialog('Create folder', [{ name: 'name', label: 'Name', value: 'New folder' }], 'Create');
+      if (!v) return;
+      try { await api('files', { op: 'mkdir', path: cwd, name: v.name.trim() }); go(cwd); } catch (e) { toast(e.message, true); }
+    }
+    async function rename() {
+      const s = selected();
+      if (s.length !== 1) { toast('Choose one item to rename.', true); return; }
+      const v = await formDialog('Rename', [{ name: 'name', label: 'New name', value: s[0] }], 'Rename');
+      if (!v || v.name === s[0]) return;
+      try { await api('files', { op: 'rename', path: full(s[0]), name: v.name.trim() }); go(cwd); } catch (e) { toast(e.message, true); }
+    }
+    async function del() {
+      const s = selected();
+      if (!s.length) { toast('Choose what to delete.', true); return; }
+      const ok = await confirmBox(`Delete ${s.length === 1 ? s[0] : s.length + ' items'}?`, 'Folders are deleted with everything in them. This cannot be undone.', 'Delete', true);
+      if (!ok) return;
+      try { await api('files', { op: 'delete', paths: s.map(full).join('\n') }); toast('Deleted.'); } catch (e) { toast(e.message, true); }
+      go(cwd);
+    }
+    async function pasteTo(target) {
+      if (!clip) return;
+      try {
+        await api('files', { op: clip.op, paths: clip.paths.join('\n'), to: target });
+        toast(clip.op === 'move' ? 'Moved.' : 'Copied.');
+        if (clip.op === 'move') clip = null;
+      } catch (e) { toast(e.message, true); }
+      go(cwd);
+    }
+    function actions(ev) {
+      const s = selected();
+      const one = s.length === 1 ? entries.find(e => e[0] === s[0]) : null;
+      popupMenu(ev.clientX, ev.clientY, [
+        { label: 'Open', disabled: !one || !one[1], run: () => go(full(one[0])) },
+        { label: 'Download', disabled: !one || one[1], run: () => download(one[0]) },
+        null,
+        { label: 'Copy', disabled: !s.length, run: () => { clip = { op: 'copy', paths: s.map(full) }; toast(`${s.length} item${s.length === 1 ? '' : 's'} to copy: open the target folder, then Paste.`); } },
+        { label: 'Cut', disabled: !s.length, run: () => { clip = { op: 'move', paths: s.map(full) }; toast(`${s.length} item${s.length === 1 ? '' : 's'} to move: open the target folder, then Paste.`); } },
+        { label: 'Paste' + (clip ? ` (${clip.paths.length})` : ''), disabled: !clip, run: () => pasteTo(cwd) },
+        null,
+        { label: 'Rename', disabled: s.length !== 1, run: rename },
+        { label: 'Delete', disabled: !s.length, run: del },
+        null,
+        { label: 'Create folder', run: newFolder },
+        { label: 'Upload', run: () => file.click() },
+      ]);
+    }
+    // uploads: one after the other, each with its own progress bar
+    const queue = [];
+    let busy = false;
+    function upload(files) {
+      Array.from(files).forEach(f => queue.push({ f, dir: cwd }));
+      if (!busy) next();
+    }
+    function next() {
+      const job = queue.shift();
+      if (!job) { busy = false; go(cwd); return; }
+      busy = true;
+      const bar = h('i'), label = h('span', job.f.name), pct = h('span.pct', '0 %');
+      const row = h('div.up', h('div.up-top', label, pct), h('div.track', bar));
+      prog.appendChild(row);
+      const send = overwrite => {
+        const x = new XMLHttpRequest();
+        x.open('POST', `/webapi/upload?dir=${encodeURIComponent(job.dir)}&name=${encodeURIComponent(job.f.name)}&overwrite=${overwrite ? 1 : 0}`);
+        x.setRequestHeader('X-CSRF-Token', S.csrf);
+        x.setRequestHeader('Content-Type', 'application/octet-stream');
+        x.upload.onprogress = e => { if (e.lengthComputable) { const p = Math.floor(e.loaded * 100 / e.total); bar.style.width = p + '%'; pct.textContent = p + ' %'; } };
+        x.onload = async () => {
+          let j = {};
+          try { j = JSON.parse(x.responseText); } catch (e) { /* not JSON */ }
+          if (x.status === 409 && /file with that name/.test(j.error || '') && !overwrite) {
+            if (await confirmBox('Replace ' + job.f.name + '?', 'A file with that name is already in this folder.', 'Replace')) { send(true); return; }
+            row.remove(); next(); return;
+          }
+          if (x.status === 401) { sessionEnded(); return; }
+          if (x.status >= 200 && x.status < 300) { pct.textContent = 'Done'; bar.style.width = '100%'; setTimeout(() => row.remove(), 1500); }
+          else { row.classList.add('bad'); pct.textContent = j.error || ('Error ' + x.status); setTimeout(() => row.remove(), 8000); }
+          next();
+        };
+        x.onerror = () => { row.classList.add('bad'); pct.textContent = 'The connection broke.'; setTimeout(() => row.remove(), 8000); next(); };
+        x.send(job.f);
+      };
+      send(false);
+    }
+    file.addEventListener('change', () => { upload(file.files); file.value = ''; });
+    listBox.addEventListener('dragover', e => { e.preventDefault(); listBox.classList.add('dragging'); });
+    listBox.addEventListener('dragleave', e => { if (e.target === listBox) listBox.classList.remove('dragging'); });
+    listBox.addEventListener('drop', e => { e.preventDefault(); listBox.classList.remove('dragging'); if (e.dataTransfer.files.length) upload(e.dataTransfer.files); });
+    listBox.addEventListener('contextmenu', e => { if (!e.target.closest('tr')) { e.preventDefault(); sel.clear(); draw(); actions(e); } });
+    w.onArg = p => go(p);
+    loadTree();
+    go(cwd);
+  },
+};
+
+// ------------------------------------------------------------ Terminal
+APPS.terminal = {
+  title: 'Terminal', icon: 'terminal', w: 860, h: 520, single: false, keywords: 'shell command console ssh',
+  open(w) {
+    const out = h('div.out', { role: 'log', 'aria-live': 'polite' });
+    const prompt = h('span');
+    const inp = h('input', { type: 'text', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Command' });
+    const term = h('div.term', out, h('div.in', prompt, inp));
+    w.body.appendChild(term);
+    let cwd = '/Users/' + S.user;
+    const hist = [];
+    let hi = 0;
+    const setPrompt = () => { prompt.textContent = `${S.user}@${S.state.name} C:${cwd.replace(/\//g, '\\') || '\\'}>`; };
+    const print = (text, cls) => { out.appendChild(h('div' + (cls ? '.' + cls : ''), text)); out.scrollTop = out.scrollHeight; };
+    print(`SmolOS Server ${S.state.version} — the Terminal's commands, as ${S.user}. Type help for the list.`, 'dim');
+    setPrompt();
+    term.addEventListener('mousedown', e => { if (!e.target.closest('.out') || !getSelection().toString()) setTimeout(() => inp.focus(), 0); });
+    inp.addEventListener('keydown', async e => {
+      if (e.key === 'ArrowUp') { if (hi > 0) { hi--; inp.value = hist[hi]; } e.preventDefault(); return; }
+      if (e.key === 'ArrowDown') { if (hi < hist.length) { hi++; inp.value = hist[hi] || ''; } e.preventDefault(); return; }
+      if (e.key === 'l' && e.ctrlKey) { out.innerHTML = ''; e.preventDefault(); return; }
+      if (e.key !== 'Enter') return;
+      const line = inp.value;
+      inp.value = '';
+      print(prompt.textContent + ' ' + line, 'cmd');
+      if (!line.trim()) return;
+      hist.push(line); hi = hist.length;
+      inp.disabled = true;
+      try {
+        const r = await api('shell', { line, cwd });
+        let text = r.out || '';
+        if (text.includes('\x1b[2J')) { out.innerHTML = ''; text = text.replace(/\x1b\[2J\x1b\[H/g, ''); }
+        if (text.trim()) print(text.replace(/\n$/, ''));
+        cwd = r.cwd || cwd;
+        setPrompt();
+      } catch (x) { print(x.message, 'err'); }
+      inp.disabled = false;
+      inp.focus();
+    });
+    setTimeout(() => inp.focus(), 50);
+  },
+};
+
+// ------------------------------------------------------------ Resource Monitor
+function drawGraph(cv, series, opts) {
+  const dpr = window.devicePixelRatio || 1;
+  const W = cv.clientWidth, H = cv.clientHeight;
+  if (!W || !H) return;
+  if (cv.width !== Math.round(W * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+  const g = cv.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, W, H);
+  const n = opts.points || 150;
+  let max = opts.max || 1;
+  if (!opts.max) series.forEach(s => s.data.forEach(v => { if (v > max) max = v; }));
+  if (!opts.max) { const p = Math.pow(10, Math.floor(Math.log10(max))); max = Math.ceil(max / p) * p; }
+  g.strokeStyle = '#e6ebf1'; g.lineWidth = 1;
+  for (let i = 1; i < 4; i++) { const y = Math.round(H * i / 4) + 0.5; g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke(); }
+  series.forEach(s => {
+    const d = s.data.slice(-n);
+    if (!d.length) return;
+    const x = i => W - (d.length - 1 - i) * (W / (n - 1));
+    const y = v => H - 2 - (Math.min(v, max) / max) * (H - 6);
+    g.beginPath();
+    d.forEach((v, i) => { if (i) g.lineTo(x(i), y(v)); else g.moveTo(x(i), y(v)); });
+    g.strokeStyle = s.color; g.lineWidth = 2; g.stroke();
+    g.lineTo(x(d.length - 1), H); g.lineTo(x(0), H); g.closePath();
+    g.fillStyle = s.fill; g.fill();
+  });
+  g.fillStyle = '#8a97a6'; g.font = '11px system-ui, sans-serif';
+  g.fillText(opts.fmt ? opts.fmt(max) : String(max), 4, 12);
+}
+APPS.resmon = {
+  title: 'Resource Monitor', icon: 'resmon', w: 960, h: 620, help: true, keywords: 'cpu memory network disk performance',
+  open(w) {
+    const hist = { cpu: [], mem: [], rx: [], tx: [], dr: [], dw: [] };
+    let since = 0, memTotal = 0, tab = 'Performance';
+    const side = h('div.side');
+    const main = h('div.main');
+    w.body.append(side, main);
+    const tabs = ['Performance', 'Processes', 'Connections'];
+    tabs.forEach(t => side.appendChild(h('button', { type: 'button', onclick: () => { tab = t; show(); } }, svg(icon(t === 'Performance' ? 'resmon' : t === 'Processes' ? 'terminal' : 'network', 'icon')), t)));
+    const cards = {};
+    const mk = (k, title, fmt) => {
+      const val = h('span'), sub = h('div.hint');
+      const cv = h('canvas', { 'aria-label': title + ' graph' });
+      cards[k] = { val, sub, cv, fmt };
+      return h('div.graph', h('div.gh', h('b', title), val), cv, sub);
+    };
+    const perf = h('div', h('h2', 'Performance'), h('p.desc', 'The last ten minutes, every two seconds.'),
+      h('div.graphs', mk('cpu', 'CPU'), mk('mem', 'Memory'), mk('net', 'Network'), mk('disk', 'Disk')));
+    async function pull() {
+      try {
+        const r = await api('stats?since=' + since);
+        r.samples.forEach(s => {
+          since = s[0];
+          hist.cpu.push(s[2]); memTotal = s[4]; hist.mem.push(s[3]);
+          hist.rx.push(s[5]); hist.tx.push(s[6]); hist.dr.push(s[7]); hist.dw.push(s[8]);
+        });
+        Object.keys(hist).forEach(k => { if (hist[k].length > 300) hist[k] = hist[k].slice(-300); });
+        if (tab === 'Performance') paint();
+      } catch (e) { /* next time */ }
+    }
+    function last(a) { return a.length ? a[a.length - 1] : 0; }
+    function paint() {
+      const c = cards;
+      c.cpu.val.textContent = last(hist.cpu) + ' %';
+      c.cpu.sub.textContent = (S.info && S.info.cpu) || '';
+      drawGraph(c.cpu.cv, [{ data: hist.cpu, color: '#0a6ed1', fill: 'rgba(10,110,209,.12)' }], { max: 100, points: 300, fmt: v => v + ' %' });
+      c.mem.val.textContent = memTotal ? Math.round(last(hist.mem) * 100 / memTotal) + ' %' : '-';
+      c.mem.sub.textContent = `${fmtBytes(last(hist.mem))} of ${fmtBytes(memTotal)} used`;
+      drawGraph(c.mem.cv, [{ data: hist.mem, color: '#8b5cf6', fill: 'rgba(139,92,246,.12)' }], { max: memTotal || 1, points: 300, fmt: fmtBytes });
+      c.net.val.textContent = fmtRate(last(hist.rx) + last(hist.tx));
+      c.net.sub.textContent = `Received ${fmtRate(last(hist.rx))}  ·  Sent ${fmtRate(last(hist.tx))}`;
+      drawGraph(c.net.cv, [{ data: hist.rx, color: '#16a34a', fill: 'rgba(22,163,74,.10)' }, { data: hist.tx, color: '#f08c1a', fill: 'rgba(240,140,26,.08)' }], { points: 300, fmt: fmtRate });
+      c.disk.val.textContent = fmtRate(last(hist.dr) + last(hist.dw));
+      c.disk.sub.textContent = `Read ${fmtRate(last(hist.dr))}  ·  Written ${fmtRate(last(hist.dw))}`;
+      drawGraph(c.disk.cv, [{ data: hist.dr, color: '#0891b2', fill: 'rgba(8,145,178,.10)' }, { data: hist.dw, color: '#db2777', fill: 'rgba(219,39,119,.08)' }], { points: 300, fmt: fmtRate });
+    }
+    async function textPage(title, desc, cmd) {
+      main.innerHTML = '';
+      const pre = h('pre.log.box', 'Loading...');
+      main.append(h('h2', title), h('p.desc', desc), h('div.bar-actions.left', h('button.btn.small', { type: 'button', onclick: () => textPage(title, desc, cmd) }, svg(line('refresh')), 'Refresh')), pre);
+      try { const r = await api('shell', { line: cmd, cwd: '/' }); pre.textContent = r.out; } catch (e) { pre.textContent = e.message; }
+    }
+    function show() {
+      $$('button', side).forEach(b => b.classList.toggle('on', b.textContent === tab));
+      if (tab === 'Performance') { main.innerHTML = ''; main.appendChild(perf); paint(); }
+      else if (tab === 'Processes') textPage('Processes', 'Programs (with the account that started them) and the kernel\'s own tasks.', 'ps');
+      else textPage('Connections', 'Listening ports and open TCP connections.', 'netstat');
+    }
+    w.onResize = () => { if (tab === 'Performance') paint(); };
+    show();
+    pull();
+    winEvery(w, 2000, pull);
+  },
+};
+
+// ------------------------------------------------------------ Log Center
+APPS.logs = {
+  title: 'Log Center', icon: 'logs', w: 1000, h: 600, help: true, keywords: 'log events history',
+  open(w) {
+    const src = select('', [['', 'All sources'], ['kernel', 'kernel'], ['webadmin', 'Web admin'], ['sshd', 'SSH'], ['smbd', 'File sharing'], ['httpsd', 'Web (HTTPS)'],
+      ['http', 'Web (HTTP)'], ['users', 'Accounts'], ['auth', 'Sign-ins'], ['net', 'Network'], ['netcfg', 'Network settings'], ['mdns', 'mDNS'],
+      ['services', 'Services'], ['ntp', 'Time'], ['setup', 'Setup'], ['power', 'Power'], ['proc', 'Programs']]);
+    const q = h('input.input.small', { type: 'search', placeholder: 'Search', 'aria-label': 'Search the log' });
+    const follow = h('input', { type: 'checkbox', checked: true });
+    const tbl = h('table.grid.logt');
+    const box = h('div.logbox', tbl);
+    const count = h('span.hint');
+    w.body.appendChild(h('div.fs-main',
+      h('div.toolbar', src, q, h('label.check', follow, 'Follow new entries'), h('div.spacer'), count,
+        h('a.btn.small', { href: '/webapi/download?path=' + encodeURIComponent('/system/logs/system.log'), download: 'system.log' }, 'Download the log file')),
+      box));
+    let rows = [], since = 0;
+    const draw = () => {
+      tbl.innerHTML = '';
+      tbl.appendChild(h('thead', h('tr', h('th', 'Time'), h('th', 'Source'), h('th', 'Event'))));
+      const tb = h('tbody');
+      rows.slice(-1500).forEach(e => {
+        const bad = /fail|error|refused|denied|cannot|damaged|WARN|conflict|paused/i.test(e[3]);
+        tb.appendChild(h('tr' + (bad ? '.warnrow' : ''), h('td.nowrap', e[1]), h('td', h('span.pill', e[2])), h('td', e[3])));
+      });
+      tbl.appendChild(tb);
+      count.textContent = rows.length + ' entries';
+      if (follow.checked) box.scrollTop = box.scrollHeight;
+    };
+    const reload = async () => {
+      since = 0; rows = [];
+      await pull();
+    };
+    const pull = async () => {
+      try {
+        const qs = `log?since=${since}&limit=2000` + (src.value ? '&src=' + encodeURIComponent(src.value) : '') + (q.value.trim() ? '&q=' + encodeURIComponent(q.value.trim()) : '');
+        const r = await api(qs);
+        if (r.entries.length || !since) { rows = rows.concat(r.entries); draw(); }
+        since = r.seq;
+      } catch (e) { /* next time */ }
+    };
+    src.addEventListener('change', reload);
+    let t = null;
+    q.addEventListener('input', () => { clearTimeout(t); t = setTimeout(reload, 300); });
+    reload();
+    winEvery(w, 4000, pull);
+  },
+};
+
+// ------------------------------------------------------------ Package Center
+const PACKAGES = [
+  { id: 'webadmin', icon: 'logo', title: 'Web admin', text: 'This desktop in the browser: the setup wizard and the management of the whole server.', fixed: true, page: 'portal' },
+  { id: 'ssh', icon: 'ssh', title: 'Terminal & SSH', text: 'Secure shell, sftp and scp for every account with a password.', page: 'terminal' },
+  { id: 'smb', icon: 'smb', title: 'File Services (SMB)', text: 'Share the disk with Windows, macOS and Linux computers.', page: 'fileservices' },
+  { id: 'http', icon: 'web', title: 'Web Station', text: 'Host a web site from C:\\www over HTTP.', page: 'web' },
+  { id: 'https', icon: 'security', title: 'Web Station (HTTPS)', text: 'The same web site over HTTPS, with this server\'s certificate or yours.', page: 'web' },
+  { id: 'ntp', icon: 'time', title: 'Time Sync (NTP)', text: 'Keeps the server\'s clock right.', page: 'regional' },
+];
+APPS.packages = {
+  title: 'Package Center', icon: 'packages', w: 900, h: 600, help: true, keywords: 'apps services install',
+  open(w) {
+    const main = h('div.main');
+    w.body.appendChild(main);
+    const draw = i => {
+      const svc = i.services || {};
+      main.innerHTML = '';
+      main.append(h('h2', 'Package Center'), h('p.desc', 'The services built into SmolOS Server. Run starts one (and every time the server starts), Stop ends it.'),
+        h('div.pkg-list', PACKAGES.map(p => {
+          const on = svc[p.id] === '1', avail = svc[p.id + '_available'] !== '0';
+          const btn = p.fixed ? h('span.pill.green', 'Running') : h('button.btn' + (on ? '' : '.primary'), { type: 'button', disabled: !avail }, on ? 'Stop' : 'Run');
+          if (!p.fixed) btn.addEventListener('click', async () => {
+            btn.disabled = true;
+            const f = { section: 'services' }; f[p.id] = on ? 0 : 1;
+            if (await saveSection(f, on ? p.title + ' stopped.' : p.title + ' started.')) { refreshInfo(); }
+            btn.disabled = false;
+          });
+          return h('div.pkg', svg(icon(p.icon, 'icon')), h('div.txt', h('b', p.title), h('p', p.text),
+            h('div.hint', avail ? (on || p.fixed ? statusText(svc[p.id + '_status']) || 'running' : 'Stopped') : 'Not included in this build')),
+            h('div.pkg-btns', p.page ? h('button.btn', { type: 'button', onclick: () => openApp('controlpanel', p.page) }, 'Settings') : null, btn));
+        })),
+        h('div.section.muted', h('h3', 'Your own programs'), h('p.hint', 'Installing your own programs as packages comes in a later version.')));
+    };
+    w.onInfo = draw;
+    if (S.info) draw(S.info); else main.appendChild(loading());
+  },
+};
+
+// ------------------------------------------------------------ Storage Manager
+APPS.storage = {
+  title: 'Storage Manager', icon: 'storage', w: 820, h: 520, help: true, keywords: 'disk volume space',
+  open(w) {
+    const main = h('div.main');
+    w.body.appendChild(main);
+    let disk = null;
+    const load = async () => { try { disk = (await api('settings')).disk || {}; } catch (e) { disk = {}; } if (S.info) draw(S.info); };
+    // v5.5: "Expand C:" after the virtual disk was made bigger (done at the next start)
+    const expand = async () => {
+      const to = fmtBytes(+disk.grow_to);
+      const ok = await confirmBox('Expand volume C:?', h('div',
+        h('p', `At the next restart C: grows from ${fmtBytes(+disk.c_bytes)} to ${to}: every file is copied to the end of the disk, C: is made again over the whole disk and the files are written back and compared.`),
+        h('p.hint.warn', 'Take a snapshot of this virtual machine first (Proxmox: Snapshots > Take Snapshot). The restart takes a little longer: about a second for every 10 MB of files.'),
+        h('p.hint', 'If the power fails meanwhile, the next start finishes the job from the copy.')), 'Expand at the next restart');
+      if (!ok) return;
+      try { await api('settings', { section: 'disk', op: 'grow' }); toast('C: grows at the next restart.'); await load(); }
+      catch (e) { toast(e.message, true); }
+    };
+    const cancel = async () => { try { await api('settings', { section: 'disk', op: 'cancel' }); toast('C: will not be grown.'); await load(); } catch (e) { toast(e.message, true); } };
+    const draw = i => {
+      const used = i.vol_total - i.vol_free, pct = i.vol_total ? Math.round(used * 100 / i.vol_total) : 0;
+      const d = disk || {};
+      main.innerHTML = '';
+      let growBox = '';
+      if (d.grow_pending === '1') {
+        growBox = h('div.notice', h('b', 'C: grows at the next restart'), h('div.hint', `It will use the whole disk (${fmtBytes(+d.grow_to)}).`),
+          h('div.bar-actions', h('button.btn', { type: 'button', onclick: cancel }, 'Cancel'), h('button.btn.primary', { type: 'button', onclick: () => power('restart') }, 'Restart now')));
+      } else if (d.grow_possible === '1') {
+        growBox = h('div.notice', h('b', `${fmtBytes(+d.after_c)} of the disk is not used`), h('div.hint', 'The virtual disk was made bigger. C: can be expanded to use all of it.'),
+          h('div.bar-actions', h('button.btn.primary', { type: 'button', onclick: expand }, 'Expand C:...')));
+      }
+      main.append(h('h2', 'Storage Manager'), h('p.desc', 'The disks and volumes of this server.'),
+        section('Volume C:', h('div.vol-big', svg(icon('storage', 'icon')), h('div', h('b', 'Volume C:  ·  FAT32'), h('div.hint', h('span.pill.green', 'Healthy'), '  The system and all files.'))),
+          meter('Used', pct, `${fmtBytes(used)} of ${fmtBytes(i.vol_total)} (${pct} %)`),
+          kvTable([['Capacity', fmtBytes(i.vol_total)], ['Used', fmtBytes(used)], ['Free', fmtBytes(i.vol_free)]]), growBox),
+        section('Disk 1', kvTable([['Type', 'IDE (primary master)'], ['Model', d.model || '-'], ['Size', d.disk_bytes ? fmtBytes(+d.disk_bytes) : '-'],
+            ['Holds', 'SmolOS Server and volume C:'], ['Not used', d.after_c !== undefined ? fmtBytes(+d.after_c) : '-']]),
+          h('p.hint', 'A second virtual disk is not used yet: SmolOS Server works on one IDE disk. To get more room, make this disk bigger in the hypervisor (Proxmox: Hardware > Hard Disk > Disk Action > Resize), then expand C: here.')));
+    };
+    w.onInfo = draw;
+    main.appendChild(loading());
+    load();
+  },
+};
+
+// ------------------------------------------------------------ Help
+const HELP = {
+  controlpanel: ['Control Panel', 'Every setting of the server: accounts (User & Group), file sharing (File Services), SSH (Terminal & SSH), the network, the web admin itself (Login Portal), the clock (Regional Options), the screen and power (Hardware & Power), updates and a copy of the settings (Update & Restore), the web site (Web Station). Info Center shows what the server is and how it is doing.'],
+  files: ['File Station', 'Browse the whole disk, as the account you signed in with. Upload with the Upload button or by dropping files on the list (large files are streamed). Double-click a folder to open it, a file to download it. Action (or a right click) copies, moves, renames and deletes.'],
+  terminal: ['Terminal', 'The SmolOS Terminal\'s commands, run on the server as you: ls, cd, cat, cp, mv, rm, mkdir, ps, kill, netstat, services, net, users, date, timezone, log, shutdown... Type help for the list. Up and Down go through what you typed.'],
+  resmon: ['Resource Monitor', 'CPU, memory, network and disk use of the last ten minutes, the running programs and the network connections.'],
+  logs: ['Log Center', 'Everything the server reports: sign-ins, services starting and stopping, network changes, errors. The log is kept on the disk (C:\\system\\logs\\system.log) and shown here from earlier starts too. Filter by source or search.'],
+  packages: ['Package Center', 'The built-in services. Run starts a service now and at every start; Stop ends it. Settings opens its page in Control Panel. Nothing answers the network unless you run it.'],
+  storage: ['Storage Manager', 'The disk and volume C:, how full it is and its state. After the virtual disk was made bigger in the hypervisor, Expand C: makes C: use all of it (at the next restart; a new server does it by itself at its first start).'],
+  security: ['Security', 'The web admin uses HTTPS with a certificate the server made for itself: your browser warns once. Compare the fingerprint (Control Panel > Security) with the one your browser shows. Only Administrators can sign in; after failed attempts the address waits.'],
+};
+APPS.help = {
+  title: 'Help', icon: 'help', w: 760, h: 540, keywords: 'help manual',
+  open(w, topic) {
+    const side = h('div.side'), main = h('div.main.helptext');
+    w.body.append(side, main);
+    const show = id => {
+      $$('button', side).forEach(b => b.classList.toggle('on', b.dataset.id === id));
+      const t = HELP[id] || HELP.controlpanel;
+      main.innerHTML = '';
+      main.append(h('h2', t[0]), h('p', t[1]));
+      if (id === 'controlpanel') main.append(h('h3', 'Getting started'), h('ol', h('li', 'Create accounts for the people who use the server (Control Panel > User & Group).'),
+        h('li', 'Start the services they need (Package Center).'), h('li', 'Give each account a sharing password if it uses file sharing.'), h('li', 'Keep a copy of the settings (Control Panel > Update & Restore > Export).')));
+    };
+    Object.keys(HELP).forEach(id => side.appendChild(h('button', { type: 'button', 'data-id': id, onclick: () => show(id) }, svg(icon(APPS[id] ? APPS[id].icon : 'security', 'icon')), HELP[id][0])));
+    w.onArg = id => show(id);
+    show(topic || 'controlpanel');
+  },
+};

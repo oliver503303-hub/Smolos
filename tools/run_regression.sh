@@ -4,7 +4,7 @@
 #   bash tools/run_regression.sh OUTDIR [suite...]
 #
 # Suites: smoke libc proc fs kill mem8g install users net web https
-# webpages pihole ssh sftp share account browser browser2 (default: all). Each suite gets OUTDIR/<suite>/
+# webpages pihole server vm lan grow ssh sftp share account browser browser2 (default: all). Each suite gets OUTDIR/<suite>/
 # with screenshots, serial.log, driver.log and host.log; OUTDIR/summary.txt
 # lists PASS / FAIL with the reason. A suite fails when the driver stops
 # on an error (a "wait" that never matched, QMP trouble), when the serial
@@ -21,7 +21,7 @@ OUT=${1:?usage: run_regression.sh OUTDIR [suite...]}
 shift
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
-ALL="smoke libc proc fs kill mem8g install users net web https webpages pihole ssh sftp share account browser browser2"
+ALL="smoke libc proc fs kill mem8g install users net web https webpages pihole server vm lan grow ssh sftp share account browser browser2"
 SUITES=${*:-$ALL}
 IMG=$top/build/smolos.img
 ISO=$top/build/smolos.iso
@@ -97,6 +97,50 @@ suite_pihole() {
     cp "$pimg" "$OUT/pihole.img"
     run pihole "$OUT/pihole.img" "$top/tools/qemu_pihole.txt" --nic "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:18088-:80,hostfwd=udp:127.0.0.1:15353-:53"
     check pihole $? want pihole "pihole_check: [0-9]* passed, 0 failed" checks.txt
+}
+suite_server() {
+    # v5.5: the Server edition (make BUILD=build-server SERVER=1): set up and
+    # used from headless Chromium, ports 5000/5001 forwarded as they are
+    local simg; simg=$(ls "$top"/build-server/smolos-*-server.img 2>/dev/null | head -1)
+    if [ -z "$simg" ]; then result server FAIL "build-server/*.img missing (make BUILD=build-server SERVER=1)"; return; fi
+    cp "$simg" "$OUT/server.img"
+    run server "$OUT/server.img" "$top/tools/qemu_server.txt" --nic "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:5000-:5000,hostfwd=tcp:127.0.0.1:5001-:5001"
+    check server $? want server "server_ui_check: [0-9]* passed, 0 failed" ui.txt
+}
+suite_vm() {
+    # v5.5: the Server edition as a Proxmox VM would run it: the QEMU guest
+    # agent over virtio-serial (addresses, fsfreeze, guest-shutdown) and the
+    # ACPI power button (QMP system_powerdown); two boots, tools/test_vm.py
+    local simg; simg=$(ls "$top"/build-server/smolos-*-server.img 2>/dev/null | head -1)
+    if [ -z "$simg" ]; then result vm FAIL "build-server/*.img missing (make BUILD=build-server SERVER=1)"; return; fi
+    cp "$simg" "$OUT/vm.img"; mkdir -p "$OUT/vm"
+    python3 "$top/tools/test_vm.py" "$OUT/vm.img" "$OUT/vm" > "$OUT/vm/driver.log" 2>&1; local r=$?
+    cat "$OUT/vm/agent-serial.log" "$OUT/vm/button-serial.log" > "$OUT/vm/serial.log" 2>/dev/null
+    if [ $r != 0 ]; then result vm FAIL "$(grep -m1 '^FAIL' "$OUT/vm/checks.txt" 2>/dev/null | cut -c1-150)"; return; fi
+    check vm 0 want vm "test_vm: [0-9]* passed, 0 failed" checks.txt
+}
+suite_lan() {
+    # v5.5: the Server edition on a LAN without a DHCP server: the fallback
+    # address, mDNS (with a name conflict), then a DHCP server appearing;
+    # tools/test_lan.py is the rest of the LAN, in raw Ethernet frames
+    local simg; simg=$(ls "$top"/build-server/smolos-*-server.img 2>/dev/null | head -1)
+    if [ -z "$simg" ]; then result lan FAIL "build-server/*.img missing (make BUILD=build-server SERVER=1)"; return; fi
+    cp "$simg" "$OUT/lan.img"; mkdir -p "$OUT/lan"
+    python3 "$top/tools/test_lan.py" "$OUT/lan.img" "$OUT/lan" > "$OUT/lan/driver.log" 2>&1; local r=$?
+    if [ $r != 0 ]; then result lan FAIL "$(grep -m1 '^FAIL' "$OUT/lan/checks.txt" 2>/dev/null | cut -c1-150)"; return; fi
+    check lan 0 want lan "test_lan: [0-9]* passed, 0 failed" checks.txt
+}
+suite_grow() {
+    # v5.5: C: grows over a disk that was made bigger (a new server by
+    # itself; when asked, also from the web admin in Chromium; after a
+    # power cut in the middle); tools/test_grow.py checks the files on the host
+    local simg; simg=$(ls "$top"/build-server/smolos-*-server.img 2>/dev/null | head -1)
+    if [ -z "$simg" ]; then result grow FAIL "build-server/*.img missing (make BUILD=build-server SERVER=1)"; return; fi
+    mkdir -p "$OUT/grow"
+    python3 "$top/tools/test_grow.py" "$simg" "$OUT/grow" > "$OUT/grow/driver.log" 2>&1; local r=$?
+    cat "$OUT"/grow/*/serial.log > "$OUT/grow/serial.log" 2>/dev/null
+    if [ $r != 0 ]; then result grow FAIL "$(grep -m1 '^FAIL' "$OUT/grow/checks.txt" 2>/dev/null | cut -c1-150)"; return; fi
+    check grow 0 want grow "test_grow: [0-9]* passed, 0 failed" checks.txt
 }
 suite_https() {
     cp "$IMG" "$OUT/https.img"

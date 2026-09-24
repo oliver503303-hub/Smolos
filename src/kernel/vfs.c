@@ -92,6 +92,48 @@ void vfs_init(void) {
 }
 
 int vfs_uses_disk(void) { return g_uses_disk; }
+
+#ifndef PIHOLE_BUILD
+// v5.5: the QEMU guest agent's fsfreeze (qga.c): wait for the file
+// operation in progress, then hold every other one off until vfs_thaw(),
+// while the hypervisor snapshots the disk for a backup. The lock has no
+// owner, so the shutdown path may thaw too.
+static volatile int g_frozen;
+int  vfs_freeze(void) { if (g_frozen) return 0; vlock(); g_frozen = 1; return 1; }
+int  vfs_thaw(void)   { if (!g_frozen) return 0; g_frozen = 0; vunlock(); return 1; }
+int  vfs_frozen(void) { return g_frozen; }
+// v5.5: where C: is on the disk (vfs_grow.c)
+void vfs_partition(uint32_t *lba, uint32_t *len) { *lba = g_uses_disk ? g_part_lba : 0; *len = g_uses_disk ? g_part_len : 0; }
+// v5.5: make C: again over [lba, lba+len): format and mount (vfs_grow.c,
+// at boot, before anything else uses the disk; no file may be open)
+int vfs_remake_volume(uint32_t lba, uint32_t len) {
+    vlock();
+    fat_unmount();
+    int r = fat_mkfs(lba, len, "SMOLOS");
+    if (r == 0) r = fat_mount(lba, len);
+    g_uses_disk = r == 0;
+    if (r == 0) { g_part_lba = lba; g_part_len = len; }
+    memset(g_h, 0, sizeof(g_h));
+    vunlock();
+    return r;
+}
+// v5.5: set a file's or folder's modification time (canonical path)
+int vfs_set_mtime(const char *canon, uint32_t unix_time) {
+    if (!g_uses_disk) return -VFS_EINVAL;
+    vlock();
+    int r = fat_set_mtime(canon, unix_time);
+    vunlock();
+    return r < 0 ? -VFS_EIO : 0;
+}
+#endif
+// v5.5: before the power goes off: wait for the file operation in progress
+// (if any) and let no other start. Never returns the lock.
+void vfs_quiesce(void) {
+    vlock();
+#ifndef PIHOLE_BUILD
+    if (g_uses_disk) fat_put_away();      // v5.5: the free count for the next start
+#endif
+}
 const char *vfs_volume_name(void) { return g_uses_disk ? "FAT32 on IDE disk" : "RAM disk (no disk found)"; }
 // v5.3: under the lock like everything else. The first fat_free_bytes()
 // after boot reads the whole FAT through the sector cache; unlocked, it

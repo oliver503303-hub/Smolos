@@ -153,6 +153,10 @@ int ata_read_sectors(uint32_t lba, uint32_t count, void *buf) {
     ata_lock();
     int r = ata_read_locked(lba, count, buf);
     ata_unlock();
+#ifndef PIHOLE_BUILD
+    extern void sysstat_disk(int write, uint32_t sectors);
+    if (r > 0) sysstat_disk(0, count);              // v5.5: the resource graphs
+#endif
     return r;
 }
 
@@ -185,6 +189,10 @@ int ata_write_sectors(uint32_t lba, uint32_t count, const void *buf) {
     ata_lock();
     int r = ata_write_locked(lba, count, buf);
     ata_unlock();
+#ifndef PIHOLE_BUILD
+    extern void sysstat_disk(int write, uint32_t sectors);
+    if (r > 0) sysstat_disk(1, count);
+#endif
     return r;
 }
 

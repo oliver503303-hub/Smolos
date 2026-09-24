@@ -94,4 +94,21 @@ int      plat_unlink(const char *path);
 int      plat_rename(const char *from, const char *to);
 uint64_t plat_disk_total(void);
 uint64_t plat_disk_free(void);
+
+// v5.5: for the web admin (webadmind)
+typedef struct {
+    uint64_t ticks, idle_ticks;             // 100 Hz
+    uint64_t net_rx_bytes, net_tx_bytes, net_rx_packets, net_tx_packets;
+    uint64_t disk_read_sectors, disk_write_sectors, disk_reads, disk_writes;
+    uint64_t mem_total, mem_free, heap_used, heap_total, vol_total, vol_free;
+    uint32_t procs, tasks, tcp_conns, tcp_listen;
+    uint32_t ip, mask, gateway, dns, addr_source, link_up, desktop, edition;
+    uint64_t boot_unix;
+    char     cpu[48];
+} plat_stats_t;
+void     plat_stats(plat_stats_t *s);
+long     plat_klog(uint64_t *pos, char *buf, size_t cap);   // whole log lines "ticks\ttext\n"; <0 error
+// accounts: op and results as SYS_ACCOUNT (include/smolos/abi.h, SMOL_ACCT_*)
+long     plat_account(int op, const char *a, const char *b, const char *c, long n);
+int      plat_user_at(int i, plat_user_t *u);            // 0, or 1 past the end
 #endif

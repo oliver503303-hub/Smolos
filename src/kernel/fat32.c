@@ -518,6 +518,63 @@ static int dir_is_empty(fat_ent_t *dir) {
 // ---------------------------------------------------------------- public
 int fat_mounted(void) { return V.mounted; }
 
+#ifndef PIHOLE_BUILD
+// v5.5: the free cluster count across restarts. Counting it means reading
+// the whole FAT (about a minute for 128 GiB without KVM, under the file
+// system lock). FAT32 keeps a count in the FSInfo sector, trustworthy
+// only if the volume was put away cleanly: FAT[1] bit 27 says so. It is
+// cleared at mount and set again, with the count, at a clean shutdown
+// (fat_put_away); after a crash or a power cut the count is made again.
+// Other writers leave that bit alone (SmolOS before v5.5, the image
+// tools), so the count is trusted only next to "SMOLFREE" at FSInfo
+// offset 4 (reserved space), which only fat_put_away writes and every
+// mount clears.
+#define FAT1_CLEAN 0x08000000u
+#define FSI_MARK   "SMOLFREE"
+static uint32_t g_fsinfo;                 // the FSInfo sector in the partition, 0 = none
+static int set_clean(int clean) {
+    for (uint32_t k = 0; k < V.nfats; k++) {
+        uint8_t *s; uint32_t lba = V.fat_lba + k * V.fatsz;
+        if (rd_sec(lba, &s) < 0) return -1;
+        uint32_t v; memcpy(&v, s + 4, 4);
+        uint32_t nv = clean ? (v | FAT1_CLEAN) : (v & ~FAT1_CLEAN);
+        if (nv != v) { memcpy(s + 4, &nv, 4); if (wr_sec(lba, s) < 0) return -1; }
+    }
+    return 0;
+}
+static void fsinfo_load(void) {
+    uint8_t *f, *f1;
+    if (!g_fsinfo || rd_sec(V.base + g_fsinfo, &f) < 0) return;
+    uint32_t s1, s2, cnt, hint;
+    memcpy(&s1, f, 4); memcpy(&s2, f + 484, 4); memcpy(&cnt, f + 488, 4); memcpy(&hint, f + 492, 4);
+    if (s1 != 0x41615252u || s2 != 0x61417272u) return;
+    int marked = !memcmp(f + 4, FSI_MARK, 8);
+    if (marked) {                                    // cleared: until the next clean put-away
+        memset(f + 4, 0, 8);
+        if (wr_sec(V.base + g_fsinfo, f) < 0) return;
+    }
+    if (rd_sec(V.fat_lba, &f1) < 0) return;
+    uint32_t fat1; memcpy(&fat1, f1 + 4, 4);
+    if (marked && (fat1 & FAT1_CLEAN) && cnt <= V.nclusters) V.free_count = cnt;
+    if (marked && hint >= 2 && hint < V.nclusters + 2) V.next_free = hint;
+}
+// a clean shutdown (vfs_quiesce): the count for the next start, then "clean"
+int fat_put_away(void) {
+    if (!V.mounted) return -1;
+    uint8_t *f;
+    if (g_fsinfo && rd_sec(V.base + g_fsinfo, &f) == 0) {
+        uint32_t s1; memcpy(&s1, f, 4);
+        if (s1 == 0x41615252u) {
+            memcpy(f + 488, &V.free_count, 4);     // (0xFFFFFFFF = unknown: counted at the next start)
+            memcpy(f + 492, &V.next_free, 4);
+            memcpy(f + 4, FSI_MARK, 8);
+            if (wr_sec(V.base + g_fsinfo, f) < 0) return -1;
+        }
+    }
+    return set_clean(1);
+}
+#endif
+
 int fat_mount(uint32_t part_lba, uint32_t part_sectors) {
     g_dir_gen++;
     memset(&V, 0, sizeof(V));
@@ -525,6 +582,9 @@ int fat_mount(uint32_t part_lba, uint32_t part_sectors) {
     uint8_t *bs;
     if (rd_sec(part_lba, &bs) < 0) return -1;
     uint16_t bps; memcpy(&bps, bs + 11, 2);
+#ifndef PIHOLE_BUILD
+    uint16_t fsi_sec; memcpy(&fsi_sec, bs + 48, 2);  // v5.5: the FSInfo sector
+#endif
     uint32_t fatsz32; memcpy(&fatsz32, bs + 36, 4);
     uint16_t fatsz16; memcpy(&fatsz16, bs + 22, 2);
     if (bs[510] != 0x55 || bs[511] != 0xAA || bps != 512 || fatsz16 != 0 || fatsz32 == 0 || bs[13] == 0)
@@ -548,6 +608,11 @@ int fat_mount(uint32_t part_lba, uint32_t part_sectors) {
     for (int i = 10; i >= 0 && V.label[i] == ' '; i--) V.label[i] = 0;
     V.next_free = 2; V.free_count = 0xFFFFFFFFu;
     V.mounted = 1;
+#ifndef PIHOLE_BUILD
+    g_fsinfo = fsi_sec >= 1 && fsi_sec < V.reserved ? fsi_sec : 0;
+    fsinfo_load();
+    set_clean(0);                         // in use until fat_put_away()
+#endif
     kprintf("[fat32] mounted '%s' at LBA %u: %u clusters of %u B, %u sectors, root cluster %u\n",
             V.label, part_lba, V.nclusters, V.cs, V.sectors, V.root);
     return 0;
@@ -794,6 +859,33 @@ int fat_truncate(fat_ent_t *e, uint64_t size) {
 
 int fat_sync_mtime(fat_ent_t *e) { return ent_sync(e); }
 
+#ifndef PIHOLE_BUILD
+// v5.5: give an entry a modification time (vfs_grow.c puts the old times
+// back on the files it copies)
+int fat_set_mtime(const char *path, uint32_t unix_time) {
+    fat_ent_t e;
+    if (fat_lookup(path, &e) < 0 || e.is_root) return -1;
+    uint32_t days = unix_time / 86400u, secs = unix_time % 86400u;
+    // civil date from days since 1970-01-01 (H. Hinnant's algorithm)
+    uint32_t z = days + 719468u, era = z / 146097u, doe = z - era * 146097u;
+    uint32_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    uint32_t y = yoe + era * 400, doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    uint32_t mp = (5 * doy + 2) / 153, d = doy - (153 * mp + 2) / 5 + 1, m = mp < 10 ? mp + 3 : mp - 9;
+    if (m <= 2) y++;
+    if (y < 1980) { y = 1980; m = 1; d = 1; secs = 0; }
+    if (y > 2107) { y = 2107; m = 12; d = 31; secs = 86399; }
+    uint16_t dd = (uint16_t)(((y - 1980) << 9) | (m << 5) | d);
+    uint16_t tt = (uint16_t)(((secs / 3600) << 11) | (((secs / 60) % 60) << 5) | ((secs % 60) / 2));
+    fat_ent_t dir; memset(&dir, 0, sizeof(dir)); dir.first = e.dir_first; dir.attr = ATTR_DIR;
+    if (dir.first == V.root) dir.is_root = 1;
+    uint8_t *p; uint32_t lba;
+    if (dir_slot_ptr(&dir, e.slot, &p, &lba, 0) < 0) return -1;
+    dirent_raw_t *r = (dirent_raw_t *)p;
+    r->mtime = tt; r->mdate = dd; r->adate = dd;
+    return wr_sec(lba, p - ((uintptr_t)p % SEC));
+}
+#endif
+
 uint64_t fat_total_bytes(void) { return V.mounted ? (uint64_t)V.nclusters * V.cs : 0; }
 uint64_t fat_free_bytes(void) {
     if (!V.mounted) return 0;
@@ -838,6 +930,9 @@ int fat_mkfs(uint32_t lba, uint32_t sectors, const char *label) {
     uint8_t fsi[SEC]; memset(fsi, 0, SEC);
     v32 = 0x41615252; memcpy(fsi, &v32, 4); v32 = 0x61417272; memcpy(fsi + 484, &v32, 4);
     v32 = clusters - 1; memcpy(fsi + 488, &v32, 4); v32 = 3; memcpy(fsi + 492, &v32, 4);
+#ifndef PIHOLE_BUILD
+    memcpy(fsi + 4, "SMOLFREE", 8);                  // v5.5: the count above is exact (see fsinfo_load)
+#endif
     fsi[510] = 0x55; fsi[511] = 0xAA;
     uint8_t z[SEC]; memset(z, 0, SEC);
     for (uint32_t s = 0; s < reserved + nfats * fatsz + spc; s++)

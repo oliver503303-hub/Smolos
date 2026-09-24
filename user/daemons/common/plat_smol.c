@@ -180,3 +180,36 @@ int plat_unlink(const char *path) { return sys_unlink(path); }
 int plat_rename(const char *from, const char *to) { return sys_rename(from, to); }
 uint64_t plat_disk_total(void) { uint32_t o[4] = { 0 }; sys_disk_info(o); return (uint64_t)o[3] << 10; }
 uint64_t plat_disk_free(void) { uint32_t o[4] = { 0 }; sys_disk_info(o); return o[3] > o[2] ? (uint64_t)(o[3] - o[2]) << 10 : 0; }
+
+// v5.5: the web admin
+void plat_stats(plat_stats_t *s) {
+    smol_stats_t k;
+    memset(&k, 0, sizeof(k));
+    sys_stats(&k);
+    memset(s, 0, sizeof(*s));
+    s->ticks = k.ticks; s->idle_ticks = k.idle_ticks;
+    s->net_rx_bytes = k.net_rx_bytes; s->net_tx_bytes = k.net_tx_bytes;
+    s->net_rx_packets = k.net_rx_packets; s->net_tx_packets = k.net_tx_packets;
+    s->disk_read_sectors = k.disk_read_sectors; s->disk_write_sectors = k.disk_write_sectors;
+    s->disk_reads = k.disk_reads; s->disk_writes = k.disk_writes;
+    s->mem_total = k.mem_total; s->mem_free = k.mem_free; s->heap_used = k.heap_used; s->heap_total = k.heap_total;
+    s->vol_total = k.vol_total; s->vol_free = k.vol_free;
+    s->procs = k.procs; s->tasks = k.tasks; s->tcp_conns = k.tcp_conns; s->tcp_listen = k.tcp_listen;
+    s->ip = k.ip; s->mask = k.mask; s->gateway = k.gateway; s->dns = k.dns;
+    s->addr_source = k.addr_source; s->link_up = k.link_up; s->desktop = k.desktop; s->edition = k.edition;
+    s->boot_unix = k.boot_unix;
+    memcpy(s->cpu, k.cpu, sizeof(s->cpu)); s->cpu[sizeof(s->cpu) - 1] = 0;
+}
+long plat_klog(uint64_t *pos, char *buf, size_t cap) { return (long)sys_klog(pos, buf, cap); }
+long plat_account(int op, const char *a, const char *b, const char *c, long n) { return (long)sys_account(op, a, b, c, n); }
+int plat_user_at(int i, plat_user_t *u) {
+    smol_userinfo_t k;
+    memset(&k, 0, sizeof(k));
+    long r = (long)sys_account(SMOL_ACCT_AT, (const char *)&k, 0, 0, i);
+    if (r != 0) return r > 0 ? 1 : (int)r;
+    memset(u, 0, sizeof(*u));
+    u->uid = k.uid; u->admin = k.admin; u->has_password = k.has_password; u->has_share_password = k.has_share_password;
+    memcpy(u->name, k.name, sizeof(u->name)); u->name[sizeof(u->name) - 1] = 0;
+    snprintf(u->home, sizeof(u->home), "/Users/%s", u->name);
+    return 0;
+}

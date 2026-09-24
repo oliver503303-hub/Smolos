@@ -54,6 +54,12 @@ LDFLAGS := -nostdlib -static -T $(SRC)/kernel/linker.ld
 ifeq ($(PIHOLE),1)
 CFLAGS    += -DPIHOLE_BUILD -Os   # v5.0: keep the headless kernel inside stage2's 574 KiB load window
 FLAVOUR   := pihole
+else ifeq ($(SERVER),1)
+# v5.5: `make BUILD=build-server SERVER=1` — the Server edition: the
+# desktop edition's code, set up and managed from a web browser (the
+# webadmind program), the screen shows the web admin's address.
+CFLAGS    += -DSERVER_BUILD
+FLAVOUR   := server
 else
 # v3.0: the desktop flavour is the classic-XP-style ("xp") desktop.
 FLAVOUR   := xp
@@ -69,8 +75,10 @@ ISO := $(BUILD)/smolos-$(SMOLOS_VERSION)-$(FLAVOUR).iso
 IMG := $(BUILD)/smolos-$(SMOLOS_VERSION)-$(FLAVOUR).img
 
 ifneq ($(PIHOLE),1)
+ifneq ($(SERVER),1)
 ISO_CANONICAL := $(BUILD)/smolos.iso
 IMG_CANONICAL := $(BUILD)/smolos.img
+endif
 endif
 
 ALL_C    := $(wildcard $(SRC)/kernel/*.c)
@@ -99,8 +107,20 @@ DESKTOP_C := $(SRC)/kernel/wm.c \
              $(SRC)/kernel/users_db.c \
              $(SRC)/kernel/session.c \
              $(SRC)/kernel/logon.c \
+             $(SRC)/kernel/sysstat.c \
+             $(SRC)/kernel/netcfg.c \
+             $(SRC)/kernel/mdns.c \
+             $(SRC)/kernel/shutdown.c \
+             $(SRC)/kernel/acpi.c \
+             $(SRC)/kernel/qga.c \
+             $(SRC)/kernel/update.c \
+             $(SRC)/kernel/update_fmt.c \
+             $(SRC)/kernel/vfs_grow.c \
              $(wildcard $(SRC)/kernel/app_*.c) \
              $(wildcard $(SRC)/kernel/asset_*.c)
+
+# v5.5: Server-edition-only sources (the status page on the screen).
+SERVER_C := $(wildcard $(SRC)/kernel/srv_*.c)
 
 # Pi-hole-only sources — only linked into the Pi-hole flavour.
 # Excluded from the desktop binary so it can't accidentally answer
@@ -110,9 +130,11 @@ PIHOLE_C := $(SRC)/kernel/pihole.c \
             $(wildcard $(SRC)/kernel/pihole2_*.c)
 
 ifeq ($(PIHOLE),1)
-EXCLUDE_C := $(DESKTOP_C)
-else
+EXCLUDE_C := $(DESKTOP_C) $(SERVER_C)
+else ifeq ($(SERVER),1)
 EXCLUDE_C := $(PIHOLE_C)
+else
+EXCLUDE_C := $(PIHOLE_C) $(SERVER_C)
 endif
 
 C_SRCS := $(filter-out $(EXCLUDE_C),$(ALL_C))
@@ -227,6 +249,9 @@ $(BEARSSL_LIB): $(BEARSSL_OBJS)
 # vendored from OpenSSH 9.9p2 (lib/crypto/openssh, unchanged files) and
 # SmolOS's own helpers (lib/crypto/smol), compiled for user space.
 USER_DAEMONS := sshd smbd httpsd
+ifeq ($(SERVER),1)
+USER_DAEMONS += webadmind           # v5.5: the Server edition's web admin
+endif
 UCRYPTO_SRCS := lib/crypto/openssh/chacha.c lib/crypto/openssh/poly1305.c \
                 lib/crypto/openssh/smult_curve25519_ref.c lib/crypto/openssh/ed25519.c \
                 lib/crypto/openssh/hash.c lib/crypto/openssh/cipher-chachapoly.c \
@@ -256,6 +281,9 @@ $(USER_BUILD)/$(1).elf: $$($(1)_OBJS) $(USER_BUILD)/libc_start.o $(USER_BUILD)/c
 	$$(LD) $$(USER_LDFLAGS) -o $$@ $(USER_BUILD)/crt0.o $$($(1)_OBJS) $(USER_BUILD)/libc_start.o $(USER_RT_OBJS) $(UCRYPTO_OBJS) $$(BEARSSL_LIB) && cp $$@ $$@.dbg && $$(OBJCOPY) --strip-all $$@
 endef
 $(foreach d,$(USER_DAEMONS),$(eval $(call DAEMON_RULE,$(d))))
+# v5.5: the web admin's UI (HTML, CSS, JS) is compiled in, gzipped
+$(USER_DIR)/daemons/webadmind/ui_assets.c: $(wildcard $(USER_DIR)/daemons/webadmind/ui/*) tools/gen_webui.py
+	python3 tools/gen_webui.py $(USER_DIR)/daemons/webadmind/ui $@
 USER_ELFS += $(patsubst %,$(USER_BUILD)/%.elf,$(USER_DAEMONS))
 
 # v5.2: the Web Browser (user/browser): http/https/file, HTML layout,
@@ -283,7 +311,20 @@ $(BUILD)/apps.pak: $(USER_ELFS) tools/mkpak.py
 
 apps: $(BUILD)/apps.pak
 
-all: $(ISO) $(IMG) $(ISO_CANONICAL) $(IMG_CANONICAL)
+# v5.5: the update file (Control Panel > Update & Restore in the Server
+# edition, or "update apply" in a Terminal): boot code, stage2, kernel
+# and app pack with SHA-256s (tools/mkupdate.py, src/kernel/update_fmt.h)
+ifneq ($(PAK),)
+SUP := $(BUILD)/smolos-$(SMOLOS_VERSION)-$(FLAVOUR).sup
+endif
+
+all: $(ISO) $(IMG) $(ISO_CANONICAL) $(IMG_CANONICAL) $(SUP)
+
+ifneq ($(PAK),)
+$(SUP): $(BUILD)/boot.bin $(BUILD)/stage2.bin $(BUILD)/kernel.bin $(PAK) tools/mkupdate.py
+	python3 tools/mkupdate.py $@ --edition $(FLAVOUR) --version $(SMOLOS_VERSION) --build $$(date -u +%Y-%m-%d) \
+	    --stage1 $(BUILD)/boot.bin --stage2 $(BUILD)/stage2.bin --kernel $(BUILD)/kernel.bin --pack $(PAK)
+endif
 
 dirs:
 	@mkdir -p $(BUILD)

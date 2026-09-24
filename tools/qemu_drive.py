@@ -27,6 +27,8 @@ script lines:
     host <cmd>                   run a host shell command in the outdir (output in host.log)
     shot <name>                  screenshot -> OUTDIR/<name>.png
     regs                         dump registers
+    qmp <command>                a QMP command without arguments (system_powerdown = the power button)
+    waitexit <sec>               the guest must turn the VM off within that time (ends the script)
 """
 import json, os, socket, subprocess, sys, tempfile, time
 
@@ -53,7 +55,7 @@ def ppm_to_png(ppm, png):
 
 
 class VM:
-    def __init__(self, img, outdir, mem=1024, nic=True, extra=None, nic_spec=None):
+    def __init__(self, img, outdir, mem=1024, nic=True, extra=None, nic_spec=None, serial_sock=None, serial_none=False):
         self.img = img
         self.outdir = outdir
         os.makedirs(outdir, exist_ok=True)
@@ -66,6 +68,10 @@ class VM:
         self.nic = nic
         self.nic_spec = nic_spec or 'user,model=virtio-net-pci'
         self.extra = extra or []
+        # v5.5: COM1 on a unix socket (the serial console test types into
+        # it); what the guest writes still lands in serial.log
+        self.serial_sock = serial_sock
+        self.serial_none = serial_none     # no COM1 at all (a Proxmox VM without a serial port)
         self.proc = None
         self.sock = None
         self.buf = b''
@@ -82,7 +88,9 @@ class VM:
                '-drive', f'format=raw,file={self.img},if=ide',
                '-m', str(self.mem),
                '-display', 'none', '-vga', 'std',
-               '-serial', f'file:{self.serial_path}',
+               ] + (['-serial', 'none'] if self.serial_none else
+                    ['-chardev', f'socket,id=ser0,path={self.serial_sock},server=on,wait=off,logfile={self.serial_path}',
+                     '-serial', 'chardev:ser0'] if self.serial_sock else ['-serial', f'file:{self.serial_path}']) + [
                '-qmp', f'unix:{self.qmp_path},server,nowait',
                '-rtc', 'base=localtime',
                '-no-reboot',
@@ -302,6 +310,20 @@ def run_script(vm, lines):
             print('  ->', vm.shot(rest))
         elif op == 'regs':
             print(vm.regs())
+        elif op == 'qmp':
+            # v5.5: a QMP command without arguments, e.g. system_powerdown
+            # (the hypervisor's ACPI power button)
+            print('  ->', vm.cmd(rest.strip()))
+        elif op == 'waitexit':
+            # v5.5: the guest must turn the machine off within the time
+            t0 = time.time()
+            while vm.proc.poll() is None:
+                if time.time() - t0 > float(rest):
+                    raise TimeoutError('the VM did not power off within %s s' % rest)
+                time.sleep(0.2)
+            print('  -> QEMU exited with', vm.proc.returncode)
+            vm.exited = True
+            return
         elif op == 'host':
             # run a host shell command while the VM runs (cwd = outdir);
             # its output goes to <outdir>/host.log

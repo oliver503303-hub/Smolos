@@ -330,6 +330,8 @@ void        proc_call_begin(proc_t *p, int interruptible);   // v5.1: syscall.c 
 void        proc_call_end(proc_t *p);                        // ends the process if a kill is pending
 int         proc_find(const char *name);                     // pid of a running process by name, or 0
 int         proc_alive(int pid);
+int         proc_exists(int pid);          // v5.5: running or a zombie not reaped yet
+int         proc_current_pid(void);        // v5.5: 0 on a kernel task
 void        proc_set_status(proc_t *p, const char *text);    // v5.1: SYS_SVC_STATUS
 int         proc_status(int pid, char *out, int cap);
 struct smol_event; struct smol_win_desc;
@@ -461,6 +463,10 @@ void        setup_run(const boot_info_t *bi);
 int         setup_first_boot(void);             // loads setup.cfg; 1 = run setup_oobe
 void        setup_oobe(char *user_out, int user_max);   // makes the first Administrator (users.c)
 const char *setup_computer_name(void);
+int         setup_desktop_on(void);             // v5.5: 1 = the desktop runs on the computer's own screen
+int         setup_set_desktop(int on);          // Administrators (Server edition)
+int         setup_name_valid(const char *name); // 1-15 letters, digits, '-'
+int         setup_set_computer_name(const char *name);   // Administrators; USERS_E* on errors
 // v5.4: the accounts and their passwords are in users.h
 
 #endif
