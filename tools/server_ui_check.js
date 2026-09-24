@@ -45,7 +45,12 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const page = await ctx.newPage();
   page.on('pageerror', e => errors.push('page error: ' + e.message));
   page.on('console', m => { if (m.type() === 'error' && !/401|429|403|409|Failed to load resource/.test(m.text())) errors.push('console: ' + m.text()); });
-  page.on('requestfailed', r => { if (!/webapi\/(state|power)/.test(r.url())) errors.push('request failed: ' + r.url() + ' ' + (r.failure() || {}).errorText); });
+  // (a request the browser itself cancelled, net::ERR_ABORTED, is no fault:
+  // the notifications poll in flight when Sign out changes the page)
+  page.on('requestfailed', r => {
+    const why = (r.failure() || {}).errorText || '';
+    if (!/webapi\/(state|power)/.test(r.url()) && !/ERR_ABORTED/.test(why)) errors.push('request failed: ' + r.url() + ' ' + why);
+  });
 
   console.log('== setup wizard (' + BASE + ')');
   await page.goto(BASE + '/', { waitUntil: 'networkidle' });
