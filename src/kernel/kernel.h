@@ -58,6 +58,7 @@ typedef struct __attribute__((packed)) {
 void  *memset(void *dst, int v, size_t n);
 void  *memcpy(void *dst, const void *src, size_t n);
 void  *memmove(void *dst, const void *src, size_t n);
+void   page_zero(void *page);          // v5.6: one page-aligned 4 KiB page to zero
 int    memcmp(const void *a, const void *b, size_t n);
 size_t strlen(const char *s);
 int    strcmp(const char *a, const char *b);
@@ -294,6 +295,7 @@ void   task_wake(task_t *t);
 void   task_wake_id(task_t *t, int id);   // v5.6: only if that slot still holds task `id` (see task.c)
 void   task_kill_other(task_t *t);
 void   sched_yield(void);
+int    sched_running(void);           // v5.6 Phase 6: sched_start has run
 void   sched_tick(void);
 void   sched_start(void) __attribute__((noreturn));
 // v5.6: cores (task.c, srv_smp.c)
@@ -316,6 +318,13 @@ int    task_home(task_t *t);
 void   task_rehome(task_t *t, int core);   // v5.6 Phase 5: a new home while it runs (a pin)
 void   task_set_pinned(task_t *t, int on); // v5.6 Phase 5: a pinned program is never borrowed
 void   sched_core_task(int core, char *out, int cap);
+// v5.6 Phase 6 (measuring): task_hop's moves, [0] to core 0 and [1] to the
+// other cores: how many, and their time in all and the longest (TSC cycles)
+void   sched_hop_stats(uint64_t n[2], uint64_t tsc[2], uint64_t max[2]);
+// the TSC's rate, measured against the PIT from early in the boot on
+// (srv_smp.c, Server Edition only): 0 in the first 100 ms
+uint64_t smp_tsc_khz(void);
+uint64_t smp_tsc_us(uint64_t cycles);         // cycles -> microseconds (0 while the rate is unknown)
 task_t *task_current(void);
 const char *task_name(task_t *t);
 int    task_id(task_t *t);
@@ -381,6 +390,12 @@ int         proc_exists(int pid);          // v5.5: running or a zombie not reap
 int         proc_current_pid(void);        // v5.5: 0 on a kernel task
 void        proc_set_status(proc_t *p, const char *text);    // v5.1: SYS_SVC_STATUS
 int         proc_status(int pid, char *out, int cap);
+// v5.6 Phase 6, for `cpu selftest` (Server Edition): a word of a program's
+// image or heap read or written, and one of its pages moved to a new
+// frame while it runs (the old frame poisoned after the TLB shootdown);
+// *cores: the other cores that had its address space loaded
+int         proc_test_word(int pid, uint64_t va, uint64_t *val, int write);
+int         proc_test_move_page(int pid, uint64_t va, uint64_t poison, unsigned *cores);
 struct smol_event; struct smol_win_desc;
 
 // ----- pak.c / atapi.c (v4.0 app pack) -----
@@ -496,10 +511,31 @@ void        ata_init(void);
 int         ata_present(void);
 uint32_t    ata_total_sectors(void);
 const char *ata_model(void);
+// v5.6 Phase 6: a command carries at most ATA_MAX_SECTORS (callers split);
+// every write is followed by a flush, except ata_write_sectors_noflush
+// (swap only), which leaves the flush to ata_flush
+#define ATA_MAX_SECTORS 128
 int         ata_read_sectors(uint32_t lba, uint32_t count, void *buf);
 int         ata_write_sectors(uint32_t lba, uint32_t count, const void *buf);
+int         ata_write_sectors_noflush(uint32_t lba, uint32_t count, const void *buf);
+int         ata_flush(void);
+void        ata_mode(char *out, int cap);      // how the disk is driven, in one line (`disk`, `disk stats`)
+void        ata_apply_config(void);            // C:\system\disk.cfg, once C: is up (Server Edition)
 void        ata_lock_external(void);
 void        ata_unlock_external(void);
+// v5.6 Phase 6: what the disk did since the start (Server Edition; all
+// zero in the other editions), for `disk stats` and `disk bench`
+enum { ATA_ST_READ, ATA_ST_WRITE, ATA_ST_FLUSH, ATA_ST_KINDS };
+#define ATA_ST_SIZES 8                      // sectors a command: 1, 2-3, 4-7, ..., 64-127, 128
+typedef struct {
+    uint64_t cmds[ATA_ST_KINDS];            // commands that worked, of each kind
+    uint64_t sectors[ATA_ST_KINDS];
+    uint64_t tsc[ATA_ST_KINDS];             // the time they took (TSC cycles)
+    uint64_t sizes[2][ATA_ST_SIZES];        // reads and writes by sectors a command
+    uint64_t errors;                        // commands that failed (a timeout, a device error)
+    uint64_t waits, wait_tsc;               // callers that found the disk busy, and how long they waited
+} ata_stats_t;
+void        ata_stats(ata_stats_t *out);
 
 // ----- smolfs.c -----
 // v5.0: SmolFS is gone; the file system is FAT32 behind vfs.h.

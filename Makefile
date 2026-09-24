@@ -39,6 +39,10 @@ CFLAGS  := -ffreestanding -fno-stack-protector -fno-pic -mno-red-zone \
            -Wall -Wextra -Wstrict-prototypes -Wshadow \
            -O2 -nostdlib -fno-builtin -std=gnu11 \
            -Iinclude -Ilib/crypto/compat-kernel -Ilib/crypto/compat -Ilib/crypto/openssh -Ilib/crypto/smol
+# v5.6 Phase 6: defines for a test build only (in its own BUILD folder),
+# e.g. the negative control of `cpu selftest`'s TLB part (srv_smp.c):
+#   make ... BUILD=build-test SERVER=1 KDEFS=-DSMP_TEST_NO_SHOOTDOWN
+CFLAGS  += $(KDEFS)
 LDFLAGS := -nostdlib -static -T $(SRC)/kernel/linker.ld
 
 # `make PIHOLE=1` switches the build onto the headless DNS-sinkhole
@@ -166,7 +170,11 @@ KERNEL_OBJS := $(BUILD)/entry.o $(filter-out $(BUILD)/entry.o,$(ASM_OBJS) $(C_OB
 USER_DIR   := user
 USER_BUILD := $(BUILD)/user
 USER_APPS  := hello crashtest breakout calculator charmap clock hexview imageviewer life maze memorymatch minesweeper notepad paint pong reversi snake solitaire tetris tictactoe wordpad dosprompt
-USER_PROGS := hello_c cat guess primes wc libctest tcpget fetch diskstress crashme netbench
+USER_PROGS := hello_c cat guess primes wc libctest tcpget fetch diskstress crashme
+ifeq ($(SERVER),1)
+# v5.6: the Server Edition's test programs: the network's (Phase 4) and memory's (Phase 6)
+USER_PROGS += netbench memtest
+endif
 USER_CFLAGS := -ffreestanding -fno-stack-protector -fno-pic -fno-pie -mno-red-zone \
                -fno-omit-frame-pointer -Wall -Wextra -Wshadow -O2 -nostdlib -fno-builtin \
                -ffunction-sections -fdata-sections \
@@ -343,6 +351,11 @@ $(BUILD)/%.o: $(SRC)/kernel/%.asm | dirs
 
 $(BUILD)/%.o: $(SRC)/kernel/%.c | dirs
 	$(CC) $(CFLAGS) -c $< -o $@
+
+# v5.6 Phase 6: memset and memcpy themselves: GCC must not turn their byte
+# loops into calls to memset/memcpy (they would call themselves)
+$(BUILD)/string.o: $(SRC)/kernel/string.c | dirs
+	$(CC) $(CFLAGS) -fno-tree-loop-distribute-patterns -c $< -o $@
 
 $(BUILD)/kcrypto_sha2.o: lib/crypto/openssh/openbsd-compat/sha2.c | dirs
 	$(CC) $(CFLAGS) -DSHA2_SMALL -c $< -o $@

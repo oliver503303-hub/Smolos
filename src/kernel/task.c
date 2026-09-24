@@ -693,6 +693,9 @@ void sched_new_task(void) {
     spin_unlock(&g_sched);
 }
 
+// v5.6 Phase 6: the scheduler runs (before, only the boot code does)
+int sched_running(void) { return g_started; }
+
 void sched_yield(void) {
     if (!g_started && cpu_id() == 0) return;
     // The pick + switch must be atomic against the timer tick: a tick
@@ -731,6 +734,13 @@ void sched_tick(void) {
     sched_preempt();
 }
 
+// v5.6 Phase 6, measured before anything changes (`cpu`): the moves to
+// core 0 (a program's system call or fault arriving) and to the other
+// cores (going back): how many, and the time from the call until the task
+// runs there (TSC cycles read on two cores: their counters run together in
+// QEMU and on current processors). Under g_sched.
+static uint64_t g_hops[2], g_hop_tsc[2], g_hop_max[2];
+
 // v5.6: move the running task to `core`; it continues there, where this
 // returns. Core 0 runs the kernel: a program's system call hops there
 // and back (Phase 3). Nothing happens on the core it is already on, to a
@@ -739,12 +749,25 @@ void sched_tick(void) {
 // before the start it then waits READY on core 0 until sched_start.
 void task_hop(int core) {
     if ((!g_started && cpu_id() == 0) || core < 0 || core >= SMP_MAX) return;
+    uint64_t t0 = rdtsc();
     uint64_t fl = spin_lock_irqsave(&g_sched);
     task_t *t = task_current();
     if (!t || cpu_id() == core || g_core[core].idle < 0) { spin_unlock_irqrestore(&g_sched, fl); return; }
     t->want = core == t->home ? -1 : core;
     t->state = TASK_READY;
     schedule_locked();                      // resumes on `core`
+    uint64_t now = rdtsc(), d = now > t0 ? now - t0 : 0;
+    int k = core != 0;
+    g_hops[k]++;
+    g_hop_tsc[k] += d;
+    if (d > g_hop_max[k]) g_hop_max[k] = d;
+    spin_unlock_irqrestore(&g_sched, fl);
+}
+
+// v5.6 Phase 6: the moves so far, [0] to core 0, [1] to the other cores
+void sched_hop_stats(uint64_t n[2], uint64_t tsc[2], uint64_t max[2]) {
+    uint64_t fl = spin_lock_irqsave(&g_sched);
+    for (int k = 0; k < 2; k++) { n[k] = g_hops[k]; tsc[k] = g_hop_tsc[k]; max[k] = g_hop_max[k]; }
     spin_unlock_irqrestore(&g_sched, fl);
 }
 

@@ -73,6 +73,9 @@ struct proc {
     int          fds[SMOL_FD_MAX];   // v5.0: VFS handle per fd (-1 free); 0..2 reserved
     char         cwd[SMOL_PATH_MAX]; // canonical "/a/b"
     uint32_t     uid;                // v5.4: the user who started it (the task's uid is who it acts as)
+    int          mm_busy;            // v5.6 Phase 6: mm_lock (its page tables) is taken ...
+    task_t      *mm_owner;           // ... by this task (0 before the scheduler runs)
+    int          mm_owner_id;        // (its id: a task's slot is reused)
 };
 
 static proc_t g_procs[PROC_MAX];
@@ -133,6 +136,42 @@ proc_t *proc_window_owner(const window_t *w) {
     if (!w || !w->used || w->on_event != uwin_event) return 0;
     uwin_t *u = (uwin_t *)w->user;
     return u ? u->p : 0;
+}
+
+// ----------------------------------------------------------------------
+// v5.6 Phase 6: mm_lock. A process's page tables change only with its
+// mm_lock taken, a task mutex (kernel code, core 0): in the program's own
+// calls (brk, its windows), when the window manager grows a window buffer
+// (uwin_grow: a task holding wm_lock may take it, never the other way
+// round), when `cpu selftest` moves a page (srv_smp.c), and before the
+// reaper destroys the address space. Its holder never blocks and never
+// waits for memory (a kill takes a blocked program for one that holds no
+// lock); if the holder died with it all the same (a fault in kernel code),
+// the next task that wants it takes it over.
+// ----------------------------------------------------------------------
+static void mm_lock(proc_t *p) {
+    task_t *me = task_current();
+    for (;;) {
+        uint64_t fl = irq_save_cli();
+        task_t *o = p->mm_owner;
+        int dead = p->mm_busy && o && (task_id(o) != p->mm_owner_id || task_is_dead(o));
+        if (!p->mm_busy || dead) {
+            p->mm_busy = 1;
+            p->mm_owner = me;
+            p->mm_owner_id = task_id(me);
+            irq_restore(fl);
+            if (dead) kprintf("[proc] '%s' pid=%d: the memory lock's holder ended with it: taken over\n", p->name, p->pid);
+            return;
+        }
+        irq_restore(fl);
+        sched_yield();
+    }
+}
+static void mm_unlock(proc_t *p) {
+    uint64_t fl = irq_save_cli();
+    p->mm_busy = 0;
+    p->mm_owner = 0;
+    irq_restore(fl);
 }
 
 // ----------------------------------------------------------------------
@@ -274,16 +313,20 @@ static void uwin_release(proc_t *p, uint64_t pa, uint64_t frames) {
 // process may be running on another core meanwhile (the WM task is on
 // core 0): it keeps drawing into the old run until its core drops the old
 // mapping (uwin_release), which only loses what it drew in between (the
-// PAINT event that follows redraws it). On failure the buffer stays as it
-// is and the proxy paints the missing rows with the background.
+// PAINT event that follows redraws it). v5.6 Phase 6: all of it under
+// the process's mm_lock; a window the program closed meanwhile is left
+// alone. On failure the buffer stays as it is and the proxy paints the
+// missing rows with the background.
 static void uwin_grow(proc_t *p, uwin_t *u, int rows) {
     int H = (int)gfx_h();
     if (rows > H) rows = H;
-    if (rows <= u->fb_h) return;
+    mm_lock(p);
+    if (!u->used || !u->fb || rows <= u->fb_h) { mm_unlock(p); return; }   // (or closed meanwhile: uwin_free)
     uint64_t bytes = (uint64_t)u->fb_w * rows * 4;
     uint64_t frames = (bytes + PAGE_SIZE - 1) / PAGE_SIZE;
     uint64_t pa = pmm_alloc_contig_user(frames);
-    if (!pa) return;
+    if (!pa) { mm_unlock(p); return; }
+    uint64_t old_pa = u->fb_pa, old_frames = u->fb_frames;
     uint32_t *nfb = (uint32_t *)pmm_p2v(pa);
     memcpy(nfb, u->fb, (size_t)u->fb_w * u->fb_h * 4);
     for (uint64_t i = (uint64_t)u->fb_w * u->fb_h; i < (uint64_t)u->fb_w * rows; i++) nfb[i] = u->bg;
@@ -294,12 +337,13 @@ static void uwin_grow(proc_t *p, uwin_t *u, int rows) {
                 vmm_map(p->pml4, u->user_va + o2, u->fb_pa + o2, VMM_PTE_RW | VMM_PTE_US | VMM_PTE_SHARED);
             for (uint64_t o2 = u->fb_bytes; o2 < off; o2 += PAGE_SIZE) vmm_unmap(p->pml4, u->user_va + o2);
             uwin_release(p, pa, frames);
+            mm_unlock(p);
             return;
         }
     }
-    uint64_t old_pa = u->fb_pa, old_frames = u->fb_frames;
     u->fb = nfb; u->fb_pa = pa; u->fb_bytes = frames * PAGE_SIZE; u->fb_frames = frames; u->fb_h = rows;
     uwin_release(p, old_pa, old_frames);
+    mm_unlock(p);
 }
 
 // The WM calls this when it resized a window (maximize / drag-resize)
@@ -318,16 +362,23 @@ void proc_window_resized(window_t *w) {
     evq_push(p, &ev);
 }
 
+// In the process's own call (on core 0: its core has dropped its
+// translations), or once its task has stopped.
 static void uwin_free(proc_t *p, uwin_t *u) {
     if (!u->used) return;
+    uint64_t pa = 0, frames = 0;
+    mm_lock(p);
     if (u->fb) {
         // Unmap from the process (frames are PTE_SHARED so the address
         // space teardown will not free them) and release the frames.
         for (uint64_t off = 0; off < u->fb_bytes; off += PAGE_SIZE)
             vmm_unmap(p->pml4, u->user_va + off);
-        pmm_free_contig(u->fb_pa, u->fb_frames);
+        pa = u->fb_pa;
+        frames = u->fb_frames;
     }
     memset(u, 0, sizeof(*u));
+    mm_unlock(p);
+    if (pa) pmm_free_contig(pa, frames);
 }
 
 // SYS_WIN_CREATE. Runs on the process task.
@@ -361,13 +412,16 @@ int proc_win_create(proc_t *p, smol_win_desc_t *d) {
     if (!pa) return -1;
     uint32_t *fb = (uint32_t *)pmm_p2v(pa);
     uint64_t va = SMOL_USER_SHM_BASE + (uint64_t)slot * SMOL_USER_SHM_SLOT;
+    mm_lock(p);
     for (uint64_t off = 0; off < frames * PAGE_SIZE; off += PAGE_SIZE) {
         if (vmm_map(p->pml4, va + off, pa + off, VMM_PTE_RW | VMM_PTE_US | VMM_PTE_SHARED) < 0) {
             for (uint64_t o2 = 0; o2 < off; o2 += PAGE_SIZE) vmm_unmap(p->pml4, va + o2);
+            mm_unlock(p);
             pmm_free_contig(pa, frames);
             return -1;
         }
     }
+    mm_unlock(p);
     // Pre-fill with the background so an app that paints lazily still
     // shows something sane.
     for (uint64_t i = 0; i < (uint64_t)W * rows; i++) fb[i] = d->bg;
@@ -501,8 +555,9 @@ uint64_t proc_brk(proc_t *p, uint64_t new_brk) {
     if (new_brk > SMOL_USER_HEAP_MAX) return p->brk;
     uint64_t old_end = (p->brk + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
     uint64_t new_end = (new_brk + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
+    mm_lock(p);
     if (new_end > old_end) {
-        if (map_zeroed_pages(p, old_end, new_end - old_end) < 0) return p->brk;
+        if (map_zeroed_pages(p, old_end, new_end - old_end) < 0) { mm_unlock(p); return p->brk; }
     } else if (new_end < old_end) {
         for (uint64_t va = new_end; va < old_end; va += PAGE_SIZE) {
             uint64_t pte = vmm_unmap(p->pml4, va);
@@ -510,6 +565,7 @@ uint64_t proc_brk(proc_t *p, uint64_t new_brk) {
         }
     }
     p->brk = new_brk;
+    mm_unlock(p);
     return p->brk;
 }
 
@@ -576,13 +632,26 @@ static const char *elf_load(proc_t *p, const uint8_t *img, uint32_t size, uint64
 // ----------------------------------------------------------------------
 // Spawn
 // ----------------------------------------------------------------------
+#ifdef SERVER_BUILD
+static inline uint64_t spawn_tsc(void) {
+    uint32_t lo, hi;
+    __asm__ __volatile__("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((uint64_t)hi << 32) | lo;
+}
+#endif
+
 static void proc_free_slot(proc_t *p) {
     if (p->evq) kfree(p->evq);
     for (int i = 0; i < SMOL_FD_MAX; i++) if (p->fds[i] >= 0) {
         if (p->fds[i] >= SOCK_FD_BASE) sock_close(p->fds[i] - SOCK_FD_BASE); else vfs_close(p->fds[i]);
         p->fds[i] = -1;
     }
-    if (p->pml4) vmm_destroy_address_space(p->pml4);
+    if (p->pml4) {
+        mm_lock(p);                                 // (`cpu selftest` may be moving one of its pages)
+        vmm_destroy_address_space(p->pml4);
+        p->pml4 = 0;
+        mm_unlock(p);
+    }
     memset(p, 0, sizeof(*p));
 }
 
@@ -596,6 +665,9 @@ int proc_spawn(const char *exe, const char *arg, int ppid) {
 }
 
 int proc_spawn_as(const char *exe, const char *arg, int ppid, uint32_t uid, const char *cwd) {
+#ifdef SERVER_BUILD
+    uint64_t t0 = spawn_tsc();                          // v5.6 Phase 6: how long a start takes
+#endif
     const uint8_t *img; uint32_t size;
     if (pak_find(exe, &img, &size) < 0) {
         kprintf("[proc] spawn '%s': not in the app pack\n", exe);
@@ -650,8 +722,13 @@ int proc_spawn_as(const char *exe, const char *arg, int ppid, uint32_t uid, cons
     p->task = task_spawn_user(tname, entry, p->pml4, rsp, argva, argva + 256, uid, p);
     if (!p->task) { proc_free_slot(p); return -1; }
     p->task_tid = task_id(p->task);
-    kprintf("[proc] spawned '%s' pid=%d ppid=%d uid=%u entry=%p brk=%p frames=%lu\n",
-            p->name, p->pid, p->ppid, (unsigned)uid, (void *)entry, (void *)p->brk, (unsigned long)p->frames);
+    char took[32] = "";
+#ifdef SERVER_BUILD
+    // v5.6 Phase 6: the time it took on core 0 (tools/bench_srv.py: spawn_ms)
+    if (smp_tsc_khz()) ksnprintf(took, sizeof(took), " in %lu us", (unsigned long)smp_tsc_us(spawn_tsc() - t0));
+#endif
+    kprintf("[proc] spawned '%s' pid=%d ppid=%d uid=%u entry=%p brk=%p frames=%lu%s\n",
+            p->name, p->pid, p->ppid, (unsigned)uid, (void *)entry, (void *)p->brk, (unsigned long)p->frames, took);
     int pid = p->pid;
     // v5.6 Phase 3: programs run on the cores other than core 0 (the
     // kernel's); their system calls come to core 0 and go back (isr.c)
@@ -934,6 +1011,64 @@ int proc_user_range_ok(proc_t *p, uint64_t va, uint64_t len) {
     if (!p) return 0;
     return vmm_range_present(p->pml4, va, len);
 }
+
+#ifdef SERVER_BUILD
+// ----------------------------------------------------------------------
+// v5.6 Phase 6: `cpu selftest` (srv_smp.c) and a program's page while the
+// program runs on another core. The page must be in its image or heap
+// (not a window buffer) and present; returns the process with its
+// mm_lock taken, or 0.
+// ----------------------------------------------------------------------
+static proc_t *test_page(int pid, uint64_t va) {
+    proc_t *p = proc_by_pid(pid);
+    if (!p) return 0;
+    mm_lock(p);
+    if (p->pid != pid || p->state != P_RUNNING || !p->pml4 || va < SMOL_USER_BASE || va + 8 > p->brk
+        || !vmm_lookup(p->pml4, va)) {
+        mm_unlock(p);
+        return 0;
+    }
+    return p;
+}
+
+// A word of the program's memory: read (write = 0) or written. 0, or -1.
+int proc_test_word(int pid, uint64_t va, uint64_t *val, int write) {
+    if (va & 7) return -1;
+    proc_t *p = test_page(pid, va);
+    if (!p) return -1;
+    volatile uint64_t *k = (volatile uint64_t *)pmm_p2v(vmm_lookup(p->pml4, va));
+    if (write) *k = *val;
+    else *val = *k;
+    mm_unlock(p);
+    return 0;
+}
+
+// The page at va moved to a new frame, as the window manager moves a
+// window buffer (and swap will): its bytes copied, the mapping changed,
+// the cores that have the address space loaded drop their cached
+// translations (smp_tlb_shootdown), and only then is the old frame filled
+// with `poison` and given back. 0 moved; -1 no such program or page; -2
+// no memory; -3 a core did not answer (the old frame is kept, not reused).
+int proc_test_move_page(int pid, uint64_t va, uint64_t poison, unsigned *cores) {
+    va &= ~(uint64_t)(PAGE_SIZE - 1);
+    *cores = 0;
+    proc_t *p = test_page(pid, va);
+    if (!p) return -1;
+    uint64_t old = vmm_lookup(p->pml4, va) & ~(uint64_t)(PAGE_SIZE - 1);
+    uint64_t nw = pmm_alloc_frame_user();
+    if (!nw) { mm_unlock(p); return -2; }
+    memcpy(pmm_p2v(nw), pmm_p2v(old), PAGE_SIZE);
+    *cores = sched_cores_with_pml4(p->pml4);
+    if (vmm_map(p->pml4, va, nw, VMM_PTE_RW | VMM_PTE_US) < 0) { mm_unlock(p); pmm_free_frame(nw); return -2; }
+    int sd = smp_tlb_shootdown(p->pml4);
+    mm_unlock(p);
+    if (sd != 0) return -3;
+    volatile uint64_t *o = (volatile uint64_t *)pmm_p2v(old);
+    for (int i = 0; i < PAGE_SIZE / 8; i++) o[i] = poison;
+    pmm_free_frame(old);
+    return 0;
+}
+#endif
 
 // ----------------------------------------------------------------------
 // v5.0: file descriptors and the working directory (used by syscall.c)
