@@ -331,6 +331,28 @@ What things cost today, and so what each step can win:
   only every 10 ms, so one sending command after command can keep it
   waiting (2.5 s once during `disk bench`). Step 1 fixes both.
 
+**Step 1: correctness first.** Every way into the kernel clears the
+direction flag (`isr_common`), so a program's `std` no longer turns the
+kernel's copies around: `memtest std` gets 4 of 4 system calls right (the
+`programs` and `mem` parts check it). With that, `memset`, `memcpy` and a
+forward `memmove` move 8 bytes at a time (`rep stosq` / `rep movsq` from
+64 bytes on), and the page allocator clears its frames with `page_zero`;
+`tools/test_string.c` checks them on the host (every size to 9000 at every
+alignment, overlapping `memmove`; guard bytes catch a copy that runs past
+its end even inside the assembly). The TLB shootdown got stricter:
+callers take turns, each request to a core is numbered and the core's
+answer names the request it served, and a waiting task lets others run.
+`cpu selftest` now moves a page 1000 times under a program that reads it
+on another core (`memtest tlb`), filling each old frame with poison after
+the shootdown: the program never reads poison, while a build without the
+shootdown (`KDEFS=-DSMP_TEST_NO_SHOOTDOWN`) read it 208,265 times in 1.5
+million reads at 4 cores and failed. A process's page tables change only
+under its `mm_lock` (its own brk and window calls, the window manager
+growing a window buffer, the selftest, the reaper). A task that finds the
+disk busy waits in line and is handed the disk by the one before it:
+`disk bench` with `diskstress` running made 8,967 waits of 0.33 ms on
+average, and diskstress went on the whole time.
+
 ## Phase 7 — release server-v5.6
 
 Before/after numbers at 1/2/4/8 cores; STABILITY.md (the multicore

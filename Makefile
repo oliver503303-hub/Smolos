@@ -39,6 +39,10 @@ CFLAGS  := -ffreestanding -fno-stack-protector -fno-pic -mno-red-zone \
            -Wall -Wextra -Wstrict-prototypes -Wshadow \
            -O2 -nostdlib -fno-builtin -std=gnu11 \
            -Iinclude -Ilib/crypto/compat-kernel -Ilib/crypto/compat -Ilib/crypto/openssh -Ilib/crypto/smol
+# v5.6 Phase 6: defines for a test build only (in its own BUILD folder),
+# e.g. the negative control of `cpu selftest`'s TLB part (srv_smp.c):
+#   make ... BUILD=build-test SERVER=1 KDEFS=-DSMP_TEST_NO_SHOOTDOWN
+CFLAGS  += $(KDEFS)
 LDFLAGS := -nostdlib -static -T $(SRC)/kernel/linker.ld
 
 # `make PIHOLE=1` switches the build onto the headless DNS-sinkhole
@@ -347,6 +351,11 @@ $(BUILD)/%.o: $(SRC)/kernel/%.asm | dirs
 
 $(BUILD)/%.o: $(SRC)/kernel/%.c | dirs
 	$(CC) $(CFLAGS) -c $< -o $@
+
+# v5.6 Phase 6: memset and memcpy themselves: GCC must not turn their byte
+# loops into calls to memset/memcpy (they would call themselves)
+$(BUILD)/string.o: $(SRC)/kernel/string.c | dirs
+	$(CC) $(CFLAGS) -fno-tree-loop-distribute-patterns -c $< -o $@
 
 $(BUILD)/kcrypto_sha2.o: lib/crypto/openssh/openbsd-compat/sha2.c | dirs
 	$(CC) $(CFLAGS) -DSHA2_SMALL -c $< -o $@

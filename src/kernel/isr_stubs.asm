@@ -61,6 +61,15 @@ isr_common:
     push    rbx
     push    rax
 
+    ; v5.6 Phase 6: the direction flag as C code expects it (clear). The
+    ; code interrupted may have set it (a program's `std`, then int 0x80,
+    ; a fault or a tick): the string instructions in memcpy/memset and in
+    ; the copies GCC makes of structs would then run backwards. Every way
+    ; into the kernel comes through here (system calls, faults, device and
+    ; inter-core interrupts, NMI); iretq gives the interrupted code its own
+    ; flags back.
+    cld
+
     ; If we came from user mode (CS DPL != 0), swap to kernel data segs.
     ; (We always have valid kernel selectors in the GDT slot 0x10.)
     mov     ax, 0x10

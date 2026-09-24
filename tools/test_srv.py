@@ -11,7 +11,8 @@ window there; what they print goes to the log (the `log` command).
 
 PART is one of
   programs  the C library self-test, arguments, a sieve, `cat`, every
-            kind of crash (crashme), a program that never ends and
+            kind of crash (crashme), system calls made with the direction
+            flag set (memtest std), a program that never ends and
             `kill`, `kill` during file-system calls (diskstress), eight
             programs at once, memory back after they end, who may `run`
   mem8g     the same library test and a big sieve with 8 GiB of RAM
@@ -266,6 +267,14 @@ def part_programs(img, out):
         how, got = sh.ended('crashme', pid, 60)
         ok(how == 'exited (7)', 'an exit code reaches the log (7)', how)
         ok('SmolOS' in sh.run('ver'), 'the serial console still answers after the crashes')
+        # v5.6 Phase 6: system calls made with the direction flag set (a
+        # program's `std`): the kernel clears it on entry, so its copies run
+        # forwards (SYS_STATS wrote below the program's buffer before)
+        pid = sh.start('memtest std')
+        how, got = sh.ended('memtest', pid, 60)
+        said = app_lines(got, 'memtest')
+        ok(how == 'exited (0)' and any('4 of 4 system calls right with DF=1' in l for l in said),
+           'memtest std: read, write, stat and stats made with DF=1 give right answers', (how, said))
 
         # a program that never ends: ps shows it, kill ends it
         pid = sh.start('crashme loop')
@@ -637,6 +646,15 @@ def part_smp(img, out):
             if m:
                 lines.append('INFO %d cores: %s moves in %s ms' % (run, m.group(1), m.group(2)))
                 print(lines[-1], flush=True)
+            # v5.6 Phase 6: a program's page moved 1000 times while it reads
+            # it on another core (the TLB shootdown): never the old frame
+            m = re.search(r'a page moved (\d+) times while a program read it([^\n]*)', got)
+            ok(m and m.group(1) == '1000' and m.group(2).endswith(': ok') and (run == 1 or ' on core ' in m.group(2)),
+               '%d cores: a page moved 1000 times under a program%s, it never read the old frame' % (run, ' on another core' if run > 1 else ''),
+               m.group(0) if m else got)
+            if m:
+                lines.append('INFO %d cores: %s' % (run, m.group(0).strip()))
+                print(lines[-1], flush=True)
             # (signed in on the serial console, the log stays in memory: `log`)
             logged = [l for l in sh.log(200).splitlines() if 'selftest: mover' in l]
             ok(len(logged) == 18 and all(re.search(r'^\[smp\] selftest: mover \d, round \d000, on core \d$', l.strip('\r ')) for l in logged),
@@ -822,8 +840,9 @@ def mem_modes(sh, res):
     ok(how == 'exited (0)' and any('the next file call works' in l for l in said), 'memtest readtext: after read() into its own code, the next file call works', (how, said))
     info('; '.join(l for l in said if 'gave' in l) or 'memtest readtext: no read() result')
     how, said, _ = memtest(sh, 'std', 60)
-    ok(how.startswith('exited') and 'SmolOS' in sh.run('ver'), 'memtest std: system calls with DF=1, and the kernel goes on (%s)' % how, (how, said))
-    info('; '.join(said) or 'memtest std: no output')
+    # (Phase 6 step 1: the kernel clears the direction flag on entry)
+    ok(how == 'exited (0)' and any('4 of 4 system calls right with DF=1' in l for l in said) and 'SmolOS' in sh.run('ver'),
+       'memtest std: system calls with DF=1 give right answers, 4 of 4 (%s)' % how, (how, said))
     res['std'] = said
     # hold: the free frames before, while it holds 32 MiB, after its free() (still running), after it ended
     f0, _ = sh.free_frames()

@@ -87,9 +87,10 @@ static void ata_abort(void) {
     ata_io_wait();
 }
 
-// PIT-bounded poll. `timeout_ms` is the wall-clock limit. Yields the
-// CPU between samples once the scheduler is up so the box stays
-// responsive while the disk is slow.
+// PIT-bounded poll. `timeout_ms` is the wall-clock limit. A bounded spin:
+// the caller holds the disk's lock with a command under way, and other
+// tasks get the core only when the timer takes it (v5.6 Phase 6: this
+// said it yielded; it never did).
 static int ata_poll_ready_t(int check_drq, uint32_t timeout_ms) {
     ata_io_wait();
     uint64_t deadline = pit_ticks() + ((uint64_t)timeout_ms * 100 + 999) / 1000;
@@ -114,9 +115,7 @@ static int ata_poll_ready_t(int check_drq, uint32_t timeout_ms) {
             ata_abort();
             return -1;
         }
-        // Yield ~every 256 polls to avoid starving other tasks while
-        // the disk works. Inside boot (pre-scheduler) this is a cheap
-        // pause loop equivalent.
+        // A pause every 256 looks (a spin-wait hint to the processor).
         if (++slow_path_yields >= 256) {
             slow_path_yields = 0;
             __asm__ __volatile__("pause");
@@ -131,26 +130,92 @@ static int ata_poll_ready(int check_drq) {
 }
 
 // Single-owner guard: two tasks interleaving outb()s on 0x1F0..0x1F7
-// would corrupt both transfers. Busy-wait with yields rather than a
-// real lock — the scheduler is cooperative enough for this.
+// would corrupt both transfers. v5.6 Phase 6: a task that finds the disk
+// taken waits in line, asleep; the task that lets go hands it straight
+// to the first in line and wakes it (before, each waiter looked again
+// every 10 ms, and a task sending command after command could keep one
+// waiting for seconds). A waiter naps (task_nap_ms), it is never BLOCKED:
+// a program in a file call waits here holding the file system's lock,
+// and a blocked program counts as one that holds no lock (proc.c's
+// kill_safe), which a kill would end on the spot. The nap's 10 ms only
+// bound a wake-up that went missing. Before the scheduler runs, a caller
+// spins. The disk's code runs on core 0 only.
+#define ATA_LINE 32                         // more than ever wait at once (when full: look again in 10 ms)
 static volatile int g_ata_busy = 0;
+static task_t *g_ata_owner;                 // who has it (0: the boot code)
+static int     g_ata_owner_id;              // (its id: a task's slot is reused)
+static struct { task_t *t; int id; } g_ata_line[ATA_LINE];   // the waiters, first come first
+static int     g_ata_waiting;
+
+// (interrupts off) t leaves the line, if it is in it
+static void line_leave(task_t *t) {
+    for (int i = 0; i < g_ata_waiting; i++) {
+        if (g_ata_line[i].t != t) continue;
+        for (g_ata_waiting--; i < g_ata_waiting; i++) g_ata_line[i] = g_ata_line[i + 1];
+        return;
+    }
+}
+static int line_has(task_t *t) {
+    for (int i = 0; i < g_ata_waiting; i++) if (g_ata_line[i].t == t) return 1;
+    return 0;
+}
+// (interrupts off) the task ended: a fault in kernel code while it held
+// the lock or waited for it
+static int gone(task_t *t, int id) { return task_id(t) != id || task_is_dead(t); }
 
 static void ata_lock(void) {
     uint64_t t0 = 0;                        // v5.6 Phase 6: when it found the disk busy
+    task_t *me = sched_running() ? task_current() : 0;
+    uint64_t fl = irq_save_cli();
     for (;;) {
-        uint64_t fl = irq_save_cli();
-        if (!g_ata_busy) {
+        if (me && g_ata_busy && g_ata_owner == me && g_ata_owner_id == task_id(me)) break;   // handed over
+        int dead = g_ata_busy && g_ata_owner && gone(g_ata_owner, g_ata_owner_id);
+        if (!g_ata_busy || dead) {
+            if (dead) kprintf("[ata] the disk's lock: its holder ended with it: taken over\n");
             g_ata_busy = 1;
-            irq_restore(fl);
-            if (t0) st_waited(t0);
-            return;
+            g_ata_owner = me;
+            g_ata_owner_id = task_id(me);
+            break;
         }
-        irq_restore(fl);
         if (!t0) t0 = st_now() | 1;
-        task_sleep_ms(1);
+        if (!me) {                          // the boot code
+            irq_restore(fl);
+            __asm__ __volatile__("pause");
+            fl = irq_save_cli();
+            continue;
+        }
+        if (!line_has(me) && g_ata_waiting < ATA_LINE) {
+            g_ata_line[g_ata_waiting].t = me;
+            g_ata_line[g_ata_waiting].id = task_id(me);
+            g_ata_waiting++;
+        }
+        // interrupts stay off until the switch: no unlock can come between
+        // the look and the nap (the disk's code runs on core 0 only)
+        task_nap_ms(10);
     }
+    if (me) line_leave(me);
+    irq_restore(fl);
+    if (t0) st_waited(t0);
 }
-static void ata_unlock(void) { g_ata_busy = 0; }
+static void ata_unlock(void) {
+    task_t *next = 0;
+    uint64_t fl = irq_save_cli();
+    while (g_ata_waiting > 0 && !next) {
+        task_t *t = g_ata_line[0].t;
+        int id = g_ata_line[0].id;
+        line_leave(t);
+        if (!gone(t, id)) next = t;         // (one that ended while it waited is passed over)
+    }
+    if (next) {                             // handed over: still taken
+        g_ata_owner = next;
+        g_ata_owner_id = task_id(next);
+    } else {
+        g_ata_busy = 0;
+        g_ata_owner = 0;
+    }
+    irq_restore(fl);
+    if (next) task_wake(next);
+}
 // v4.0: atapi.c takes the same lock when its drive sits on the primary channel.
 void ata_lock_external(void)   { ata_lock(); }
 void ata_unlock_external(void) { ata_unlock(); }

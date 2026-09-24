@@ -271,7 +271,7 @@ uint64_t pmm_alloc_frame(void) {
     uint64_t flags = irq_save_cli();
     uint64_t pa = zone_alloc(&g_low);
     irq_restore(flags);
-    if (pa) memset((void *)(uintptr_t)pa, 0, PAGE_SIZE);
+    if (pa) page_zero((void *)(uintptr_t)pa);
     return pa;
 }
 
@@ -283,7 +283,7 @@ uint64_t pmm_alloc_frame_user(void) {
     uint64_t pa = zone_alloc(&g_high);
     if (!pa) pa = zone_alloc(&g_low);
     irq_restore(flags);
-    if (pa) memset(pmm_p2v(pa), 0, PAGE_SIZE);
+    if (pa) page_zero(pmm_p2v(pa));
     return pa;
 }
 
@@ -328,7 +328,7 @@ uint64_t pmm_alloc_contig_user(uint64_t n) {
     // v5.4: these frames are mapped into a process (window back-buffers):
     // never hand it what an earlier owner left in them (the part of the
     // last page past the window's pixels was not cleared before).
-    if (pa) memset(pmm_p2v(pa), 0, n * PAGE_SIZE);
+    if (pa) for (uint64_t i = 0; i < n; i++) page_zero(pmm_p2v(pa + i * PAGE_SIZE));
     return pa;
 }
 

@@ -25,6 +25,8 @@
 //                              pages (default 1024), the pages touched in
 //                              order and again out of order, given back
 //                              (the best of five rounds)
+//   memtest tlb                (started by `cpu selftest`) a page read over
+//                              and over while the kernel moves it
 // Exit code 0: all right; 1: something wrong (said in the log); 2: out
 // of memory or a bad argument.
 #include <stdio.h>
@@ -342,6 +344,35 @@ static int pagebench(long pages) {
     return 0;
 }
 
+// ---------------------------------------------------------------- tlb
+// For `cpu selftest` (the kernel starts it, srv_smp.c): the first of two
+// pages is read over and over while the kernel moves it to other frames,
+// each old frame filled with poison after the TLB shootdown; the second
+// counts the reads (all, of poison, of anything else) for the kernel to
+// read. No system call while it reads: one would take the program to
+// core 0 and back, and that alone reloads its translations. It ends when
+// the page's third word is the stop mark.
+#define TLB_MAGIC  0x21424C544C4F4D53ull    // "SMOLTLB!" (srv_smp.c: the same three)
+#define TLB_POISON 0xDEADDEADDEADDEADull
+#define TLB_STOP   0x504F545354534554ull
+static uint64_t g_tlb[2 * PAGE / 8] __attribute__((aligned(PAGE)));
+static int tlb(void) {
+    volatile uint64_t *w = g_tlb, *n = g_tlb + PAGE / 8;
+    char st[48];
+    w[0] = TLB_MAGIC;
+    snprintf(st, sizeof(st), "tlb ready %lx", (unsigned long)(uintptr_t)w);
+    sys_svc_status(st);
+    while (w[2] != TLB_STOP) {
+        uint64_t v = w[0];
+        n[0]++;
+        if (v == TLB_POISON) n[1]++;
+        else if (v != TLB_MAGIC) n[2]++;
+    }
+    printf("memtest: tlb: %lu reads, %lu of an old frame (poison), %lu wrong\n", (unsigned long)n[0],
+           (unsigned long)n[1], (unsigned long)n[2]);
+    return n[1] || n[2] ? 1 : 0;
+}
+
 int main(int argc, char **argv) {
     g_cal_tsc = rdtsc();
     g_cal_ms = smol_ticks_ms();
@@ -357,6 +388,7 @@ int main(int argc, char **argv) {
     if (!strcmp(m, "readtext")) return readtext();
     if (!strcmp(m, "std")) return std_calls();
     if (!strcmp(m, "pagebench")) return pagebench(a > 0 ? a : 1024);
-    printf("memtest: modes hog N [S], hold N [S], touch N, stack [K], pastbrk, bss, writetext, readtext, std, pagebench [N]\n");
+    if (!strcmp(m, "tlb")) return tlb();
+    printf("memtest: modes hog N [S], hold N [S], touch N, stack [K], pastbrk, bss, writetext, readtext, std, pagebench [N], tlb\n");
     return 2;
 }

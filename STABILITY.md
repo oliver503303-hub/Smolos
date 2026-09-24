@@ -1516,7 +1516,49 @@ address space another core may be running must call
 keep (leak) them if it returns -1 (a core did not answer within about a
 second). The shootdown waits for each answer; a core with interrupts off
 answers when it turns them on, so never call it while holding g_sched
-or another spinlock that core may be spinning on.
+or another spinlock that core may be spinning on. Phase 6 (step 1):
+callers take turns (a task mutex), and each request to a core carries a
+number: the core answers with the number it read before it flushed, so
+an answer only counts for requests made before that flush (two callers
+could take one flush for both before, and a late answer counted for the
+next request). A task waits 1000 spins, then lets other tasks run
+between looks.
+
+**The direction flag (Phase 6).** Every way into the kernel goes through
+`isr_common` (`isr_stubs.asm`: system calls, faults, device and
+inter-core interrupts, NMI), which clears the direction flag before any C
+code runs; `iretq` gives the interrupted code its own flags back. Kernel
+code may therefore use the string instructions: `memcpy`, `memset` and a
+forward `memmove` (`string.c`) move 8 bytes at a time with `rep movsq` /
+`rep stosq` from 64 bytes on, `page_zero` clears the page allocator's
+frames, and GCC emits them for struct copies. Before, a program that set
+the flag (`std`) and made a system call had the kernel copy backwards
+(`memtest std`: SYS_STATS wrote 232 bytes below the program's buffer).
+`string.c` is built with `-fno-tree-loop-distribute-patterns`: the
+compiler must not turn its loops into calls to itself. A copy whose two
+ranges overlap goes through `memmove`: `memcpy` never did promise the
+byte-by-byte result, and 8 bytes at a time it no longer gives it.
+
+**A program's page tables: `mm_lock` (Phase 6).** They change only with
+the process's `mm_lock` taken (`proc.c`), a task mutex: in the program's
+own calls (brk, its windows), when the window manager grows a window
+buffer (`uwin_grow`), when `cpu selftest` moves one of its pages, and
+before the reaper destroys the address space. Order: a task holding
+`wm_lock` may take `mm_lock`, never the other way round; the shootdown's
+turn comes after both. The holder never blocks and never waits for
+memory; if it died with the lock all the same (a fault in kernel code),
+the next task that wants it takes it over.
+
+**Waiting inside a system call (Phase 6).** A kill ends a program at once
+when it is BLOCKED (`kill_safe` in `proc.c`: `task_block_current` is only
+used where the task holds no lock). So a wait that may happen while a
+kernel lock is held naps (`task_nap_ms`, which a `task_wake` ends early)
+or yields; it never blocks. The disk's lock (`ata.c`) works this way: a
+task that finds it taken waits in line, napping, and the task that lets
+go hands it straight to the first in line and wakes it (a program in a
+file call waits there holding the file system's lock). Before, each
+waiter looked again every 10 ms, and a task sending command after
+command could keep one waiting for seconds.
 
 **Starting a core.** A core that answers late races core 0 giving up on
 it: both sides settle it with one compare-and-swap (`g_up`), so a core
@@ -1529,6 +1571,12 @@ sleep, block on one core and are woken from core 0, one is ended from
 core 0 while it spins on another core, 20 are ended while they run with
 interrupts off and then block (the kill must not be lost), and every
 core writes to the log (the `smp` suite runs it at 1, 2, 4, 8 and 12
-cores).
+cores). Phase 6: a program (`memtest tlb`) reads a page of its own over
+and over on another core while core 0 moves that page to a new frame
+1000 times, filling each old frame with poison after the shootdown: the
+program must never read poison (a build without the shootdown, `make ...
+KDEFS=-DSMP_TEST_NO_SHOOTDOWN`, fails this, as it should).
 `tools/test_spinlock.c` and `tools/test_klog_mt.c` run the lock and the
-log with real threads under ThreadSanitizer.
+log with real threads under ThreadSanitizer; `tools/test_string.c` checks
+`string.c` on the host (every size to 9000 at every alignment,
+overlapping `memmove`).

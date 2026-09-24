@@ -648,6 +648,9 @@ void sched_new_task(void) {
     spin_unlock(&g_sched);
 }
 
+// v5.6 Phase 6: the scheduler runs (before, only the boot code does)
+int sched_running(void) { return g_started; }
+
 void sched_yield(void) {
     if (!g_started && cpu_id() == 0) return;
     // The pick + switch must be atomic against the timer tick: a tick

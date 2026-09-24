@@ -71,7 +71,10 @@ static int      g_limit;                    // cpu.cfg: at most this many (0 = a
 static uint8_t  g_apic[SMP_MAX];            // core -> local APIC id
 static volatile int      g_up[SMP_MAX];     // 1: the core started (ap_main); -1: core 0 gave up on it; 0: neither yet
 static volatile uint64_t g_wakes[SMP_MAX];  // VEC_WAKE interrupts it took
-static volatile uint64_t g_tlb_acks[SMP_MAX]; // VEC_TLB flushes it made
+static volatile uint64_t g_tlb_flushes[SMP_MAX]; // VEC_TLB flushes it made
+static volatile uint64_t g_tlb_want[SMP_MAX];    // v5.6 Phase 6: the last shootdown asked of it (numbered in turn)
+static volatile uint64_t g_tlb_done[SMP_MAX];    // the last one it served (the number it read before its flush)
+static volatile int      g_tlb_busy;             // a shootdown is under way: callers take turns
 static uint32_t g_ioapic_pa, g_ioapic_gsi;  // the I/O APIC (Phase 4)
 static int      g_overrides;                // interrupt source overrides in the MADT
 static uint64_t g_timer_hz;                 // the local APIC timer's rate, divide by 16 (Phase 3 uses it)
@@ -150,31 +153,51 @@ void smp_timer(int on) {
 
 // v5.6: TLB shootdown. After changing the page tables of an address space
 // another core may be running (the window manager moving a program's
-// window buffer; swap), the cores that have it loaded drop their cached
-// translations (they reload CR3) before the old pages are given back.
-// Waits for each core's answer (one with interrupts off answers when it
-// turns them on); 0 when all answered, -1 if one did not within about a
-// second: then the caller must not reuse the old pages.
+// window buffer; `cpu selftest`; swap), the cores that have it loaded drop
+// their cached translations (they reload CR3) before the old pages are
+// given back. Waits for each core's answer (one with interrupts off
+// answers when it turns them on); 0 when all answered, -1 if one did not
+// within about a second: then the caller must not reuse the old pages.
+// v5.6 Phase 6: callers take turns (a task mutex). Each request to a core
+// has a number, and the core answers with the number it read before it
+// flushed, so an answer counts only for requests made before that flush
+// (before, two callers could take one flush for both, the second made
+// after it, and a late answer to a request given up on counted for the
+// next). A task waits 1000 spins, then lets the other tasks run between
+// looks. Never call it holding a spinlock.
 int smp_tlb_shootdown(uint64_t pml4) {
     if (!g_multi) return 0;
+    while (__atomic_exchange_n(&g_tlb_busy, 1, __ATOMIC_ACQUIRE)) sched_yield();
     unsigned m = sched_cores_with_pml4(pml4);
-    if (!m) return 0;
-    uint64_t before[SMP_MAX];
+#ifdef SMP_TEST_NO_SHOOTDOWN
+    // the negative control of `cpu selftest`'s TLB part (a test build,
+    // Makefile KDEFS): nothing is flushed, and that test must fail
+    m = 0;
+#endif
+    uint64_t want[SMP_MAX];
     for (int c = 0; c < SMP_MAX; c++) {
         if (!(m & (1u << c))) continue;
-        before[c] = g_tlb_acks[c];
+        want[c] = g_tlb_want[c] + 1;
+        __atomic_store_n(&g_tlb_want[c], want[c], __ATOMIC_SEQ_CST);   // before the interrupt
         ipi(g_apic[c], ICR_FIXED | VEC_TLB);
     }
     int ok = 0;
     for (int c = 0; c < SMP_MAX; c++) {
         if (!(m & (1u << c))) continue;
-        // about a second: the PIT's ticks, and a spin limit in case they
-        // stand still (core 0 waiting with interrupts off)
-        uint64_t end = pit_ticks() + 100;
-        for (long i = 0; g_tlb_acks[c] == before[c] && pit_ticks() < end && i < 400000000L; i++)
-            __asm__ __volatile__("pause");
-        if (g_tlb_acks[c] == before[c]) { kprintf("[smp] core %d did not answer a TLB shootdown\n", c); ok = -1; }
+        // about a second: the TSC (once its rate is known), the PIT's ticks,
+        // and a limit on the looks in case both stand still
+        uint64_t khz = smp_tsc_khz(), tsc_end = khz ? tsc_now() + khz * 1000 : 0, end = pit_ticks() + 100;
+        for (long i = 0; __atomic_load_n(&g_tlb_done[c], __ATOMIC_ACQUIRE) < want[c]; i++) {
+            if (pit_ticks() >= end || (tsc_end && tsc_now() >= tsc_end) || i >= 400000000L) break;
+            if (i < 1000) __asm__ __volatile__("pause");
+            else sched_yield();                             // (a no-op before the scheduler runs)
+        }
+        if (__atomic_load_n(&g_tlb_done[c], __ATOMIC_ACQUIRE) < want[c]) {
+            kprintf("[smp] core %d did not answer a TLB shootdown\n", c);
+            ok = -1;
+        }
     }
+    __atomic_store_n(&g_tlb_busy, 0, __ATOMIC_RELEASE);
     return ok;
 }
 
@@ -405,9 +428,12 @@ void smp_ipi(uint64_t vector) {
     if (vector == VEC_SPURIOUS) return;                  // a spurious one gets no EOI
     int n = cpu_id();
     if (vector == VEC_TLB) {                             // drop every cached translation of this address space
+        // the request served: the last one asked before the flush
+        uint64_t want = __atomic_load_n(&g_tlb_want[n], __ATOMIC_ACQUIRE);
         uint64_t cr3;
         __asm__ __volatile__("mov %%cr3, %0; mov %0, %%cr3" : "=r"(cr3) :: "memory");
-        __atomic_fetch_add(&g_tlb_acks[n], 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_tlb_done[n], want, __ATOMIC_RELEASE);
+        g_tlb_flushes[n]++;                              // (only this core writes it)
         lapic_eoi();
         return;
     }
@@ -426,7 +452,9 @@ void smp_ipi(uint64_t vector) {
 // one is ended from core 0 while it spins on another core; the movers
 // end on whichever core they are on. On the other cores they run only
 // the scheduler, the log and their own counters: the rest of the kernel
-// stays on core 0 (docs/SERVER_V56_PLAN.md, "the hop").
+// stays on core 0 (docs/SERVER_V56_PLAN.md, "the hop"). Phase 6: a
+// program's page is moved under it while it reads it on another core
+// (the TLB shootdown, st_tlb).
 // ---------------------------------------------------------------------
 #define ST_MOVERS 6
 #define ST_ROUNDS 3000
@@ -496,6 +524,85 @@ static int st_wait(volatile uint64_t *v, uint64_t want, int ms) {
     return atomic_read64(v) >= want;
 }
 
+// v5.6 Phase 6: the TLB shootdown under a program. memtest (its `tlb`
+// mode) reads a page of its own over and over, on another core; core 0
+// moves that page to a new frame TLB_ROUNDS times (proc.c): the mapping
+// changes, the shootdown, and only then is the old frame filled with
+// poison and given back. After each move core 0 waits until the program
+// has read the page again. The program counts what it read in the next
+// page, which core 0 reads: it must never have read poison. With 2 cores
+// or more, at least half the moves must find the program's address space
+// loaded on its core (the rest: its core ran another task for a moment,
+// which reloads CR3 anyway). A build without the shootdown
+// (KDEFS=-DSMP_TEST_NO_SHOOTDOWN) fails here.
+#define TLB_ROUNDS 1000
+#define TLB_MAGIC  0x21424C544C4F4D53ull    // the page's first word (memtest.c: the same three)
+#define TLB_POISON 0xDEADDEADDEADDEADull    // every word of an old frame
+#define TLB_STOP   0x504F545354534554ull    // its third word, when the test is over
+static uint64_t st_hex(const char *s) {
+    uint64_t v = 0;
+    for (; (*s >= '0' && *s <= '9') || (*s >= 'a' && *s <= 'f'); s++) v = v * 16 + (uint64_t)(*s <= '9' ? *s - '0' : *s - 'a' + 10);
+    return v;
+}
+static int st_tlb(cmd_ctx_t *c) {
+    char b[200], st[96];
+    int pid = proc_spawn_as("memtest", "tlb", 0, cred_current(), "/");
+    if (pid <= 0) { cmd_out(c, "a page moved under a program: WRONG (memtest did not start)"); return 0; }
+    // the page's address, from its status line ("tlb ready <hex>")
+    uint64_t va = 0, w = 0;
+    for (int t = 0; t < 1000 && !va; t++) {
+        if (proc_status(pid, st, sizeof(st)) == 0 && !strncmp(st, "tlb ready ", 10)) va = st_hex(st + 10);
+        else task_sleep_ms(10);
+    }
+    if (!va || proc_test_word(pid, va, &w, 0) < 0 || w != TLB_MAGIC) {
+        proc_kill(pid);
+        cmd_out(c, "a page moved under a program: WRONG (memtest's page was not found)");
+        return 0;
+    }
+    uint64_t reads = va + PAGE_SIZE;                        // its counts: reads, of poison, of anything else
+    int moved = 0, err = 0, loaded = 0, stalls = 0;
+    unsigned seen = 0;
+    for (int r = 0; r < TLB_ROUNDS && !err; r++) {
+        unsigned m = 0;
+        if ((err = proc_test_move_page(pid, va, TLB_POISON, &m)) < 0) break;
+        moved++;
+        if (m) { loaded++; seen |= m; }
+        // the program reads the page again before the next move
+        uint64_t n0 = 0, n1 = 0, end = pit_ticks() + 100;
+        if ((err = proc_test_word(pid, reads, &n0, 0)) < 0) break;
+        for (int i = 0; ; i++) {
+            if ((err = proc_test_word(pid, reads, &n1, 0)) < 0 || n1 >= n0 + 64) break;
+            if (pit_ticks() >= end) { stalls++; break; }
+            if (i < 100) __asm__ __volatile__("pause");
+            else sched_yield();                             // (one core: it runs only when this task lets it)
+        }
+    }
+    uint64_t cnt[3] = { 0, 0, 0 };
+    for (int k = 0; k < 3; k++) proc_test_word(pid, reads + 8 * (uint64_t)k, &cnt[k], 0);
+    // the stop mark: it ends by itself once it reads it
+    uint64_t stop = TLB_STOP;
+    proc_test_word(pid, va + 16, &stop, 1);
+    int ended = 0;
+    for (int t = 0; t < 300 && !(ended = !proc_alive(pid)); t++) task_sleep_ms(10);
+    if (!ended) proc_kill(pid);                             // (its core still reads an old frame)
+    char where[40] = "";
+    for (int k = 1, p = 0; k < SMP_MAX; k++)
+        if (seen & (1u << k)) p += ksnprintf(where + p, sizeof(where) - (size_t)p, "%s%d", p ? "," : " on core ", k);
+    int ok = !err && moved == TLB_ROUNDS && !cnt[1] && !cnt[2] && cnt[0] && ended && stalls <= TLB_ROUNDS / 10
+             && (g_ncores == 1 || loaded >= TLB_ROUNDS / 2);
+    int p = ksnprintf(b, sizeof(b), "a page moved %d times while a program read it%s (", moved, where);
+    if (g_ncores == 1) p += ksnprintf(b + p, sizeof(b) - (size_t)p, "one core: it ran between the moves");
+    else p += ksnprintf(b + p, sizeof(b) - (size_t)p, "its core had it loaded at %d moves", loaded);
+    p += ksnprintf(b + p, sizeof(b) - (size_t)p, "): %lu reads, %lu of an old frame (poison), %lu wrong", (unsigned long)cnt[0],
+                   (unsigned long)cnt[1], (unsigned long)cnt[2]);
+    if (stalls) p += ksnprintf(b + p, sizeof(b) - (size_t)p, "; %d moves it did not read after", stalls);
+    if (err) p += ksnprintf(b + p, sizeof(b) - (size_t)p, "; error %d", err);
+    if (!ended) p += ksnprintf(b + p, sizeof(b) - (size_t)p, "; it missed the stop mark");
+    ksnprintf(b + p, sizeof(b) - (size_t)p, ": %s", ok ? "ok" : "WRONG");
+    cmd_out(c, b);
+    return ok;
+}
+
 static void st_run(cmd_ctx_t *c) {
     char b[200];
     int fails = 0;
@@ -526,9 +633,9 @@ static void st_run(cmd_ctx_t *c) {
 
     // a TLB shootdown (Phase 3): every other core on the kernel's address
     // space, the spinning one too, drops its cached translations and answers
-    uint64_t a0 = spun_on > 0 ? g_tlb_acks[spun_on] : 0;
+    uint64_t a0 = spun_on > 0 ? g_tlb_flushes[spun_on] : 0;
     int sd = smp_tlb_shootdown(vmm_kernel_pml4());
-    ok = sd == 0 && (g_ncores == 1 || (spun_on > 0 && g_tlb_acks[spun_on] > a0));
+    ok = sd == 0 && (g_ncores == 1 || (spun_on > 0 && g_tlb_flushes[spun_on] > a0));
     fails += !ok;
     ksnprintf(b, sizeof(b), "a TLB shootdown: every core on the address space answered, core %d too: %s",
               spun_on, ok ? "ok" : "WRONG");
@@ -576,6 +683,9 @@ static void st_run(cmd_ctx_t *c) {
               (unsigned long)moves, ST_MOVERS, g_ncores, g_ncores == 1 ? "" : "s", (unsigned long)ms,
               (unsigned long)wrong, cores_seen == g_ncores ? "yes" : "NO", ok ? "ok" : "WRONG");
     cmd_out(c, b);
+
+    // v5.6 Phase 6: a page moved under a program that reads it on another core
+    fails += !st_tlb(c);
     cmd_out(c, fails ? "selftest FAILED" : "selftest passed");
     kprintf("[smp] selftest %s: %lu moves between %d cores in %lu ms\n", fails ? "FAILED" : "passed",
             (unsigned long)moves, g_ncores, (unsigned long)ms);

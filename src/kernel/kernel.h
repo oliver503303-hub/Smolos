@@ -58,6 +58,7 @@ typedef struct __attribute__((packed)) {
 void  *memset(void *dst, int v, size_t n);
 void  *memcpy(void *dst, const void *src, size_t n);
 void  *memmove(void *dst, const void *src, size_t n);
+void   page_zero(void *page);          // v5.6: one page-aligned 4 KiB page to zero
 int    memcmp(const void *a, const void *b, size_t n);
 size_t strlen(const char *s);
 int    strcmp(const char *a, const char *b);
@@ -281,6 +282,7 @@ void   task_block_current(void);
 void   task_wake(task_t *t);
 void   task_kill_other(task_t *t);
 void   sched_yield(void);
+int    sched_running(void);           // v5.6 Phase 6: sched_start has run
 void   sched_tick(void);
 void   sched_start(void) __attribute__((noreturn));
 // v5.6: cores (task.c, srv_smp.c)
@@ -373,6 +375,12 @@ int         proc_exists(int pid);          // v5.5: running or a zombie not reap
 int         proc_current_pid(void);        // v5.5: 0 on a kernel task
 void        proc_set_status(proc_t *p, const char *text);    // v5.1: SYS_SVC_STATUS
 int         proc_status(int pid, char *out, int cap);
+// v5.6 Phase 6, for `cpu selftest` (Server Edition): a word of a program's
+// image or heap read or written, and one of its pages moved to a new
+// frame while it runs (the old frame poisoned after the TLB shootdown);
+// *cores: the other cores that had its address space loaded
+int         proc_test_word(int pid, uint64_t va, uint64_t *val, int write);
+int         proc_test_move_page(int pid, uint64_t va, uint64_t poison, unsigned *cores);
 struct smol_event; struct smol_win_desc;
 
 // ----- pak.c / atapi.c (v4.0 app pack) -----
