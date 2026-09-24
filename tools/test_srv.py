@@ -611,6 +611,10 @@ def part_smp(img, out):
             if n > 8:
                 ok('(at most 8 are used)' in sl, '12 cores: only 8 are used, the log says so')
             sh = Shell(t, 'Oliver', 'secret')
+            # v5.6 Phase 3: the password hash (this sign-in) ran on another core
+            hc = re.findall(r'\[users\] password hashes run on core (\d+)', sh.log(200))
+            ok(hc and (int(hc[0]) >= 1 if run > 1 else hc[0] == '0'),
+               '%d cores: the password hash ran on core %s' % (run, hc[0] if hc else '?'), hc)
             got = sh.run('cpu')
             ok('%d core%s in this machine, %d running' % (n, '' if n == 1 else 's', run) in got, 'cpu: %d in the machine, %d running' % (n, run), got)
             got = sh.run('cpu ping', 90)
@@ -637,6 +641,70 @@ def part_smp(img, out):
             per = re.findall(r'core (\d+)\s+APIC id \d+.*busy (\d+)\.\d% since the start, (\d+) switches', got)
             ok(len(per) == run and all(int(sw) > 0 for _, _, sw in per),
                'cpu: every core counts its switches and busy time (%s)' % ', '.join('core %s %s%%' % (c, b) for c, b, _ in per), got)
+            # v5.6 Phase 3: programs run on the other cores; their system
+            # calls and faults are dealt with on core 0
+            sh.run('cd \\')
+            pid = sh.start('primes 20000000')
+            time.sleep(0.5)
+            got = sh.run('cpu')
+            on = re.findall(r'core (\d+)\s+APIC id \d+.*now: p:primes', got)
+            if run > 1:     # (with one core, that core runs the shell while `cpu` answers)
+                ok(pid and on and int(on[0]) >= 1, '%d cores: a program runs on a core other than 0 (core %s)' % (run, on[0] if on else '?'), got)
+            how, log = sh.ended('primes', pid, 300)
+            solo = [int(x) for x in re.findall(r'primes up to 20000000 in (\d+) ms', log)]
+            ok(how == 'exited (0)' and solo, '%d cores: primes 20000000 alone ends (%s ms)' % (run, solo[-1] if solo else '?'), how)
+            # several at once, each on its own core (seen in `cpu` while they run)
+            k = min(max(run - 1, 1), 3)
+            pids = [sh.start('primes 50000000') for _ in range(k)]
+            t0 = time.time()
+            seen = set()
+            for _ in range(4):
+                time.sleep(0.7)
+                seen |= set(int(x) for x in re.findall(r'core (\d+)\s+APIC id \d+.*now: p:primes', sh.run('cpu')))
+            hows = [sh.ended('primes', p, 900)[0] for p in pids]
+            wall = time.time() - t0
+            log = sh.log(200)
+            at = log.find("spawned 'primes' pid=%d " % pids[0]) if pids[0] else -1
+            ms = [int(x) for x in re.findall(r'primes up to 50000000 in (\d+) ms', log[at:])] if at >= 0 else []
+            lines.append('INFO %d cores: primes 20M alone %s ms; %d x primes 50M at once: %s ms each, %.1f s in all; seen on cores %s'
+                         % (run, solo[-1] if solo else '?', k, ms, wall, sorted(seen)))
+            print(lines[-1], flush=True)
+            ok(all(pids) and all(h == 'exited (0)' for h in hows) and len(ms) == k,
+               '%d cores: %d programs at once, each ends with its answer' % (run, k), (hows, ms))
+            if run > 1:
+                ok(len(seen) >= k and 0 not in seen, '%d cores: the %d programs ran on %d different cores other than 0 (%s)'
+                   % (run, k, len(seen), sorted(seen)), sorted(seen))
+            if run >= 4:
+                # more programs than cores: a core that runs dry takes over
+                # one waiting for a busy core (work stealing)
+                before = sum(int(x) for x in re.findall(r'took over (\d+)', sh.run('cpu')))
+                m = min(2 * (run - 1) + 1, 9)     # (the log shows 200 lines: about 16 a program)
+                pids = [sh.start('primes 20000000') for _ in range(m)]
+                hows = [sh.ended('primes', p, 900)[0] for p in pids]
+                after = sum(int(x) for x in re.findall(r'took over (\d+)', sh.run('cpu')))
+                log = sh.log(200)
+                at = log.find("spawned 'primes' pid=%d " % pids[0]) if pids[0] else -1
+                right = len(re.findall(r'1270607 primes up to 20000000', log[at:])) if at >= 0 else 0
+                ok(all(pids) and all(h == 'exited (0)' for h in hows) and right >= m and after > before,
+                   '%d cores: %d programs on %d cores all end right; idle cores took over %d waiting ones'
+                   % (run, m, run - 1, after - before), (hows, right, before, after))
+            pid = sh.start('crashme null')
+            how, log = sh.ended('crashme', pid, 60)
+            where = re.findall(r'\[exception\] vec=14 \(Page fault\) err=0x\w+ on core (\d+)', log)
+            ok(how == 'terminated: Page fault' and where and (int(where[-1]) >= 1 if run > 1 else where[-1] == '0'),
+               '%d cores: a program that crashes on %s is ended, the system goes on' % (run, 'another core' if run > 1 else 'core 0'), (how, where))
+            pid = sh.start('crashme loop')
+            time.sleep(1)
+            got = sh.run('cpu')
+            spun = re.findall(r'core (\d+)\s+APIC id \d+.*now: p:crashme', got)
+            got = sh.run('kill %d' % pid)
+            how, _ = sh.ended('crashme', pid, 60)
+            reaped = "reaped 'crashme' pid=%d" % pid in sh.log_wait("reaped 'crashme' pid=%d" % pid, 30)
+            gone = 'p:crashme' not in sh.run('cpu')
+            ok('ending it' in got and how.startswith(('killed', 'exited (-9)')) and reaped and gone
+               and (run == 1 or (spun and int(spun[0]) >= 1)),
+               '%d cores: a program spinning on core %s is killed from core 0, reaped, and no core runs it'
+               % (run, spun[0] if spun else '?'), (got, how, reaped, gone))
             # the sleeping cores cost the host little: QEMU's CPU time while idle
             time.sleep(5)
             a = qemu_cpu_s(vm)

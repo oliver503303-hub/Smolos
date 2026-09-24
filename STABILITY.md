@@ -1420,8 +1420,13 @@ disk, the network, processes, the page allocator, the kernel heap, the
 window manager, every system call. Its `irq_save_cli()` sections are
 correct only because of that: they keep out the interrupts of the one
 core that runs that code, not other cores. The other cores run their
-idle task and, from Phase 3, programs in user mode; a program that needs
-the kernel moves to core 0 for it ("the hop", `task_hop`) and back.
+idle task and programs in user mode (Phase 3). A program that needs the
+kernel moves to core 0 for it and back ("the hop", `task_hop`): `isr.c`
+does it for every system call (`int 0x80`) and for a program's fault
+(after reading CR2, which belongs to the core). The call's frame is on
+the task's own kernel stack, which moves with the task. Code that runs
+for a program on core 0 must not assume the program's core: it has none
+while the call runs.
 What may run on any core: the scheduler (`task.c`: pick, switch, hop,
 sleep, block, wake, kill, exit), the interrupt entry and exit paths, the
 inter-core interrupts (`srv_smp.c`: `smp_ipi`, `smp_kick`), `kprintf`
@@ -1486,6 +1491,32 @@ inside it) and lock misuse is not reported again.
 **One core.** With one core (or `cores=1` in `C:\system\cpu.cfg`) no
 local APIC is switched on and no other core starts; the locks are taken
 by nobody else. The machine then works as v5.5 did.
+
+**Programs on the other cores (Phase 3).** A new program gets a home
+core other than 0, the one with the fewest programs
+(`sched_place_program`, in `proc_spawn_as` before it first runs). A core
+with nothing to run takes over a program that waits while its own core
+runs another task (work stealing in `pick_next`); when a program becomes
+ready for a busy core, an idle core is woken as well, so no core sleeps
+while a program waits. Only programs move this way: core 0's tasks never
+leave it on their own. A burst of pure computation may run on another
+core by moving there and back around it (`pbkdf2_away` in `users.c`, the
+password hash; `upd_verify` in `update.c`, an update file's signature
+and checksums): only code that touches its own buffers and takes no
+kernel lock may run there, and the caller must not be inside an
+interrupts-off section (core 0 runs other tasks meanwhile). Nothing else
+is offloaded; add to this list when adding one. TLB: a program's page
+tables change in its own system calls, which run on core 0 while its
+core runs another task (every switch between two address spaces writes
+CR3), and when the window manager grows or drops a program's window
+buffer (`uwin_release` in `proc.c`), which can happen while the program
+runs on another core. Any code that removes or changes a mapping of an
+address space another core may be running must call
+`smp_tlb_shootdown(pml4)` before the old frames are reused, and must
+keep (leak) them if it returns -1 (a core did not answer within about a
+second). The shootdown waits for each answer; a core with interrupts off
+answers when it turns them on, so never call it while holding g_sched
+or another spinlock that core may be spinning on.
 
 **Starting a core.** A core that answers late races core 0 giving up on
 it: both sides settle it with one compare-and-swap (`g_up`), so a core

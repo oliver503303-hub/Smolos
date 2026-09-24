@@ -100,13 +100,27 @@ static int hex_in(const char *s, uint8_t *b, int n) {
     }
     return 0;
 }
+// v5.6 Phase 3: a password hash is pure computation on its own buffers
+// (about a second): it runs on another core, if there is one, and core 0
+// goes on with everything else meanwhile. The caller holds no lock that
+// turns interrupts off (login copies the record out first; changes hold
+// ulock, a task mutex).
+static void pbkdf2_away(const char *pw, const uint8_t *salt, size_t saltlen, uint32_t iter, uint8_t *out, size_t outlen) {
+    static int said;
+    int back = task_offload_begin();
+    int where = cpu_id();
+    pbkdf2_sha256(pw, strlen(pw), salt, saltlen, iter, out, outlen);
+    task_offload_end(back);
+    if (!said) { said = 1; kprintf("[users] password hashes run on core %d\n", where); }
+}
+
 static void pw_make(const char *pw, char *rec, int cap) {
     if (!pw[0]) { rec[0] = 0; return; }
     uint8_t salt[16], dk[32];
     char sh[33], kh[65];
     rand_bytes(salt, sizeof(salt));
     uint64_t t0 = pit_ticks();
-    pbkdf2_sha256(pw, strlen(pw), salt, sizeof(salt), PW_ITER, dk, sizeof(dk));
+    pbkdf2_away(pw, salt, sizeof(salt), PW_ITER, dk, sizeof(dk));
     hex_out(salt, 16, sh); hex_out(dk, 32, kh);
     ksnprintf(rec, cap, PW_PREFIX "%u$%s$%s", (unsigned)PW_ITER, sh, kh);
     kprintf("[users] password record: PBKDF2-SHA256, %u iterations (%lu ms)\n",
@@ -139,7 +153,7 @@ static int pw_verify(const char *rec, const char *pw) {
     if (*p++ != '$' || iter == 0) return 0;
     uint8_t salt[16], want[32], got[32];
     if (hex_in(p, salt, 16) < 0 || p[32] != '$' || hex_in(p + 33, want, 32) < 0) return 0;
-    pbkdf2_sha256(pw, strlen(pw), salt, sizeof(salt), iter, got, sizeof(got));
+    pbkdf2_away(pw, salt, sizeof(salt), iter, got, sizeof(got));
     int ok = timingsafe_bcmp(got, want, sizeof(got)) == 0;
     explicit_bzero(got, sizeof(got));
     return ok;

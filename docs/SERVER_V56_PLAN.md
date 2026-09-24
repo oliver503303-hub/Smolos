@@ -186,6 +186,30 @@ still map. Killing a program that runs on another core. The offload
 queue: password checks (PBKDF2), SHA-256 of update files and of the
 grow copy, clearing memory for new programs. A stress suite.
 
+Phase 3 is done. A new program gets a home core other than 0, the one
+with the fewest programs (`sched_place_program`). Its system calls and
+its faults move it to core 0 and back (`isr.c`); a crash on another core
+is reported with that core's number and ends only the program. A core
+with nothing to run takes over a program waiting for a busy core, and
+such a core is woken when that happens (work stealing). Password hashes
+(PBKDF2, about a second each) and the check of an update file's
+signature and checksums (`upd_verify`) run on another core
+(`task_offload_begin`/`_end`: the task moves there for the computation
+and back), so core 0 goes on with the rest meanwhile. The grow copy's
+checksum stays on core 0: it runs once, at start-up, before the other
+cores have work. Clearing a new program's memory stays on core 0 too (a
+few hundred KB per start, done as the pages are taken). Killing a
+program that runs on another core uses Phase 2's kill. TLB shootdown: a
+program's page tables change in its own system calls (on core 0, while
+its core runs another task: every switch between two address spaces
+writes CR3), and in one other place, the window manager growing or
+dropping a program's window buffer, which it maps into the program
+while the program may be running on another core. There the old pages
+are given back only after every core running that address space has
+flushed its TLB and answered (`smp_tlb_shootdown`, vector 0xF2, about a
+second at most; if a core does not answer, the old pages are kept, not
+reused). Swap (Phase 6) uses the same shootdown. `cpu` shows what each core runs.
+
 ## Phase 4 — split core 0's work
 
 The I/O APIC replaces the 8259 PIC with 2+ cores (polarity and trigger

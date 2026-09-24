@@ -72,6 +72,7 @@ typedef struct {
     // counters (the time from the core's own time-stamp counter: only the
     // differences on one core are used)
     uint64_t switches;              // task switches it made
+    uint64_t steals;                // programs it took over from a busy core
     uint64_t busy_tsc, idle_tsc;    // time in other tasks / in its idle task
     uint64_t since_tsc;             // when the task it runs got the core
 } core_t;
@@ -156,6 +157,19 @@ static inline uint64_t rdtsc(void) {
 }
 
 static int target(const task_t *t) { return t->want >= 0 ? t->want : t->home; }
+
+// v5.6 Phase 3 (under g_sched): a program's task another core may take
+// over (not moving anywhere, not one of core 0's)
+static int stealable(const task_t *t) { return t->proc && t->want < 0 && t->home > 0; }
+// the core runs a task other than its idle task
+static int core_busy(int c) { int i = g_core[c].cur; return i >= 0 && !g_tasks[i].idle; }
+static void ready_kick(task_t *t);
+// a core other than 0 and `not`, up and in its idle task; -1 if none
+static int idle_core(int not) {
+    for (int c = 1; c < SMP_MAX; c++)
+        if (c != not && g_core[c].idle >= 0 && g_core[c].cur == g_core[c].idle) return c;
+    return -1;
+}
 // this core's task; interrupts off between reading the core's number and
 // its slot, so a move to another core cannot fall in between
 static int cur_index(void) {
@@ -383,14 +397,12 @@ void task_block_current(void) {
 
 void task_wake(task_t *t) {
     if (!t) return;
-    int kick = -1;
     uint64_t fl = spin_lock_irqsave(&g_sched);
     if (t->state == TASK_BLOCKED || (t->state == TASK_SLEEPING && t->nap)) {
         t->state = TASK_READY;
-        if (t->cpu < 0 && target(t) != cpu_id()) kick = target(t);
+        if (t->cpu < 0) ready_kick(t);
     }
     spin_unlock_irqrestore(&g_sched, fl);
-    if (kick >= 0) smp_kick(kick);
 }
 
 // v4.0: end another task (never the current one). v5.6: a task another
@@ -437,12 +449,29 @@ void task_list_snapshot(int *ids, const char **names, int max) {
     for (; n < max; n++) { ids[n] = 0; names[n] = 0; }
 }
 
+// (under g_sched) t has just become READY: wake the core it is meant
+// for, unless that is this core; and if that core is busy with another
+// task and t is a program, an idle core too, which may take t over
+// (pick_next): no core sleeps while a program waits for a busy one
+static void ready_kick(task_t *t) {
+    int c = target(t), me = cpu_id();
+    if (c != me) smp_kick(c);
+    if (stealable(t) && core_busy(c)) {
+        int i = idle_core(c);
+        if (i >= 0 && i != me) smp_kick(i);
+    }
+}
+
 // ----------------------------------------------------------------------
 // Picker (under g_sched). The next task for core `me`: round robin over
 // the tasks meant for it, its idle task when none can run, -1 if it has
 // none yet (core 0 before its idle task exists).
 // ----------------------------------------------------------------------
 static int pick_next(int me) {
+    // v5.6: until core 0 starts the scheduler (kmain still runs the boot
+    // code there), the other cores run only their idle task: a program
+    // started at boot (a service) waits READY, and sched_start wakes them
+    if (me != 0 && !g_started) return g_core[me].idle;
     int cur = g_core[me].cur;
     int start = cur >= 0 ? (cur + 1) % TASK_MAX : 0;
     uint64_t now = pit_ticks();
@@ -455,7 +484,7 @@ static int pick_next(int me) {
             // sleeps inside a system call, which runs on core 0)
             if (t->state == TASK_SLEEPING && now >= t->wake_tick) {
                 t->state = TASK_READY;
-                if (target(t) != 0) smp_kick(target(t));
+                ready_kick(t);
             }
             // Deferred reclaim: a task that exited is a ZOMBIE until some
             // *other* task's scheduling pass sees it. Only then is its stack
@@ -482,6 +511,21 @@ static int pick_next(int me) {
         // before its yield (task_block_current)
         if (i == cur && (t->state == TASK_RUNNING || t->state == TASK_READY) && !t->kill) return i;
     }
+    // v5.6 Phase 3: nothing for this core: take over a program that waits
+    // while its own core runs another task (work stealing). Core 0 keeps
+    // to the kernel.
+    if (me != 0) {
+        for (int k = 0; k < TASK_MAX; k++) {
+            int i = (start + k) % TASK_MAX;
+            task_t *t = &g_tasks[i];
+            if (t->state == TASK_READY && !t->on_cpu && t->cpu < 0 && !t->kill && stealable(t)
+                && t->home != me && core_busy(t->home)) {
+                t->home = me;
+                g_core[me].steals++;
+                return i;
+            }
+        }
+    }
     return g_core[me].idle;
 }
 
@@ -498,7 +542,7 @@ static void sched_finish(void) {
     // blocked, slept or moved) before this core's interrupt came: it ends
     // now, whatever state it left in
     if (t->kill && t->state != TASK_ZOMBIE) { t->state = TASK_ZOMBIE; return; }
-    if (t->state == TASK_READY && target(t) != me) smp_kick(target(t));
+    if (t->state == TASK_READY) ready_kick(t);
 }
 
 // (under g_sched, interrupts off) Run task `next` on this core. Returns
@@ -579,6 +623,23 @@ void sched_core_stats(int core, uint64_t *switches, uint64_t *busy, uint64_t *id
     }
     spin_unlock_irqrestore(&g_sched, fl);
 }
+// v5.6 Phase 3: how many programs core `core` took over from a busy core
+uint64_t sched_core_steals(int core) {
+    return core >= 0 && core < SMP_MAX ? __atomic_load_n(&g_core[core].steals, __ATOMIC_RELAXED) : 0;
+}
+
+// v5.6: the cores other than this one that have address space `pml4`
+// loaded now (a bit mask), for the TLB shootdown (srv_smp.c). A core that
+// loads it after this read gets the page tables as they are now.
+unsigned sched_cores_with_pml4(uint64_t pml4) {
+    unsigned m = 0;
+    uint64_t fl = spin_lock_irqsave(&g_sched);
+    int me = cpu_id();
+    for (int c = 0; c < SMP_MAX; c++)
+        if (c != me && g_core[c].idle >= 0 && g_core[c].cr3 == pml4) m |= 1u << c;
+    spin_unlock_irqrestore(&g_sched, fl);
+    return m;
+}
 
 // A new task's first moments (task_switch.asm / usermode.asm): the switch
 // that started it still holds g_sched.
@@ -628,9 +689,11 @@ void sched_tick(void) {
 // v5.6: move the running task to `core`; it continues there, where this
 // returns. Core 0 runs the kernel: a program's system call hops there
 // and back (Phase 3). Nothing happens on the core it is already on, to a
-// core that does not run, or before the scheduler runs.
+// core that does not run, or on core 0 before the scheduler runs (its
+// boot code has no task to move). A task on another core always moves:
+// before the start it then waits READY on core 0 until sched_start.
 void task_hop(int core) {
-    if (!g_started || core < 0 || core >= SMP_MAX) return;
+    if ((!g_started && cpu_id() == 0) || core < 0 || core >= SMP_MAX) return;
     uint64_t fl = spin_lock_irqsave(&g_sched);
     task_t *t = task_current();
     if (!t || cpu_id() == core || g_core[core].idle < 0) { spin_unlock_irqrestore(&g_sched, fl); return; }
@@ -643,6 +706,77 @@ void task_hop(int core) {
 // (g_started) Sleep `ticks` ticks; nap: task_wake() ends it early. v5.6:
 // sleepers are woken on core 0 (its tick), so a task on another core
 // sleeps on core 0 and then goes back to the core it was on.
+// v5.6 Phase 3: the core a new program is to run on: of the other cores
+// (core 0 is the kernel's), the one with the fewest programs; core 0 when
+// it is the only one. Idle cores take over waiting programs later on
+// (pick_next), so the choice need not be perfect.
+int sched_place_program(void) {
+    uint64_t fl = spin_lock_irqsave(&g_sched);
+    int best = 0, least = 0x7fffffff;
+    for (int c = 1; c < SMP_MAX; c++) {
+        if (g_core[c].idle < 0) continue;                       // not running
+        int n = 0;
+        for (int i = 0; i < TASK_MAX; i++) {
+            const task_t *t = &g_tasks[i];
+            if (t->state != TASK_FREE && t->state != TASK_ZOMBIE && t->proc && t->home == c) n++;
+        }
+        if (n < least) { least = n; best = c; }
+    }
+    spin_unlock_irqrestore(&g_sched, fl);
+    return best;
+}
+
+// v5.6 Phase 3: a core for a burst of pure computation (a password hash):
+// a core other than 0 that sleeps, else the one with the fewest programs;
+// -1 with one core
+int sched_offload_core(void) {
+    uint64_t fl = spin_lock_irqsave(&g_sched);
+    int c = idle_core(-1);
+    spin_unlock_irqrestore(&g_sched, fl);
+    if (c < 0) c = sched_place_program();
+    return c > 0 ? c : -1;
+}
+
+// v5.6 Phase 3: move the running task to another core for a burst of
+// pure computation on its own buffers (a password hash, a checksum), so
+// core 0 goes on with everything else meanwhile; returns the core to come
+// back to (task_offload_end), -1 if it stays where it is. Only code that
+// takes no kernel lock may run in between, and the caller must not be in
+// an interrupts-off section.
+int task_offload_begin(void) {
+    if (!g_started) return -1;
+    int from = cpu_id(), c = sched_offload_core();
+    if (c <= 0 || c == from) return -1;
+    task_hop(c);
+    return from;
+}
+void task_offload_end(int back) { if (back >= 0) task_hop(back); }
+
+// v5.6 Phase 3: where a task belongs (set before it first runs)
+void task_set_home(task_t *t, int core) {
+    if (!t || core < 0 || core >= SMP_MAX) return;
+    uint64_t fl = spin_lock_irqsave(&g_sched);
+    if (core == 0 || g_core[core].idle >= 0) t->home = core;
+    spin_unlock_irqrestore(&g_sched, fl);
+}
+int task_home(task_t *t) { return t ? t->home : 0; }
+
+// v5.6 Phase 3: the name of the task core `core` runs now ("" if its
+// idle task), for `cpu`
+void sched_core_task(int core, char *out, int cap) {
+    if (cap <= 0) return;
+    out[0] = 0;
+    if (core < 0 || core >= SMP_MAX) return;
+    uint64_t fl = spin_lock_irqsave(&g_sched);
+    int i = g_core[core].cur;
+    if (i >= 0 && !g_tasks[i].idle) {
+        int n = 0;
+        while (g_tasks[i].name[n] && n < cap - 1) { out[n] = g_tasks[i].name[n]; n++; }
+        out[n] = 0;
+    }
+    spin_unlock_irqrestore(&g_sched, fl);
+}
+
 static void sleep_ticks(uint64_t ticks, int nap) {
     uint64_t fl = spin_lock_irqsave(&g_sched);
     task_t *t = task_current();
@@ -735,6 +869,9 @@ void __attribute__((noreturn)) sched_start(void) {
     uint64_t fl = spin_lock_irqsave(&g_sched);
     (void)fl;
     g_started = 1;
+    // the other cores: whatever became READY for them during the boot
+    // (programs, services) runs now (they wait for this lock first)
+    for (int c = 1; c < SMP_MAX; c++) if (g_core[c].idle >= 0) smp_kick(c);
     int next = pick_next(0);
     if (next < 0) panic("sched_start: no runnable tasks");
     switch_to(0, next);

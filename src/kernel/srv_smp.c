@@ -50,6 +50,7 @@
 
 #define VEC_WAKE       0xF0                // wake a sleeping core (`cpu ping` counts them)
 #define VEC_TIMER      0xF1                // a core's own timer (core 0 keeps the PIT's tick)
+#define VEC_TLB        0xF2                // drop cached translations (TLB shootdown)
 #define VEC_SPURIOUS   0xFF
 
 #define TRAMP_BASE     0x7000              // the startup page (ap_boot.asm)
@@ -70,6 +71,7 @@ static int      g_limit;                    // cpu.cfg: at most this many (0 = a
 static uint8_t  g_apic[SMP_MAX];            // core -> local APIC id
 static volatile int      g_up[SMP_MAX];     // 1: the core started (ap_main); -1: core 0 gave up on it; 0: neither yet
 static volatile uint64_t g_wakes[SMP_MAX];  // VEC_WAKE interrupts it took
+static volatile uint64_t g_tlb_acks[SMP_MAX]; // VEC_TLB flushes it made
 static uint32_t g_ioapic_pa, g_ioapic_gsi;  // the I/O APIC (Phase 4)
 static int      g_overrides;                // interrupt source overrides in the MADT
 static uint64_t g_timer_hz;                 // the local APIC timer's rate, divide by 16 (Phase 3 uses it)
@@ -119,6 +121,36 @@ void smp_timer(int on) {
         lapic_wr(LAPIC_TMR_INIT, 0);                            // stops it
         lapic_wr(LAPIC_LVT_TMR, LVT_MASKED);
     }
+}
+
+// v5.6: TLB shootdown. After changing the page tables of an address space
+// another core may be running (the window manager moving a program's
+// window buffer; swap), the cores that have it loaded drop their cached
+// translations (they reload CR3) before the old pages are given back.
+// Waits for each core's answer (one with interrupts off answers when it
+// turns them on); 0 when all answered, -1 if one did not within about a
+// second: then the caller must not reuse the old pages.
+int smp_tlb_shootdown(uint64_t pml4) {
+    if (!g_multi) return 0;
+    unsigned m = sched_cores_with_pml4(pml4);
+    if (!m) return 0;
+    uint64_t before[SMP_MAX];
+    for (int c = 0; c < SMP_MAX; c++) {
+        if (!(m & (1u << c))) continue;
+        before[c] = g_tlb_acks[c];
+        ipi(g_apic[c], ICR_FIXED | VEC_TLB);
+    }
+    int ok = 0;
+    for (int c = 0; c < SMP_MAX; c++) {
+        if (!(m & (1u << c))) continue;
+        // about a second: the PIT's ticks, and a spin limit in case they
+        // stand still (core 0 waiting with interrupts off)
+        uint64_t end = pit_ticks() + 100;
+        for (long i = 0; g_tlb_acks[c] == before[c] && pit_ticks() < end && i < 400000000L; i++)
+            __asm__ __volatile__("pause");
+        if (g_tlb_acks[c] == before[c]) { kprintf("[smp] core %d did not answer a TLB shootdown\n", c); ok = -1; }
+    }
+    return ok;
 }
 
 // v5.6: a panic (panic.c) stops the other cores: an NMI gets through
@@ -347,6 +379,13 @@ void smp_init(void) {
 void smp_ipi(uint64_t vector) {
     if (vector == VEC_SPURIOUS) return;                  // a spurious one gets no EOI
     int n = cpu_id();
+    if (vector == VEC_TLB) {                             // drop every cached translation of this address space
+        uint64_t cr3;
+        __asm__ __volatile__("mov %%cr3, %0; mov %0, %%cr3" : "=r"(cr3) :: "memory");
+        __atomic_fetch_add(&g_tlb_acks[n], 1, __ATOMIC_RELEASE);
+        lapic_eoi();
+        return;
+    }
     if (vector == VEC_WAKE && n < SMP_MAX) g_wakes[n]++;
     lapic_eoi();                                         // before a switch: the next task's interrupts must get through
     if (vector == VEC_WAKE || vector == VEC_TIMER)
@@ -459,6 +498,17 @@ static void st_run(cmd_ctx_t *c) {
     // spinning on another core, ended from here
     for (int t = 0; t < 1000 && !(g_st_spin_core >= 0 && atomic_read64(&g_st_spins) > 1000); t++) task_sleep_ms(10);
     int spun_on = g_st_spin_core;
+
+    // a TLB shootdown (Phase 3): every other core on the kernel's address
+    // space, the spinning one too, drops its cached translations and answers
+    uint64_t a0 = spun_on > 0 ? g_tlb_acks[spun_on] : 0;
+    int sd = smp_tlb_shootdown(vmm_kernel_pml4());
+    ok = sd == 0 && (g_ncores == 1 || (spun_on > 0 && g_tlb_acks[spun_on] > a0));
+    fails += !ok;
+    ksnprintf(b, sizeof(b), "a TLB shootdown: every core on the address space answered, core %d too: %s",
+              spun_on, ok ? "ok" : "WRONG");
+    cmd_out(c, b);
+
     task_kill_other(sp);
     int dead = 0;
     for (int t = 0; t < 500 && !(dead = task_is_dead(sp)); t++) task_sleep_ms(10);
@@ -511,7 +561,7 @@ static void st_run(cmd_ctx_t *c) {
 // from the next start; `cpu selftest` (Administrators) tests the
 // scheduler across the cores.
 void smp_cmd(cmd_ctx_t *c, int argc, char **argv) {
-    char b[128];
+    char b[192];
     if (argc >= 2 && !strcmp(argv[1], "selftest")) {
         if (!users_caller_is_admin()) { cmd_out(c, "Access is denied: only an Administrator can do that."); return; }
         if (__atomic_exchange_n(&g_st_running, 1, __ATOMIC_ACQUIRE)) { cmd_out(c, "a selftest is running already"); return; }
@@ -559,11 +609,13 @@ void smp_cmd(cmd_ctx_t *c, int argc, char **argv) {
         uint64_t all = busy + idle;
         while (all >> 53) { all >>= 1; busy >>= 1; }                   // busy * 1000 must not overflow (months of cycles)
         unsigned pm = all ? (unsigned)(busy * 1000 / all) : 0;           // busy, in tenths of a percent
-        char use[64];
+        char use[64], now[TASK_NAME_MAX];
         ksnprintf(use, sizeof(use), "busy %u.%u%% since the start, %lu switches", pm / 10, pm % 10, (unsigned long)sw);
-        if (n == 0) ksnprintf(b, sizeof(b), "  core 0  APIC id %-3u the kernel, the programs and the services; %s", g_apic[0], use);
-        else ksnprintf(b, sizeof(b), "  core %d  APIC id %-3u sleeps until there is work (woken %lu time%s); %s", n, g_apic[n],
-                       (unsigned long)g_wakes[n], g_wakes[n] == 1 ? "" : "s", use);
+        sched_core_task(n, now, sizeof(now));
+        if (n == 0) ksnprintf(b, sizeof(b), "  core 0  APIC id %-3u the kernel and the services; %s; now: %s", g_apic[0], use, now[0] ? now : "idle");
+        else ksnprintf(b, sizeof(b), "  core %d  APIC id %-3u programs; woken %lu time%s; %s; took over %lu; now: %s", n, g_apic[n],
+                       (unsigned long)g_wakes[n], g_wakes[n] == 1 ? "" : "s", use,
+                       (unsigned long)sched_core_steals(n), now[0] ? now : "idle");
         cmd_out(c, b);
     }
 }
