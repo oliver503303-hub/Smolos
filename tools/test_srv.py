@@ -25,7 +25,9 @@ PART is one of
             time sync against a time server that answers falsely twice
             first
   boot      the compressed kernel: a plain one still starts, damaged
-            ones are refused before they run
+            ones are refused before they run; two programs damaged in the
+            app pack (LZ4) are left out and the others run; a pack with
+            programs stored both ways (LZ4 and as they are) works
   smp       the cores (v5.6): at 1, 2, 4, 8 and 12 cores, how many run
             (at most 8), `cpu`, `cpu ping`, what the sleeping cores cost
             the host, the 1-core switch (cpu.cfg) across a restart
@@ -792,6 +794,136 @@ def part_boot(img, out):
     bad[len(bad) // 3] ^= 0x01                  # CRC left as it was
     sl = boot_with('badcrc', bytes(bad), 'stage2 panic', 60)
     ok('checksum mismatch' in sl and 'booting' not in sl, 'a damaged kernel file (CRC wrong) is refused', sl[-300:])
+    boot_badprog(img, out)
+    boot_mixedpack(img, out)
+
+
+def boot_badprog(img, out):
+    """the app pack's programs are stored LZ4-compressed (after v5.6): two
+    damaged in a copy of the image, with every CRC-32 over the stored bytes
+    made to match (as a pack made by hand could be): hello_c's block one
+    byte short, the CRC-32 of primes' unpacked bytes changed. Both are left
+    out, the others run"""
+    import struct, zlib
+    pimg = os.path.join(out, 'badprog.img')
+    shutil.copy(img, pimg)
+    fatput(pimg, '--users', 'Oliver:secret:admin', 'system/services.cfg:"icmp=1\\nwebadmin=1\\n"')
+    with open(pimg, 'r+b') as f:
+        at, ln = struct.unpack_from('<II', f.read(512), 438)
+        f.seek(at)
+        pak = bytearray(f.read(ln))
+        count = struct.unpack_from('<I', pak, 8)[0]
+        hit = []
+        for i in range(count):
+            e = 24 + 48 * i
+            name = bytes(pak[e:e + 32]).rstrip(b'\0').decode()
+            off, size, _, pad = struct.unpack_from('<IIII', pak, e + 32)
+            if name not in ('hello_c', 'primes') or not pad:
+                continue
+            if name == 'hello_c':
+                size -= 1
+                struct.pack_into('<I', pak, e + 36, size)
+            else:
+                pak[off + 1] ^= 0x5A
+            struct.pack_into('<I', pak, e + 40, zlib.crc32(bytes(pak[off:off + size])) & 0xFFFFFFFF)
+            hit.append(name)
+        struct.pack_into('<I', pak, 16, zlib.crc32(bytes(pak[24:])) & 0xFFFFFFFF)
+        f.seek(at)
+        f.write(pak)
+    ok(sorted(hit) == ['hello_c', 'primes'], 'hello_c and primes are stored compressed (damaged for the test)', hit)
+    sock = os.path.join(tempfile.mkdtemp(prefix='st'), 'ttyS0.sock')
+    vm = VM(pimg, os.path.join(out, 'badprog'), serial_sock=sock)
+    vm.start()
+    t = Tty(sock)
+    try:
+        vm.wait_serial(READY, 180)
+        sl = vm.serial()
+        paks = [l for l in sl.splitlines() if l.startswith('[pak]')]
+        ok("[pak] 'hello_c' is corrupt" in sl and "[pak] 'primes' is corrupt" in sl and 'pack at offset' not in sl
+           and any(l.startswith('[pak] shared code: %d programs' % (count - 2)) for l in paks),
+           'two programs that do not unpack as the pack says are left out; the other %d are shared' % (count - 2), paks)
+        sh = Shell(t, 'Oliver', 'secret')
+        got = sh.run('run hello_c')
+        ok('unknown app' in got, 'a program left out does not start', got)
+        pid = sh.start('cat C:\\VERSION.TXT')
+        how, _ = sh.ended('cat', pid)
+        ok(how == 'exited (0)', 'the other programs run (the web admin, cat: %s)' % how)
+        got = sh.run('mem verify')
+        ok('every program as in the app pack' in got, 'mem verify: the programs that run are as in the pack', got)
+        sh.signout()
+    finally:
+        vm.stop()
+    os.remove(pimg)
+
+
+def mixed_pack(pak):
+    """the app pack again with every other compressed program stored as it
+    is (pad 0), laid out as tools/mkpak.py does; (the pack, how many are
+    stored as they are)"""
+    import struct, zlib
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'scripts'))
+    import lz4k
+    count = struct.unpack_from('<I', pak, 8)[0]
+    items = []
+    for i in range(count):
+        e = 24 + 48 * i
+        off, size, _, pad = struct.unpack_from('<IIII', pak, e + 32)
+        blob = pak[off:off + size]
+        if pad and i % 2:
+            blob, pad = lz4k.decompress(blob[4:]), 0
+        items.append((pak[e:e + 32], blob, pad))
+    start = (24 + 48 * count + 15) & ~15
+    ents = blobs = b''
+    for name, blob, pad in items:
+        ents += name + struct.pack('<IIII', start + len(blobs), len(blob), zlib.crc32(blob) & 0xFFFFFFFF, pad)
+        blobs += blob + b'\0' * ((-len(blob)) & 15)
+    body = ents.ljust(start - 24, b'\0') + blobs
+    return (b'SMOLPAK1' + struct.pack('<IIII', count, 24 + len(body), zlib.crc32(body) & 0xFFFFFFFF, 0) + body,
+            sum(1 for _, _, pad in items if not pad))
+
+
+def boot_mixedpack(img, out):
+    """a pack with programs stored both ways: every other one as it is, as
+    mkpak.py stores a program that would not get smaller (and as packs
+    before the compression were); both kinds are found, shared and run"""
+    import struct
+    mimg = os.path.join(out, 'mixedpack.img')
+    shutil.copy(img, mimg)
+    fatput(mimg, '--users', 'Oliver:secret:admin', 'system/services.cfg:"icmp=1\\nwebadmin=1\\n"')
+    with open(mimg, 'r+b') as f:
+        at, ln = struct.unpack_from('<II', f.read(512), 438)
+        f.seek(at)
+        pak, plain = mixed_pack(f.read(ln))
+        count = struct.unpack_from('<I', pak, 8)[0]
+        f.seek(at)
+        f.write(pak)
+        f.seek(442)
+        f.write(struct.pack('<I', len(pak)))
+    ok(0 < plain < count and len(pak) <= (6144 - 2048) * 512,
+       'a pack with %d of its %d programs stored as they are (%d bytes)' % (plain, count, len(pak)))
+    sock = os.path.join(tempfile.mkdtemp(prefix='st'), 'ttyS0.sock')
+    vm = VM(mimg, os.path.join(out, 'mixedpack'), serial_sock=sock)
+    vm.start()
+    t = Tty(sock)
+    try:
+        vm.wait_serial(READY, 180)
+        sl = vm.serial()
+        paks = [l for l in sl.splitlines() if l.startswith('[pak]')]
+        ok(any(l.startswith('[pak] shared code: %d programs on page boundaries' % count)
+               and ', %d of them unpacked from' % (count - plain) in l for l in paks) and 'corrupt' not in sl,
+           'every program is shared, %d of them unpacked and %d copied as they are' % (count - plain, plain), paks)
+        sh = Shell(t, 'Oliver', 'secret')
+        sh.run('cd \\')
+        for prog in ('hello_c mixed', 'cat VERSION.TXT', 'primes 1000', 'wc VERSION.TXT'):
+            pid = sh.start(prog)
+            how, _ = sh.ended(prog.split()[0], pid)
+            ok(how == 'exited (0)', 'from the mixed pack: %s (%s)' % (prog, how))
+        got = sh.run('mem verify')
+        ok('every program as in the app pack' in got, 'mem verify: both kinds are as in the pack', got)
+        sh.signout()
+    finally:
+        vm.stop()
+    os.remove(mimg)
 
 
 # ----------------------------------------------------------------------
