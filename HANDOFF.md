@@ -105,6 +105,15 @@ VM's second serial port. Tests: `tools/test_vmstation.py` (47 checks),
 (`vmstation`, `containers`: they need `-cpu EPYC` and time). Before any
 change there, read `HANDOFF_CHECK.md` (what to check, and how).
 
+Also after the release: **the app pack is compressed** (Server Edition
+only). Its region between LBA 2048 and 6144 had 27 KiB left; every program
+is now stored LZ4-compressed (`tools/mkpak.py --lz4`, unpacked at boot by
+`pak.c` with `srv_lz4.c`): 1 202 176 of the region's 2 097 152 bytes. The
+disk layout and the pack's header stay, so a server-v5.6 installs the new
+pack with a normal update file; `tools/test_srv_upgrade.py` (the
+`srvupgrade` suite) does exactly that. See `NOTES_FROM_LAST_AI.md`, "The
+app pack compressed".
+
 ## Where things stood (2026-09-24, v5.5)
 
 **v5.5 is the Server Edition** (below): built overnight from the owner's
@@ -224,7 +233,7 @@ make CC=gcc LD=ld OBJCOPY=objcopy NM=nm -j8
 make CC=gcc LD=ld OBJCOPY=objcopy NM=nm BUILD=build-server SERVER=1 -j8
 # after changing a header: make clean for the desktop build; the Server build tracks headers (v5.6: -MMD -MP)
 
-bash tools/run_regression.sh OUTDIR        # v5.6: the Server's 12 suites by default (the desktop's by name), writes OUTDIR/summary.txt
+bash tools/run_regression.sh OUTDIR        # v5.6: the Server's 13 suites by default (the desktop's by name), writes OUTDIR/summary.txt
 SMP=4 bash tools/run_regression.sh OUTDIR  # v5.6: every VM with 4 cores (1, 2, 4, 8 were run for the release)
 bash tools/run_regression.sh OUTDIR ssh sftp   # just some suites
 sh tools/test_browser.sh                   # browser code on Linux, ASan: 88 checks
@@ -237,6 +246,7 @@ bash tools/test_webadmin.sh                # v5.5: the web admin on Linux, ASan:
 #         tools/fuzz_mdns.c (the mDNS responder) tools/test_klog.c (the kernel log ring)
 #   v5.6: tools/test_spinlock.c, tools/test_klog_mt.c (ThreadSanitizer: the spinlock and the
 #         kernel log from 8 threads at once); tools/test_printf.c also checks kprintf's pieces
+#   after v5.6: tools/test_lz4.c (the app pack's LZ4 unpacker; argument: build-server)
 ```
 
 - QEMU scripts are `tools/qemu_*.txt`, run by `tools/qemu_drive.py`
