@@ -51,6 +51,7 @@ static int pic_irq(vm_pic_t *s) {
     return p < prio(s->isr) ? p : -1;
 }
 static void pic_line(vm_t *V, int irq, int level) {
+    if (irq < 0 || irq > 15) return;                     // (only the 16 lines the pair has)
     vm_pic_t *s = &V->pic[irq >> 3];
     uint8_t m = 1 << (irq & 7);
     if (s->elcr & m) { if (level) { s->irr |= m; s->lines |= m; } else { s->irr &= ~m; s->lines &= ~m; } }
@@ -306,7 +307,8 @@ static void pci_cfg_write(vm_t *V, int dev, int reg, uint32_t v) {
     vm_vdev_t *d = &V->vd[dev];
     if (reg == 0x04) d->cmd = (uint16_t)v;
     else if (reg == 0x10) { if (v == 0xFFFFFFFFu) d->bar_probe = 1; else { d->bar_probe = 0; d->iobase = (uint16_t)(v & ~(uint32_t)(d->iosize - 1)); } }
-    else if (reg == 0x3C) d->line = (uint8_t)v;
+    // (the interrupt line, 0x3C, is read-only: a guest's own value would
+    // index the 8259 pair, pic_line, with anything up to 255)
 }
 static void vd_reset(vm_t *V, vm_vdev_t *d) {
     d->guest_feat = 0; d->status = 0; d->isr = 0; d->qsel = 0; d->more = 0;
