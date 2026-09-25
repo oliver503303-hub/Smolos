@@ -442,6 +442,87 @@ rules), proxmox.md (the VM's cores), HANDOFF, README; the full test run
 at 1, 2, 4, 8 and 12 cores and a long soak run at 8; the release folder
 `versions/server-v5.6`, screenshots, pull request, plain report.
 
+**Phase 7 is done.** The full runs found, and the release fixes:
+- *A stale build*: a struct grew in a header and objects that include it
+  were not rebuilt (a heap overflow in `SYS_STATS`). The Server build
+  writes `.d` files now (`-MMD -MP`).
+- *Two programs sharing one core for good* at 8 cores while others
+  idled: a borrowed program was never offered again (`stealable`).
+- *A pin that did not move the program*: given while the program was on
+  core 0 for a page, the fault sent it back to its old core each time;
+  a pinned program now goes home after a fault (`isr.c`).
+- *Lines mixed on the serial port*: a task switch on core 0 in the middle
+  of a kernel log line or a program's text let another task print inside
+  it; a piece now goes out with interrupts off while the port takes bytes
+  at once (`serial.c`).
+- *`cpu selftest` on a busy host*: the page-move test read the program's
+  counts before it had counted (pages on first use); it waits now.
+- Test fixes: the placement checks look until each program was seen
+  (programs touching new memory wait for core 0), the web admin check
+  ignores requests the browser cancelled.
+
+The numbers (`tools/bench_srv.py` on the released build, QEMU 8.2
+without KVM on a 4-core host, one run each: rough, for comparing
+builds; the host has 4 real cores, so 8 virtual ones cannot be faster
+than 4):
+
+| What | Phase 0, 1 core | v5.6, 1 core | 2 cores | 4 cores | 8 cores |
+| ---- | ---: | ---: | ---: | ---: | ---: |
+| start until the web admin listens, s | 11.7 | 11.3 | 6.7 | 6.7 | 6.9 |
+| web admin sign-in (HTTPS, PBKDF2), s | 0.9 | 0.44 | 0.41 | 0.36 | 0.39 |
+| web admin requests/s, 1 connection | 49.7 | 49.8 | 335.9 | 190.3 | 184.3 |
+| web admin requests/s, 4 connections | 198.7 | 198.7 | 374.7 | 286.7 | 273.5 |
+| SFTP upload (4 MiB), MB/s | 0.21 | 0.12 | 0.18 | 0.18 | 0.18 |
+| SFTP download, MB/s | 0.31 | 0.32 | 2.67 | 2.7 | 2.7 |
+| SMB upload, MB/s | 0.20 | 0.12 | 0.18 | 0.19 | 0.18 |
+| SMB download, MB/s | 0.30 | 0.32 | 2.47 | 1.73 | 1.77 |
+| File Station download (HTTPS), MB/s | 0.35 | 0.33 | 3.28 | 1.73 | 1.77 |
+| TCP to the server (netbench), MB/s | — | 0.33 | 13.05 | 9.72 | 10.64 |
+| TCP from the server, MB/s | — | 0.34 | 10.85 | 9.03 | 9.61 |
+| TCP echo, median ms | — | 19.99 | 0.38 | 0.81 | 0.7 |
+| `primes 20000000` alone, ms | 1790 | 1250 | 1870 | 2160 | 2930 |
+| 4 at once: the slowest, ms | 2070 | 1750 | 5650 | 2460 | 3680 |
+| 4 at once: all done, s | 10.9 | 7.1 | 6.4 | 5.1 | 5.5 |
+| a move to core 0 and back (average), µs | — | — | 213 | 262 | 300 |
+| the network services at start, KiB | 3072 | 1076 | 972 | 968 | 968 |
+| host CPU of the idle VM, % of a core | 4.8 | 4.8 | 9.1 | 9.8 | 11.5 |
+
+What they say:
+- *One core works as v5.5 did*: the web admin, downloads and the
+  network are where Phase 0 measured them.
+- *From two cores on the network has its own core*, woken by its own
+  interrupts: a TCP echo takes 0.4-0.8 ms instead of 20 ms (one core
+  serves the card at its 10 ms tick), and downloads (SFTP, SMB, File
+  Station, TCP) run 8 to 40 times faster.
+- *The web admin* serves the most requests at 2 cores, where it shares
+  core 1 with the network. From 3 cores on it has a core of its own and
+  every socket call moves to the network's core and back: 200-300 us a
+  move under emulation, so fewer requests a second. With KVM a move costs
+  far less (not measured here).
+- *Programs run side by side*: four at once are all done in 5-6 s at 4
+  and 8 cores, 11 s at one core in Phase 0.
+- *Uploads got slower, and safer*: every write is now really flushed.
+  Before Phase 6 the flush went to the disk while it was still busy with
+  the write, and QEMU's IDE disk ignores a command then, so most flushes
+  were dropped (Phase 6 step 1 waits for the write first). Measured the
+  same hour on the same host: the Phase 6 start build uploads 0.24 MB/s
+  (32 KiB through the file system: 45 ms), the release 0.12 MB/s at one
+  core (164 ms), 0.18 MB/s with more cores. Batching the file system's
+  writes (left out: the owner's lean scope) is what would speed them up.
+- *An idle VM* costs its host 5 % of a core with one core, 9-12 % with
+  2 to 8 (each core wakes for its own timer while it has work).
+- *Memory*: the four network services start in about 1 MiB instead of
+  3 MiB.
+
+The soak (`tools/soak_srv.py`, 30 minutes, 8 cores, 128 MiB: SFTP and
+SMB transfers, the web admin polled all the time, memory hogs and
+programs, `cpu selftest` every fifth round): 84 rounds, 0 failed, 49 772
+web admin requests answered. Its two memory hogs fit into the free
+memory, so the swap file was on but unused: the soak now sizes them from
+the memory and fails when no page went out, and ran again: 66 rounds,
+0 failed, 347 384 pages out to the encrypted swap file and 334 851 back
+in, 0 write errors, 0 damaged, 42 780 web admin requests.
+
 ## Later — VMs and containers (after the above has matured)
 
 A VM manager for x86 guests: the CPU's virtualization (AMD-V/SVM can be

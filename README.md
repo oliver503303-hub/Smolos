@@ -1,4 +1,4 @@
-# SmolOS v5.5 — Desktop Edition (classic-XP-style) and Server Edition
+# SmolOS — Desktop Edition v5.5 (classic-XP-style) and Server Edition v5.6
 
 A small but real custom 64-bit x86 operating system that boots from
 BIOS into a graphical desktop with a working window manager, mouse,
@@ -78,7 +78,11 @@ a fallback address without DHCP, and C: growing into a disk that was
 made bigger (see "Server Edition" below and `versions/server-v5.5/`;
 the desktop's side of v5.5 is in `versions/v5.5/changes.md`).
 **Proxmox/QEMU-only** — see `versions/v5.5/proxmox.md` (desktop) and
-`versions/server-v5.5/proxmox.md` (server).
+`versions/server-v5.6/proxmox.md` (server). **server-v5.6** (the Server
+Edition only) runs on up to 8 cores and manages memory the way a server
+should: a disk cache, programs that share their code and get memory
+when they touch it, and an encrypted swap file (see
+`versions/server-v5.6/`).
 
 This started as a teal splash screen and a fake Win98 desktop. It is
 now a full(ish) toy OS:
@@ -537,12 +541,24 @@ Each version folder contains exactly one flavour — never a mix.
 `versions/AGENTS.md` and `versions/VERSIONS.md` cover the rules and
 the release workflow.
 
-## Server Edition (v5.5)
+## Server Edition (v5.5, v5.6)
 
 The same kernel and programs as the desktop, built as a server that is
 set up and run from a web browser (`make BUILD=build-server SERVER=1`
-makes `build-server/smolos-5.5-server.img` and the update file
-`smolos-5.5-server.sup`).
+makes `build-server/smolos-5.6-server.img` and the update file
+`smolos-5.6-server.sup`).
+
+**v5.6: several cores and memory.** Up to 8 cores: core 0 runs the
+kernel, core 1 the network, and the programs and services run on the
+other cores, each at home on a core by its role; an idle core helps a
+busy one. Control Panel > Hardware & Power > Processor (or `cpu` in the
+Terminal) shows the cores and changes them (fewer cores, cores kept free
+for virtual machines, a program pinned to a core); with one core it
+works as v5.5. Memory nobody uses holds a disk cache; programs share
+their code and get memory when they touch it; `free()` gives memory
+back; on a disk with room an encrypted swap file takes the least used
+pages when memory is short. Info Center shows Processor and Memory.
+Details and measurements: `versions/server-v5.6/changes.md`.
 
 **In Proxmox:** create a VM with SeaBIOS, 1 GiB RAM, the image as an
 **IDE** disk (import it, then resize the disk to what you want: C:

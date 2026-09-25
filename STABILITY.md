@@ -1474,8 +1474,11 @@ not stop the other cores. Phase 7: a piece of kprintf text goes out with
 interrupts off while the port takes each byte at once (`serial_write`,
 Server build), so a task switch on the same core cannot put another
 task's line inside it (the release run saw "listening on po[swap] off:
-... rt 80" and the test waiting for that line timed out). A port that is
-not ready is waited for with interrupts on again, as before.
+... rt 80" and the test waiting for that line timed out). A program's
+text (SYS_WRITE, which runs on core 0 like every system call) goes out the
+same way (`serial_port_write`): two services' lines were mixed at boot
+("listening on port 4[ssh43"). A port that is not ready is waited for
+with interrupts on again, as before.
 
 **The scheduler's lock crosses a switch.** `g_sched` is held from the
 pick through `task_switch`; the task switched to lets go of it
@@ -1721,6 +1724,12 @@ nothing, with defaults left out. Only Administrators change it.
   sectors before and after, and a read that began before such a write
   does not put what it read into the cache (the generation number). So
   giving the cache back is only forgetting, and a power cut loses nothing.
+- *A flush waits for the write before it.* `ata_write_locked` sends FLUSH
+  CACHE only once the disk is idle after the last block: a disk ignores a
+  command while it is busy, and before Phase 6 QEMU's IDE disk dropped
+  most flushes that way. Uploads got slower for that (0.24 MB/s before,
+  0.12 MB/s at one core, measured the same hour: Phase 7), but a write the
+  file system saw finish is on the disk.
 - *The swap file.* `C:\system\swapfile` is open to nobody (vfs.c refuses
   open, delete and rename even to SYSTEM): its clusters were never
   cleared. Swap writes are not flushed (nothing there must outlive a power
