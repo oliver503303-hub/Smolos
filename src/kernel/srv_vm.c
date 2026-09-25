@@ -243,6 +243,23 @@ static int file_to_guest(vm_t *V, int h, uint64_t off, uint64_t gpa, uint64_t le
 }
 static int64_t file_size(int h) { vfs_stat_t st; return vfs_fstat(h, &st) < 0 ? -1 : (int64_t)st.size; }
 
+// A VM's files are read (and its disks written) by the VM's kernel task,
+// as SYSTEM: this keeps a VM from files the access rules (acc.c) keep from
+// Administrators, the password records and the private keys. Checked as
+// the caller (vm create / vm set), or as some Administrator when the
+// server itself starts the VM (autostart).
+static int vm_path_ok(const char *p, int write) {
+    uint32_t uid = cred_current();
+    if (!uid) {
+        user_info_t u;
+        for (int i = 0; users_at(i, &u); i++) if (u.admin) { uid = u.uid; break; }
+        if (!uid) return 0;
+    }
+    if (users_acc_check(uid, p, ACC_READ) < 0) return 0;
+    return !write || users_acc_check(uid, p, ACC_WRITE) == 0;
+}
+#define VM_PATH_DENIED "a file of this VM is one an Administrator may not read or write: it is not for virtual machines"
+
 // ---------------------------------------------------------------- loading Linux
 // The Linux x86 boot protocol (Documentation/arch/x86/boot.rst): the
 // setup header at 0x1F1 of the bzImage goes into the zero page; the
@@ -744,6 +761,11 @@ static void bridge(vm_t *V, int on) {
 static const char *prepare(vm_t *V, char *m, int cap) {
     uint32_t mib = V->tiny ? 64 : V->cfg.mem;
     uint64_t r, hi;
+    if (!V->tiny) {                                     // (vm.cfg may have been edited by hand)
+        const char *rd[3] = { V->cfg.kernel, V->cfg.initrd, V->cfg.initrd2 };
+        for (int i = 0; i < 3; i++) if (rd[i][0] && !vm_path_ok(rd[i], 0)) return VM_PATH_DENIED;
+        for (int k = 0; k < VM_DISKS; k++) if (V->cfg.disk[k][0] && !vm_path_ok(V->cfg.disk[k], 1)) return VM_PATH_DENIED;
+    }
     pmm_marks(&r, 0, &hi, 0);
     // room: the guest's memory, and after it the server's own reserve (the
     // "high" mark, Phase 6) free, and what the programs were promised
@@ -1342,6 +1364,7 @@ static const char *apply(cmd_ctx_t *c, vm_t *V, const char *arg, uint32_t *disk_
             int r = vfs_stat(p, &st);
             cred_leave(old);
             if (r < 0 || st.is_dir) { ksnprintf(e, sizeof(e), "%s: no such file", k); return e; }
+            if (!vm_path_ok(p, k[0] == 'd')) { ksnprintf(e, sizeof(e), "%s: an Administrator may not %s that file", k, k[0] == 'd' ? "read and write" : "read"); return e; }
         }
         cfg_line(&V->cfg, k, p);
     } else if (!strcmp(k, "cmdline")) {
