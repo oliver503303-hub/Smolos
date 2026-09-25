@@ -29,9 +29,15 @@
 // update, grow, swap) go through ata.c, which calls bcache_forget; a read
 // that began before such a write does not put what it read into the cache
 // (the generation number).
+//
+// v5.7: several disks (srv_bdev.c). A block's key is its disk's number in
+// the table and its block number: ((uint64_t)disk << 56) | block. The FAT
+// code's calls (bcache_read/bcache_write) are on the system disk; the
+// volume layer calls bcache_read_dev/bcache_write_dev with a disk.
 #include "kernel.h"
 #include "spinlock.h"
 #include "bcache.h"
+#include "srv_bdev.h"
 
 #define BSECS      8                        // sectors a block
 #define RUN_MAX    16                       // blocks a miss reads in one command (128 sectors)
@@ -42,7 +48,7 @@
 
 typedef struct {
     uint64_t pa;                            // the block's frame
-    uint32_t blk;                           // its first sector / 8
+    uint64_t key;                           // (its disk << 56) | its first sector / 8
     uint32_t next;                          // the hash chain, or the free list
     uint8_t  valid;                         // bit i: sector 8*blk+i is held
     uint8_t  ref;                           // used since the clock hand passed
@@ -64,18 +70,19 @@ static uint64_t  g_hit_secs, g_miss_secs, g_disk_reads, g_evictions, g_forgets;
 static uint8_t  *g_bounce;                  // RUN_MAX blocks (fat32.c's calls, under vlock)
 
 static bdesc_t *D(uint32_t i) { return &g_chunk[i / CHUNK][i % CHUNK]; }
-static uint32_t hash(uint32_t blk) { return (blk * 2654435761u) >> g_shift; }
+static uint32_t hash(uint64_t key) { return (uint32_t)((key * 0x9E3779B97F4A7C15ull) >> (32 + g_shift)); }
+#define KEY(dev, blk) (((uint64_t)(dev) << 56) | (uint64_t)(blk))
 
 // under the lock
-static uint32_t lookup(uint32_t blk) {
-    for (uint32_t i = g_bucket[hash(blk)]; i != NIL; i = D(i)->next)
-        if (D(i)->blk == blk) return i;
+static uint32_t lookup(uint64_t key) {
+    for (uint32_t i = g_bucket[hash(key)]; i != NIL; i = D(i)->next)
+        if (D(i)->key == key) return i;
     return NIL;
 }
 // under the lock: out of its chain, onto the free list; its frame is the caller's
 static uint64_t unlink_blk(uint32_t i) {
     bdesc_t *d = D(i);
-    uint32_t *pp = &g_bucket[hash(d->blk)];
+    uint32_t *pp = &g_bucket[hash(d->key)];
     while (*pp != i) pp = &D(*pp)->next;
     *pp = d->next;
     d->used = 0;
@@ -99,7 +106,7 @@ static uint32_t victim(int force, int low) {
 }
 
 void bcache_init(void) {
-    if (!ata_present()) return;
+    if (!bdev_count()) return;
     uint64_t t = pmm_total_frames();
     g_max = t / 2 < MAX_BLOCKS ? t / 2 : MAX_BLOCKS;
     uint32_t nb = 256, bits = 8;
@@ -170,11 +177,11 @@ static uint64_t frame_get(void) {
 // cache. gen0: the generation when src was read from the disk or written
 // to it; a write or forget since then: not put (it may be older than the
 // disk now).
-static void put(uint32_t blk, uint32_t first, uint32_t cnt, const uint8_t *src, uint64_t gen0) {
+static void put(uint64_t key, uint32_t first, uint32_t cnt, const uint8_t *src, uint64_t gen0) {
     uint8_t mask = (uint8_t)(((1u << cnt) - 1) << first);
     uint64_t fl = spin_lock_irqsave(&g_lock);
     if (g_gen != gen0 || !g_on) { spin_unlock_irqrestore(&g_lock, fl); return; }
-    uint32_t i = lookup(blk);
+    uint32_t i = lookup(key);
     if (i != NIL) {
         bdesc_t *d = D(i);
         memcpy((uint8_t *)pmm_p2v(d->pa) + first * 512, src, cnt * 512);
@@ -189,12 +196,12 @@ static void put(uint32_t blk, uint32_t first, uint32_t cnt, const uint8_t *src, 
     if (!pa) return;
     memcpy((uint8_t *)pmm_p2v(pa) + first * 512, src, cnt * 512);
     fl = spin_lock_irqsave(&g_lock);
-    if (g_gen == gen0 && g_on && g_free != NIL && lookup(blk) == NIL) {
+    if (g_gen == gen0 && g_on && g_free != NIL && lookup(key) == NIL) {
         uint32_t k = g_free;
         bdesc_t *d = D(k);
         g_free = d->next; g_nfree--;
-        d->pa = pa; d->blk = blk; d->valid = mask; d->ref = 1; d->used = 1;
-        uint32_t h = hash(blk);
+        d->pa = pa; d->key = key; d->valid = mask; d->ref = 1; d->used = 1;
+        uint32_t h = hash(key);
         d->next = g_bucket[h]; g_bucket[h] = k;
         g_blocks++;
         pa = 0;
@@ -204,10 +211,10 @@ static void put(uint32_t blk, uint32_t first, uint32_t cnt, const uint8_t *src, 
 }
 
 // sectors [first, first+cnt) of block blk into out, if the cache has them all
-static int hit(uint32_t blk, uint32_t first, uint32_t cnt, uint8_t *out) {
+static int hit(uint64_t key, uint32_t first, uint32_t cnt, uint8_t *out) {
     uint8_t mask = (uint8_t)(((1u << cnt) - 1) << first);
     uint64_t fl = spin_lock_irqsave(&g_lock);
-    uint32_t i = lookup(blk);
+    uint32_t i = lookup(key);
     int ok = i != NIL && (D(i)->valid & mask) == mask;
     if (ok) {
         memcpy(out, (uint8_t *)pmm_p2v(D(i)->pa) + first * 512, cnt * 512);
@@ -218,100 +225,105 @@ static int hit(uint32_t blk, uint32_t first, uint32_t cnt, uint8_t *out) {
     return ok;
 }
 
-// the cache has every sector of block blk that [lba, lba+count) covers
-static int has(uint32_t blk, uint32_t lba, uint32_t count) {
-    uint32_t a = blk * BSECS > lba ? blk * BSECS : lba;
-    uint32_t b = blk * BSECS + BSECS < lba + count ? blk * BSECS + BSECS : lba + count;
+// the cache has every sector of block blk of disk dev that [lba, lba+count) covers
+static int has(int dev, uint64_t blk, uint64_t lba, uint32_t count) {
+    uint64_t a = blk * BSECS > lba ? blk * BSECS : lba;
+    uint64_t b = blk * BSECS + BSECS < lba + count ? blk * BSECS + BSECS : lba + count;
     uint8_t mask = (uint8_t)(((1u << (b - a)) - 1) << (a - blk * BSECS));
     uint64_t fl = spin_lock_irqsave(&g_lock);
-    uint32_t i = lookup(blk);
+    uint32_t i = lookup(KEY(dev, blk));
     int ok = i != NIL && (D(i)->valid & mask) == mask;
     spin_unlock_irqrestore(&g_lock, fl);
     return ok;
 }
 
-int bcache_read(uint32_t lba, uint32_t count, void *buf) {
-    if (!g_on || !buf || count == 0 || count > ATA_MAX_SECTORS) return ata_read_sectors(lba, count, buf);
+int bcache_read_dev(bdev_t *d, uint64_t lba, uint32_t count, void *buf) {
+    if (!d || d->kind != BDEV_DISK) return -1;
+    if (!g_on || !buf || count == 0 || count > ATA_MAX_SECTORS) return bdev_read(d, lba, count, buf);
     uint8_t *out = (uint8_t *)buf;
-    uint32_t total = ata_total_sectors();
-    if ((uint64_t)lba + count > total) return -1;
+    uint64_t total = d->sectors;
+    if (lba >= total || count > total - lba) return -1;
     for (uint32_t s = 0; s < count; ) {
-        uint32_t l = lba + s, blk = l / BSECS, first = l % BSECS;
+        uint64_t l = lba + s, blk = l / BSECS;
+        uint32_t first = (uint32_t)(l % BSECS);
         uint32_t cnt = BSECS - first < count - s ? BSECS - first : count - s;
-        if (hit(blk, first, cnt, out + (uint64_t)s * 512)) { s += cnt; continue; }
+        if (hit(KEY(d->id, blk), first, cnt, out + (uint64_t)s * 512)) { s += cnt; continue; }
         // a miss: this block and the following ones the request still
         // needs that are not all there, whole, in one command
-        uint32_t last = (lba + count - 1) / BSECS, nb = 1;
-        while (blk + nb <= last && nb < RUN_MAX && !has(blk + nb, lba, count)) nb++;
-        uint32_t start = blk * BSECS, secs = nb * BSECS;
-        if (start + secs > total) secs = total - start;
+        uint64_t last = (lba + count - 1) / BSECS;
+        uint32_t nb = 1;
+        while (blk + nb <= last && nb < RUN_MAX && !has(d->id, blk + nb, lba, count)) nb++;
+        uint64_t start = blk * BSECS;
+        uint32_t secs = nb * BSECS;
+        if (start + secs > total) secs = (uint32_t)(total - start);
         uint64_t fl = spin_lock_irqsave(&g_lock);
         uint64_t gen0 = g_gen;
         spin_unlock_irqrestore(&g_lock, fl);
-        if (ata_read_sectors(start, secs, g_bounce) != (int)secs) return -1;
-        uint32_t upto = lba + count < start + secs ? lba + count : start + secs;
-        memcpy(out + (uint64_t)s * 512, g_bounce + (uint64_t)(l - start) * 512, (uint64_t)(upto - l) * 512);
+        if (bdev_read(d, start, secs, g_bounce) != (int)secs) return -1;
+        uint64_t upto = lba + count < start + secs ? lba + count : start + secs;
+        memcpy(out + (uint64_t)s * 512, g_bounce + (l - start) * 512, (upto - l) * 512);
         fl = spin_lock_irqsave(&g_lock);
         g_miss_secs += upto - l;
         g_disk_reads++;
         spin_unlock_irqrestore(&g_lock, fl);
         for (uint32_t k = 0; k * BSECS < secs; k++) {
             uint32_t n8 = secs - k * BSECS < BSECS ? secs - k * BSECS : BSECS;
-            put(blk + k, 0, n8, g_bounce + (uint64_t)k * BSECS * 512, gen0);
+            put(KEY(d->id, blk + k), 0, n8, g_bounce + (uint64_t)k * BSECS * 512, gen0);
         }
-        s = upto - lba;
+        s = (uint32_t)(upto - lba);
     }
     return (int)count;
 }
 
-int bcache_write(uint32_t lba, uint32_t count, const void *buf) {
-    if (!g_on || !buf || count == 0 || count > ATA_MAX_SECTORS) return ata_write_sectors(lba, count, buf);
-    int r = ata_write_sectors_cached(lba, count, buf);     // to the disk first, with its flush
+int bcache_write_dev(bdev_t *d, uint64_t lba, uint32_t count, const void *buf) {
+    if (!d || d->kind != BDEV_DISK) return -1;
+    if (!g_on || !buf || count == 0 || count > ATA_MAX_SECTORS) return bdev_write(d, lba, count, buf, 1);
+    int r = bdev_write_keep(d, lba, count, buf, 1);         // to the disk first, with its flush
     const uint8_t *in = (const uint8_t *)buf;
-    uint32_t b0 = lba / BSECS, b1 = (lba + count - 1) / BSECS;
+    uint64_t b0 = lba / BSECS, b1 = (lba + count - 1) / BSECS;
     uint32_t absent = 0;                        // (at most 17 blocks: bit k = block b0+k)
     uint64_t pas[RUN_MAX + 2];
     int np = 0;
     uint64_t fl = spin_lock_irqsave(&g_lock);
     g_gen++;
     uint64_t gen0 = g_gen;
-    for (uint32_t b = b0; b <= b1; b++) {
-        uint32_t i = lookup(b);
+    for (uint64_t b = b0; b <= b1; b++) {
+        uint32_t i = lookup(KEY(d->id, b));
         if (r != (int)count) {                  // what the disk holds now is not known: forget it
             if (i != NIL) { pas[np++] = unlink_blk(i); g_forgets++; }
             continue;
         }
-        uint32_t a = b * BSECS > lba ? b * BSECS : lba;
-        uint32_t e = b * BSECS + BSECS < lba + count ? b * BSECS + BSECS : lba + count;
+        uint64_t a = b * BSECS > lba ? b * BSECS : lba;
+        uint64_t e = b * BSECS + BSECS < lba + count ? b * BSECS + BSECS : lba + count;
         if (i == NIL) { absent |= 1u << (b - b0); continue; }
-        bdesc_t *d = D(i);
-        memcpy((uint8_t *)pmm_p2v(d->pa) + (a - b * BSECS) * 512, in + (uint64_t)(a - lba) * 512, (uint64_t)(e - a) * 512);
-        d->valid |= (uint8_t)(((1u << (e - a)) - 1) << (a - b * BSECS));
+        bdesc_t *dd = D(i);
+        memcpy((uint8_t *)pmm_p2v(dd->pa) + (a - b * BSECS) * 512, in + (a - lba) * 512, (e - a) * 512);
+        dd->valid |= (uint8_t)(((1u << (e - a)) - 1) << (a - b * BSECS));
     }
     spin_unlock_irqrestore(&g_lock, fl);
     for (int k = 0; k < np; k++) pmm_free_frame(pas[k]);
     if (r != (int)count) return r;
     // the blocks the cache did not have: put in too (a file just uploaded
     // is often read soon: a download, a copy)
-    for (uint32_t b = b0; b <= b1; b++) {
+    for (uint64_t b = b0; b <= b1; b++) {
         if (!(absent & (1u << (b - b0)))) continue;
-        uint32_t a = b * BSECS > lba ? b * BSECS : lba;
-        uint32_t e = b * BSECS + BSECS < lba + count ? b * BSECS + BSECS : lba + count;
-        put(b, a - b * BSECS, e - a, in + (uint64_t)(a - lba) * 512, gen0);
+        uint64_t a = b * BSECS > lba ? b * BSECS : lba;
+        uint64_t e = b * BSECS + BSECS < lba + count ? b * BSECS + BSECS : lba + count;
+        put(KEY(d->id, b), (uint32_t)(a - b * BSECS), (uint32_t)(e - a), in + (a - lba) * 512, gen0);
     }
     return r;
 }
 
-void bcache_forget(uint32_t lba, uint32_t count) {
-    if (!g_bucket || count == 0) return;
-    uint32_t b0 = lba / BSECS, b1 = (lba + count - 1) / BSECS;
-    for (uint32_t b = b0; ; ) {
+void bcache_forget_dev(int dev, uint64_t lba, uint64_t count) {
+    if (!g_bucket || count == 0 || dev < 0) return;
+    uint64_t b0 = lba / BSECS, b1 = (lba + count - 1) / BSECS;
+    for (uint64_t b = b0; ; ) {
         uint64_t pas[32];
         int np = 0;
         uint64_t fl = spin_lock_irqsave(&g_lock);
         g_gen++;
         for (; b <= b1 && np < 32; b++) {
-            uint32_t i = lookup(b);
+            uint32_t i = lookup(KEY(dev, b));
             if (i != NIL) { pas[np++] = unlink_blk(i); g_forgets++; }
         }
         spin_unlock_irqrestore(&g_lock, fl);
@@ -319,6 +331,11 @@ void bcache_forget(uint32_t lba, uint32_t count) {
         if (b > b1) break;
     }
 }
+
+// the FAT code's calls and the older forgets: on the system disk
+int bcache_read(uint32_t lba, uint32_t count, void *buf) { return bcache_read_dev(bdev_system(), lba, count, buf); }
+int bcache_write(uint32_t lba, uint32_t count, const void *buf) { return bcache_write_dev(bdev_system(), lba, count, buf); }
+void bcache_forget(uint32_t lba, uint32_t count) { bdev_t *d = bdev_system(); if (d) bcache_forget_dev(d->id, lba, count); }
 
 // up to n frames back (the oldest blocks); force: whatever their age; low:
 // frames of the low zone only. The lock is held for at most 32 blocks at a

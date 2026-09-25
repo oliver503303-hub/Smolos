@@ -551,6 +551,33 @@ typedef struct {
     uint64_t waits, wait_tsc;               // callers that found the disk busy, and how long they waited
 } ata_stats_t;
 void        ata_stats(ata_stats_t *out);
+// v5.7: the system disk, the one the machine started from. In the Server
+// Edition it may be IDE or SATA (srv_bdev.c: the block devices); in the
+// other editions it is the IDE disk, and these are ata.c's own calls.
+#ifdef SERVER_BUILD
+int         sysdisk_present(void);
+uint32_t    sysdisk_total_sectors(void);
+const char *sysdisk_model(void);
+int         sysdisk_read_sectors(uint32_t lba, uint32_t count, void *buf);
+int         sysdisk_write_sectors(uint32_t lba, uint32_t count, const void *buf);
+int         sysdisk_write_sectors_noflush(uint32_t lba, uint32_t count, const void *buf);
+int         sysdisk_write_sectors_cached(uint32_t lba, uint32_t count, const void *buf);
+int         sysdisk_flush(void);
+void        sysdisk_stats(ata_stats_t *out);
+void        sysdisk_mode(char *out, int cap);
+const char *sysdisk_bus(void);                 // "IDE", "SATA" (or "no")
+#else
+#define sysdisk_present               ata_present
+#define sysdisk_total_sectors         ata_total_sectors
+#define sysdisk_model                 ata_model
+#define sysdisk_read_sectors          ata_read_sectors
+#define sysdisk_write_sectors         ata_write_sectors
+#define sysdisk_write_sectors_noflush ata_write_sectors_noflush
+#define sysdisk_write_sectors_cached  ata_write_sectors_cached
+#define sysdisk_flush                 ata_flush
+#define sysdisk_stats                 ata_stats
+#define sysdisk_mode                  ata_mode
+#endif
 
 // ----- smolfs.c -----
 // v5.0: SmolFS is gone; the file system is FAT32 behind vfs.h.

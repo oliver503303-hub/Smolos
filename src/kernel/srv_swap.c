@@ -148,7 +148,7 @@ static int slot_io(uint64_t s, uint8_t *buf, int write) {
     int n = slot_pieces(s, lba, cnt);
     if (n < 0) return -1;
     for (int k = 0, off = 0; k < n; off += (int)cnt[k] * 512, k++) {
-        int r = write ? ata_write_sectors_noflush(lba[k], cnt[k], buf + off) : ata_read_sectors(lba[k], cnt[k], buf + off);
+        int r = write ? sysdisk_write_sectors_noflush(lba[k], cnt[k], buf + off) : sysdisk_read_sectors(lba[k], cnt[k], buf + off);
         if (r != (int)cnt[k]) return -1;
     }
     return 0;
@@ -359,7 +359,7 @@ static int pager_step(void) {
 // ---------------------------------------------------------------- start
 static const char *setup(void) {
     static char why[160];
-    if (!ata_present() || !vfs_uses_disk()) return "C: is not on a disk";
+    if (!sysdisk_present() || !vfs_uses_disk()) return "C: is not on a disk";
     if (g_cfg == 0) return "swap=off in C:\\system\\memory.cfg";
     uint64_t total = vfs_total_bytes(), free = vfs_free_bytes();
     vfs_stat_t st;
@@ -414,7 +414,7 @@ static const char *setup(void) {
         uint64_t s = test[t];
         uint32_t gen = ++meta(s)->gen[s % CHUNK];
         seal(s, gen, a, tag);
-        if (slot_io(s, a, 1) < 0 || ata_flush() < 0) return "the self-check could not write to it";
+        if (slot_io(s, a, 1) < 0 || sysdisk_flush() < 0) return "the self-check could not write to it";
         memset(b, 0, PG);
         if (slot_io(s, b, 0) < 0) return "the self-check could not read it back";
         if (unseal(s, gen, b, tag) < 0 || memcmp(b, plain, PG)) return "the self-check read back other data";

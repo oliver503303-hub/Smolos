@@ -83,7 +83,7 @@ int pak_load(const boot_info_t *bi) {
         ok = 1;
         for (uint32_t s = 0; s < sectors && ok; s += 128) {
             uint32_t n = sectors - s < 128 ? sectors - s : 128;
-            if (ata_read_sectors(lba + s, n, buf + (uint64_t)s * 512) < 0) ok = 0;
+            if (sysdisk_read_sectors(lba + s, n, buf + (uint64_t)s * 512) < 0) ok = 0;
         }
         if (!ok) kprintf("[pak] disk read of %u sectors at LBA %u failed\n", sectors, lba);
     }

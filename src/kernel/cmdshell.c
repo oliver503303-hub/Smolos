@@ -235,10 +235,10 @@ static unsigned long us_each(uint64_t tsc, uint64_t n) { return n ? (unsigned lo
 static void disk_stats(cmd_ctx_t *c) {
     char b[200];
     ata_stats_t s;
-    ata_stats(&s);
+    sysdisk_stats(&s);
     uint64_t khz = smp_tsc_khz();
     char m[140];
-    ata_mode(m, sizeof(m));                         // (step 2: how the disk is driven)
+    sysdisk_mode(m, sizeof(m));                         // (step 2: how the disk is driven)
     ksnprintf(b, sizeof(b), "the disk: %s", m);
     cmd_out(c, b);
     if (khz) ksnprintf(b, sizeof(b), "disk commands since the start (timed with the TSC, %lu MHz):", (unsigned long)(khz / 1000));
@@ -286,7 +286,7 @@ static void disk_bench(cmd_ctx_t *c) {
     if (!users_caller_is_admin()) { cmd_out(c, DENIED); return; }
     uint32_t lba = 0, len = 0;
     vfs_partition(&lba, &len);
-    if (!ata_present() || !vfs_uses_disk() || !lba || len < 4096) { cmd_out(c, "C: is not on a disk: nothing to measure"); return; }
+    if (!sysdisk_present() || !vfs_uses_disk() || !lba || len < 4096) { cmd_out(c, "C: is not on a disk: nothing to measure"); return; }
     if (!smp_tsc_khz()) { cmd_out(c, "the TSC's rate is not known yet: try again in a moment"); return; }
     if (__atomic_exchange_n(&running, 1, __ATOMIC_ACQUIRE)) { cmd_out(c, "a disk bench is running already"); return; }
     uint8_t *buf = (uint8_t *)kmalloc(128 * 512);
@@ -300,7 +300,7 @@ static void disk_bench(cmd_ctx_t *c) {
         int bad = 0;
         uint64_t t0 = cmd_tsc();
         for (uint32_t s = 0; s + n <= 4096; s += n, cmds++)
-            if (ata_read_sectors(lba + s, n, buf) < 0) { bad = 1; break; }
+            if (sysdisk_read_sectors(lba + s, n, buf) < 0) { bad = 1; break; }
         uint64_t us = smp_tsc_us(cmd_tsc() - t0);
         unsigned long r = hundredths((uint64_t)cmds * n * 512, us);
         ksnprintf(b, sizeof(b), "  %3u sector%s a command: %4u commands, %lu us each, %lu.%02lu MB/s%s", n, n == 1 ? " " : "s",
@@ -324,7 +324,7 @@ static void disk_bench(cmd_ctx_t *c) {
     uint32_t old = cred_enter_system();
     cmd_unlock();
     int h = vfs_open(BENCH_FILE, VFS_O_WRONLY | VFS_O_CREAT | VFS_O_TRUNC);
-    ata_stats(&a0);
+    sysdisk_stats(&a0);
     for (int i = 0; h >= 0 && i < BENCH_CALLS; i++) {
         uint64_t *w = (uint64_t *)buf;
         for (uint32_t k = 0; k < BENCH_CALL / 8; k++) w[k] = bench_word((uint32_t)i, k);
@@ -334,10 +334,10 @@ static void disk_bench(cmd_ctx_t *c) {
         if (r != BENCH_CALL) break;
         wcalls++;
     }
-    ata_stats(&a1);
+    sysdisk_stats(&a1);
     if (h >= 0) vfs_close(h);
     h = wcalls == BENCH_CALLS ? vfs_open(BENCH_FILE, VFS_O_RDONLY) : -1;
-    ata_stats(&a2);
+    sysdisk_stats(&a2);
     for (int i = 0; h >= 0 && i < BENCH_CALLS; i++) {
         uint64_t t = cmd_tsc();
         int64_t r = vfs_read(h, buf, BENCH_CALL);
@@ -347,7 +347,7 @@ static void disk_bench(cmd_ctx_t *c) {
         const uint64_t *w = (const uint64_t *)buf;
         for (uint32_t k = 0; k < BENCH_CALL / 8; k++) if (w[k] != bench_word((uint32_t)i, k)) { wrong++; break; }
     }
-    ata_stats(&a3);
+    sysdisk_stats(&a3);
     if (h >= 0) vfs_close(h);
     gone = vfs_unlink(BENCH_FILE) == 0;
     cmd_lock();

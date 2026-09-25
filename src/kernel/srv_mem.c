@@ -101,7 +101,7 @@ void mem_cache_cmd(cmd_ctx_t *c, int argc, char **argv) {
     if (argc >= 2) { cmd_out(c, "usage: cache [drop]"); return; }
     bcache_stats_t s;
     bcache_stats(&s);
-    if (!s.on) { cmd_out(c, ata_present() ? "disk cache: off" : "disk cache: off (no IDE disk)"); return; }
+    if (!s.on) { cmd_out(c, sysdisk_present() ? "disk cache: off" : "disk cache: off (no disk)"); return; }
     ksnprintf(b, sizeof(b), "disk cache: %lu KiB (at most %lu MiB; it grows only while more than %lu MiB of memory is free)",
               kib(s.frames), (unsigned long)(s.max_frames >> 8), (unsigned long)(s.floor_frames >> 8));
     cmd_out(c, b);

@@ -655,9 +655,9 @@ static int blk_direct(vm_t *V, vm_disk_t *d, int write, uint64_t off, uint64_t g
         uint32_t lba = d->run[i].lba + in_run;
         void *p = (uint8_t *)pmm_p2v(V->chunk[gpa / VM_CHUNK]) + o;
         if (write) {
-            if (ata_write_sectors_noflush(lba, k, p) < 0) return -1;
+            if (sysdisk_write_sectors_noflush(lba, k, p) < 0) return -1;
             bcache_forget(lba, k);
-        } else if (ata_read_sectors(lba, k, p) < 0) return -1;
+        } else if (sysdisk_read_sectors(lba, k, p) < 0) return -1;
         s += k; gpa += (uint64_t)k * 512; len -= k * 512;
     }
     return 0;
@@ -665,7 +665,7 @@ static int blk_direct(vm_t *V, vm_disk_t *d, int write, uint64_t off, uint64_t g
 // the guest's FLUSH (on core 0): the direct way's writes on the disk for good
 int vm_blk_flush(vm_t *V, int disk) {
     if (cpu_id() != 0) return -1;
-    return V->disk[disk].nrun && ata_flush() < 0 ? -1 : 0;
+    return V->disk[disk].nrun && sysdisk_flush() < 0 ? -1 : 0;
 }
 
 void vm_blk_io(vm_t *V, int disk, int write, uint64_t off, uint64_t gpa, uint32_t len, int *err) {
@@ -822,7 +822,7 @@ static void release(vm_t *V) {
     bridge(V, 0);                                       // the network core leaves its rings alone from here
     for (int k = 0; k < VM_DISKS; k++) {
         if (V->disk[k].nrun) {                          // (on core 0) what it wrote directly, on the disk for good
-            if (ata_flush() < 0) kprintf("[vm] '%s': disk %d: the flush failed\n", V->name, k + 1);
+            if (sysdisk_flush() < 0) kprintf("[vm] '%s': disk %d: the flush failed\n", V->name, k + 1);
             vfs_vm_disk(V->disk[k].path, 0, V->disk[k].run, VM_RUNS, &V->disk[k].nrun);
             V->disk[k].nrun = 0;
         }
@@ -974,12 +974,12 @@ static void fill_task(void *arg) {
     for (int i = 0; ok && i < n; i++)
         for (uint32_t s = 0; ok && s < ext[i].sectors; ) {
             uint32_t k = ext[i].sectors - s < ATA_MAX_SECTORS ? ext[i].sectors - s : ATA_MAX_SECTORS;
-            if (ata_write_sectors_noflush(ext[i].lba + s, k, z) < 0) ok = 0;
+            if (sysdisk_write_sectors_noflush(ext[i].lba + s, k, z) < 0) ok = 0;
             s += k;
             done += (uint64_t)k * 512;
             g_fill_done = done < f->bytes ? done : f->bytes;
         }
-    if (ok && ata_flush() < 0) ok = 0;
+    if (ok && sysdisk_flush() < 0) ok = 0;
     if (!ok && n) { uint32_t old = cred_enter_system(); vfs_unlink(f->path); cred_leave(old); }
     kfree(ext);
     kprintf("[vm] '%s': disk %d (%lu MiB) %s in %lu s (%d runs of sectors, taken in %lu ms)\n", f->V->name, f->k + 1,

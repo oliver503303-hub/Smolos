@@ -50,12 +50,12 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v
 
 // the disk's last sector (the grow header's), and C:'s place from the MBR
 static int disk_layout(uint32_t *disk_last, uint32_t *lba, uint32_t *len) {
-    uint32_t total = ata_present() ? ata_total_sectors() : 0;
+    uint32_t total = sysdisk_present() ? sysdisk_total_sectors() : 0;
     if (total < 8192) return -1;
     if (total > LBA28_END) total = LBA28_END;
     *disk_last = total - 1;
     uint8_t mbr[512];
-    if (ata_read_sectors(0, 1, mbr) < 0 || mbr[510] != 0x55 || mbr[511] != 0xAA || mbr[446 + 4] != 0x0C) return -1;
+    if (sysdisk_read_sectors(0, 1, mbr) < 0 || mbr[510] != 0x55 || mbr[511] != 0xAA || mbr[446 + 4] != 0x0C) return -1;
     memcpy(lba, mbr + 446 + 8, 4);
     memcpy(len, mbr + 446 + 12, 4);
     if (!*lba || !*len || (uint64_t)*lba + *len > (uint64_t)*disk_last + 1) return -1;
@@ -132,8 +132,8 @@ static int write_verify(uint32_t lba, const uint8_t *src, uint32_t bytes) {
         uint32_t off = s * 512, have = bytes - off < n * 512 ? bytes - off : n * 512;
         memset(chunk, 0, n * 512);
         memcpy(chunk, src + off, have);
-        if (ata_write_sectors(lba + s, n, chunk) < 0) return -1;
-        if (ata_read_sectors(lba + s, n, back) < 0 || memcmp(chunk, back, n * 512)) return -2;
+        if (sysdisk_write_sectors(lba + s, n, chunk) < 0) return -1;
+        if (sysdisk_read_sectors(lba + s, n, back) < 0 || memcmp(chunk, back, n * 512)) return -2;
     }
     return 0;
 }
@@ -142,7 +142,7 @@ static int read_all(uint32_t lba, uint8_t *dst, uint32_t bytes) {
     uint32_t sectors = (bytes + 511) / 512;
     for (uint32_t s = 0; s < sectors; s += 64) {
         uint32_t n = sectors - s < 64 ? sectors - s : 64;
-        if (ata_read_sectors(lba + s, n, sec) < 0) return -1;
+        if (sysdisk_read_sectors(lba + s, n, sec) < 0) return -1;
         uint32_t off = s * 512, have = bytes - off < n * 512 ? bytes - off : n * 512;
         memcpy(dst + off, sec, have);
     }
@@ -182,7 +182,7 @@ static int rebuild(const uint8_t *arch, uint32_t abytes, uint32_t plba, uint32_t
     kprintf("[storage] formatting C: over %u MiB\n", plen / 2048);
     if (vfs_remake_volume(plba, plen) < 0) { kprintf("[storage] formatting C: failed\n"); return -1; }
     uint8_t mbr[512];
-    if (ata_read_sectors(0, 1, mbr) < 0) return -1;
+    if (sysdisk_read_sectors(0, 1, mbr) < 0) return -1;
     uint32_t cur;
     memcpy(&cur, mbr + 446 + 8, 4);
     if (cur != plba) return -1;
@@ -239,7 +239,7 @@ static void recover(uint32_t disk_last, uint32_t cur_lba, uint32_t cur_len) {
     // sector may hold anybody's file: a forged header there must not
     // make the next start replace C: with the forger's files.
     if ((uint64_t)cur_lba + cur_len > disk_last) return;
-    if (ata_read_sectors(disk_last, 1, h) < 0 || memcmp(h, GROW_MAGIC, 8)) return;
+    if (sysdisk_read_sectors(disk_last, 1, h) < 0 || memcmp(h, GROW_MAGIC, 8)) return;
     upd_sha256(h, 60, sum);
     if (memcmp(sum, h + 60, 32) || rd32(h + 8) != 1) { kprintf("[storage] the grow header at the end of the disk is damaged: ignored\n"); return; }
     uint32_t alba = rd32(h + 12), abytes = rd32(h + 16), plba = rd32(h + 20), plen = rd32(h + 24);
@@ -342,8 +342,8 @@ void disk_cmd(cmd_ctx_t *c, int argc, char **argv) {
         return;
     }
     vfs_stat_t st;
-    ksnprintf(b, sizeof(b), "model=%s", ata_present() ? ata_model() : ""); cmd_out(c, b);
-    ksnprintf(b, sizeof(b), "disk_bytes=%lu", (unsigned long)((uint64_t)ata_total_sectors() * 512)); cmd_out(c, b);
+    ksnprintf(b, sizeof(b), "model=%s", sysdisk_present() ? sysdisk_model() : ""); cmd_out(c, b);
+    ksnprintf(b, sizeof(b), "disk_bytes=%lu", (unsigned long)((uint64_t)sysdisk_total_sectors() * 512)); cmd_out(c, b);
     ksnprintf(b, sizeof(b), "c_start=%lu", (unsigned long)((uint64_t)lba * 512)); cmd_out(c, b);
     ksnprintf(b, sizeof(b), "c_bytes=%lu", (unsigned long)((uint64_t)len * 512)); cmd_out(c, b);
     ksnprintf(b, sizeof(b), "c_total=%lu", (unsigned long)vfs_total_bytes()); cmd_out(c, b);
@@ -356,7 +356,7 @@ void disk_cmd(cmd_ctx_t *c, int argc, char **argv) {
     ksnprintf(b, sizeof(b), "volume=%s", vfs_volume_name()); cmd_out(c, b);
 #ifdef SERVER_BUILD
     char m[140];                                    // v5.6 Phase 6: how the disk is driven (ata.c)
-    ata_mode(m, sizeof(m));
+    sysdisk_mode(m, sizeof(m));
     ksnprintf(b, sizeof(b), "mode=%s", m); cmd_out(c, b);
 #endif
 }

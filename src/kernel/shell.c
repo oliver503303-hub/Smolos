@@ -571,9 +571,9 @@ static void cmd_cpu(void) {
 
 static void cmd_disk(void) {
     char b[120];
-    if (ata_present()) {
+    if (sysdisk_present()) {
         ksnprintf(b, sizeof(b), "ata: %s, %u sectors (%u MiB)",
-                  ata_model(), ata_total_sectors(), ata_total_sectors() / 2048);
+                  sysdisk_model(), sysdisk_total_sectors(), sysdisk_total_sectors() / 2048);
         shell_print(b);
     } else {
         shell_print("ata: <none>");

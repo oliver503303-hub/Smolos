@@ -99,7 +99,7 @@ static int pinned_path(const char *canon) {
 // ---- mount ----
 static int read_partition(uint32_t *lba, uint32_t *len) {
     uint8_t mbr[512];
-    if (!ata_present() || ata_read_sectors(0, 1, mbr) < 0) return -1;
+    if (!sysdisk_present() || sysdisk_read_sectors(0, 1, mbr) < 0) return -1;
     if (mbr[510] != 0x55 || mbr[511] != 0xAA) return -1;
     const uint8_t *e = mbr + 446;
     uint32_t l, n; memcpy(&l, e + 8, 4); memcpy(&n, e + 12, 4);
@@ -114,8 +114,13 @@ void vfs_init(void) {
     rfs_init();
     if (read_partition(&g_part_lba, &g_part_len) == 0 && fat_mount(g_part_lba, g_part_len) == 0) {
         g_uses_disk = 1;
+#ifdef SERVER_BUILD
+        kprintf("[vfs] C: is FAT32 on the %s disk (%lu MiB, %lu MiB free)\n", sysdisk_bus(),
+                (unsigned long)(fat_total_bytes() >> 20), (unsigned long)(fat_free_bytes() >> 20));
+#else
         kprintf("[vfs] C: is FAT32 on the IDE disk (%lu MiB, %lu MiB free)\n",
                 (unsigned long)(fat_total_bytes() >> 20), (unsigned long)(fat_free_bytes() >> 20));
+#endif
     } else {
         kprintf("[vfs] no FAT32 volume: C: is a RAM disk (changes are lost at power off)\n");
     }
@@ -172,7 +177,16 @@ void vfs_quiesce(void) {
     if (g_uses_disk) fat_put_away();      // v5.5: the free count for the next start
 #endif
 }
+#ifdef SERVER_BUILD
+const char *vfs_volume_name(void) {
+    static char n[32];
+    if (!g_uses_disk) return "RAM disk (no disk found)";
+    ksnprintf(n, sizeof(n), "FAT32 on %s disk", sysdisk_bus());
+    return n;
+}
+#else
 const char *vfs_volume_name(void) { return g_uses_disk ? "FAT32 on IDE disk" : "RAM disk (no disk found)"; }
+#endif
 // v5.3: under the lock like everything else. The first fat_free_bytes()
 // after boot reads the whole FAT through the sector cache; unlocked, it
 // could replace a cached sector that another task was halfway through

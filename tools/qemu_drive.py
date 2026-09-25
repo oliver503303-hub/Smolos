@@ -55,8 +55,18 @@ def ppm_to_png(ppm, png):
 
 
 class VM:
-    def __init__(self, img, outdir, mem=1024, nic=True, extra=None, nic_spec=None, serial_sock=None, serial_none=False, smp=None):
+    def __init__(self, img, outdir, mem=1024, nic=True, extra=None, nic_spec=None, serial_sock=None, serial_none=False, smp=None,
+                 disk_bus=None, disks=None):
         self.img = img
+        # v5.7: the bus of the disk: ide (as before), sata (an AHCI adapter
+        # on the pc machine, as Proxmox's SATA disks) or q35 (the q35
+        # machine: its disks and CD drive on its own AHCI adapter); else
+        # SMOLOS_DISK_BUS in the environment, so every test script can run
+        # on SATA. disks: more disks, paths (on the same bus)
+        self.disk_bus = disk_bus or os.environ.get('SMOLOS_DISK_BUS') or 'ide'
+        if self.disk_bus not in ('ide', 'sata', 'q35'):
+            raise ValueError('disk bus: ide, sata or q35')
+        self.disks = list(disks or [])
         # v5.6: the number of virtual cores: smp=N, else SMOLOS_SMP=N in the
         # environment (so every test script can run at N cores), else 1.
         # With more than one QEMU's multi-threaded TCG runs them in
@@ -85,12 +95,22 @@ class VM:
         self.mx, self.my = 512, 384
         self.scr_w, self.scr_h = 1024, 768
 
+    def disk_args(self):
+        # the image first (v5.5: None = no hard disk), then the others
+        imgs = ([] if self.img is None else [self.img]) + self.disks
+        if self.disk_bus == 'ide':
+            return sum((['-drive', f'format=raw,file={p},if=ide,index={i if i < 2 else i + 1}'] for i, p in enumerate(imgs)), [])
+        a = ['-machine', 'q35'] if self.disk_bus == 'q35' else ['-device', 'ahci,id=ahci']
+        port = lambda i: f'ide.{i if i < 2 else i + 1}' if self.disk_bus == 'q35' else f'ahci.{i}'   # (q35: port 2 is the CD's)
+        for i, p in enumerate(imgs):
+            a += ['-drive', f'format=raw,file={p},if=none,id=hd{i}', '-device', f'ide-hd,drive=hd{i},bus={port(i)}']
+        return a
+
     def start(self):
         for p in (self.qmp_path,):
             if os.path.exists(p):
                 os.unlink(p)
-        cmd = ['qemu-system-x86_64'] + ([] if self.img is None else    # v5.5: None = no hard disk
-               ['-drive', f'format=raw,file={self.img},if=ide']) + [
+        cmd = ['qemu-system-x86_64'] + self.disk_args() + [
                '-m', str(self.mem),
                ] + (['-smp', str(self.smp), '-accel', 'tcg,thread=multi'] if self.smp > 1 else []) + [
                '-display', 'none', '-vga', 'std',

@@ -158,7 +158,8 @@ static void compose(char lines[NLINES][96], uint32_t colors[NLINES]) {
     ksnprintf(lines[8], 96, "Setup         %s", users_damaged() ? "the account list is damaged" : ready ? "done" : "not done yet: the first visitor sets it up");
     if (!ready) colors[8] = WARN;
     if (st.vol_on_disk)
-        ksnprintf(lines[9], 96, "Storage       C: %lu MiB free of %lu MiB (IDE disk)", (unsigned long)(st.vol_free >> 20), (unsigned long)(st.vol_total >> 20));
+        ksnprintf(lines[9], 96, "Storage       C: %lu MiB free of %lu MiB (%s disk)", (unsigned long)(st.vol_free >> 20), (unsigned long)(st.vol_total >> 20),
+                  sysdisk_bus());
     else {
         ksnprintf(lines[9], 96, "Storage       NO DISK: C: is in memory and lost at power off");
         colors[9] = WARN;
@@ -176,8 +177,8 @@ static void compose(char lines[NLINES][96], uint32_t colors[NLINES]) {
         ksnprintf(lines[13], 96, "in the web admin: Control Panel > Hardware & Power.");
         colors[12] = colors[13] = INK_2;
     } else {
-        ksnprintf(lines[12], 96, "Attach the virtual disk as IDE (not SCSI, VirtIO or SATA) on an");
-        ksnprintf(lines[13], 96, "i440fx (pc) machine, then restart. Until then nothing is kept.");
+        ksnprintf(lines[12], 96, "Attach the virtual disk as IDE or SATA (not SCSI or VirtIO Block),");
+        ksnprintf(lines[13], 96, "then restart. Until then nothing is kept.");
         colors[12] = colors[13] = WARN;
     }
 }
@@ -208,7 +209,7 @@ static void draw_text(void) {
 void srv_console_task(void *arg) {
     (void)arg;
     if (!vfs_uses_disk())
-        kprintf("[console] no IDE disk: C: is in memory and lost at power off (the screen says so)\n");
+        kprintf("[console] no disk: C: is in memory and lost at power off (the screen says so)\n");
     int text = boot_text_only();
     if (!text) draw_frame();
     int n = 0;                            // seconds

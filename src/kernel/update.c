@@ -83,8 +83,8 @@ static int write_verify(uint32_t lba, const uint8_t *src, uint32_t bytes) {
         uint32_t off = s * 512, have = bytes - off < n * 512 ? bytes - off : n * 512;
         memset(chunk, 0, n * 512);
         memcpy(chunk, src + off, have);
-        if (ata_write_sectors(lba + s, n, chunk) < 0) return -1;
-        if (ata_read_sectors(lba + s, n, back) < 0) return -2;
+        if (sysdisk_write_sectors(lba + s, n, chunk) < 0) return -1;
+        if (sysdisk_read_sectors(lba + s, n, back) < 0) return -2;
         if (memcmp(chunk, back, n * 512)) return -3;
     }
     return 0;
@@ -94,7 +94,7 @@ static int write_verify(uint32_t lba, const uint8_t *src, uint32_t bytes) {
 static const char *layout_problem(void) {
     if (!vfs_uses_disk()) return "This system is not running from a disk.";
     uint8_t mbr[512];
-    if (ata_read_sectors(0, 1, mbr) < 0) return "The disk's boot sector could not be read.";
+    if (sysdisk_read_sectors(0, 1, mbr) < 0) return "The disk's boot sector could not be read.";
     uint32_t start, pack_off;
     memcpy(&start, mbr + 446 + 8, 4);
     memcpy(&pack_off, mbr + 438, 4);
@@ -157,7 +157,7 @@ void update_cmd(cmd_ctx_t *c, int argc, char **argv) {
         // last: the boot code and where the pack is (the table stays)
         step = "the boot sector";
         uint8_t mbr[512];
-        if (ata_read_sectors(0, 1, mbr) < 0) r = -2;
+        if (sysdisk_read_sectors(0, 1, mbr) < 0) r = -2;
         else {
             memcpy(mbr, u.stage1, 438);
             memset(mbr + 8, 0, 56);                   // (the CD's El Torito table: zeros on a disk)

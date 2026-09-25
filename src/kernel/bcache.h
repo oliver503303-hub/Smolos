@@ -11,6 +11,11 @@ int  bcache_write(uint32_t lba, uint32_t count, const void *buf);
 // ata.c: a write that did not come through the cache (setup, update, grow,
 // swap) makes the cache forget those sectors
 void bcache_forget(uint32_t lba, uint32_t count);
+// v5.7: several disks (srv_bdev.c); the calls above are on the system disk
+struct bdev;
+int  bcache_read_dev(struct bdev *d, uint64_t lba, uint32_t count, void *buf);
+int  bcache_write_dev(struct bdev *d, uint64_t lba, uint32_t count, const void *buf);
+void bcache_forget_dev(int dev, uint64_t lba, uint64_t count);
 // mem.c: memory is short; give back up to n frames (no disk I/O). How many.
 uint64_t bcache_shrink(uint64_t n);
 uint64_t bcache_shrink_low(uint64_t n);    // (frames of the low zone only)

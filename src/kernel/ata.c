@@ -438,6 +438,37 @@ int ata_flush(void) {
     return r;
 }
 
+#ifdef SERVER_BUILD
+// v5.7: the disk as a block device (srv_bdev.c), "ide0". The block layer
+// flushes and tells the disk cache itself, so its writes are the plain ones.
+#include "srv_bdev.h"
+static int ide_read(bdev_t *d, uint64_t lba, uint32_t n, void *buf) {
+    (void)d;
+    return lba > 0xFFFFFFFFull ? -1 : ata_read_sectors((uint32_t)lba, n, buf);
+}
+static int ide_write(bdev_t *d, uint64_t lba, uint32_t n, const void *buf) {
+    (void)d;
+    return lba > 0xFFFFFFFFull ? -1 : ata_write((uint32_t)lba, n, buf, 0, 0);
+}
+static int ide_flush(bdev_t *d) { (void)d; return ata_flush(); }
+static const bdev_ops_t g_ide_ops = { ide_read, ide_write, ide_flush };
+static bdev_t g_ide;
+static void ata_register(void) {
+    memset(&g_ide, 0, sizeof(g_ide));
+    strncpy(g_ide.name, "ide0", sizeof(g_ide.name) - 1);
+    strncpy(g_ide.bus, "IDE", sizeof(g_ide.bus) - 1);
+    strncpy(g_ide.where, "primary master", sizeof(g_ide.where) - 1);
+    strncpy(g_ide.model, g_model, sizeof(g_ide.model) - 1);
+    g_ide.kind = BDEV_DISK;
+    g_ide.sector_size = 512;
+    g_ide.sectors = g_sectors;
+    g_ide.max_sectors = ATA_MAX_SECTORS;
+    g_ide.ops = &g_ide_ops;
+    g_ide.st = &g_st;
+    bdev_register(&g_ide);
+}
+#endif
+
 void ata_init(void) {
     g_present = 0;
     g_sectors = 0;
@@ -503,6 +534,7 @@ void ata_init(void) {
             g_model, g_sectors, g_sectors / 2048);
 #ifdef SERVER_BUILD
     ata_fast_setup(id);                     // (the other editions keep v5.5's one sector a request)
+    ata_register();                         // v5.7: one of the block devices
 #else
     (void)ata_fast_setup;
 #endif

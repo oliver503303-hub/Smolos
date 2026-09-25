@@ -205,6 +205,12 @@ void kmain(boot_info_t *bi) {
 #endif
     ata_init();
 #ifdef SERVER_BUILD
+    // v5.7: SATA disks and CD drives (srv_ahci.c), then which disk the
+    // machine started from (srv_bdev.c): IDE or SATA, it is "the disk"
+    extern void ahci_init(void);
+    extern void bdev_pick_system(const boot_info_t *bi);
+    ahci_init();
+    bdev_pick_system(bi);
     extern void bcache_init(void);
     bcache_init();                      // v5.6 Phase 6: the disk cache (srv_bcache.c), before C: is mounted
 #endif

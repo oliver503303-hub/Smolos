@@ -27,6 +27,9 @@
 // with the PIT and keyboard IRQs on (kbd_getc blocks with hlt).
 
 #include "kernel.h"
+#ifdef SERVER_BUILD
+#include "srv_bdev.h"
+#endif
 #include "vfs.h"
 #include "fat32.h"
 #include "io.h"
@@ -200,7 +203,7 @@ typedef struct {
     int      has_boot;       // SMOLKERN header at the kernel LBA
 } disk_t;
 
-// v5.5: ata_read_sectors() returns the number of sectors read, and this
+// v5.5: sysdisk_read_sectors() returns the number of sectors read, and this
 // probe took only 0 for success: Setup never saw an installed system (no
 // start from the disk with the CD left in, no Repair, no warning before
 // formatting a disk with files). The Pi-hole edition is frozen (the
@@ -212,15 +215,15 @@ typedef struct {
 #endif
 static void probe_disk(disk_t *d) {
     memset(d, 0, sizeof(*d));
-    if (!ata_present()) return;
+    if (!sysdisk_present()) return;
     d->present = 1;
-    d->sectors = ata_total_sectors();
-    strncpy(d->model, ata_model(), sizeof(d->model) - 1);
+    d->sectors = sysdisk_total_sectors();
+    strncpy(d->model, sysdisk_model(), sizeof(d->model) - 1);
     uint8_t buf[512];
-    if (d->sectors > LAY_PART1_LBA && PROBE_READ_OK(ata_read_sectors(LAY_PART1_LBA, 1, buf))) {
+    if (d->sectors > LAY_PART1_LBA && PROBE_READ_OK(sysdisk_read_sectors(LAY_PART1_LBA, 1, buf))) {
         d->has_smolfs = buf[510] == 0x55 && buf[511] == 0xAA && !memcmp(buf + 82, "FAT32   ", 8);
     }
-    if (d->sectors > LAY_KERNEL_LBA && PROBE_READ_OK(ata_read_sectors(LAY_KERNEL_LBA, 1, buf)))
+    if (d->sectors > LAY_KERNEL_LBA && PROBE_READ_OK(sysdisk_read_sectors(LAY_KERNEL_LBA, 1, buf)))
         d->has_boot = memcmp(buf, KH_MAGIC, 8) == 0;
 }
 
@@ -235,13 +238,13 @@ static int write_verify(uint32_t lba, const uint8_t *src, uint32_t bytes,
         uint32_t off = i * 512, n = bytes - off < 512 ? bytes - off : 512;
         memset(sec, 0, 512);
         memcpy(sec, src + off, n);
-        if (ata_write_sectors(lba + i, 1, sec) < 0) return -1;
+        if (sysdisk_write_sectors(lba + i, 1, sec) < 0) return -1;
         if ((i & 7) == 0 || i + 1 == sectors)
             progress_box(row, title, (int)((i + 1) * 50 / sectors));
     }
     for (uint32_t i = 0; i < sectors; i++) {
         uint32_t off = i * 512, n = bytes - off < 512 ? bytes - off : 512;
-        if (ata_read_sectors(lba + i, 1, sec) < 0) return -2;
+        if (sysdisk_read_sectors(lba + i, 1, sec) < 0) return -2;
         if (memcmp(sec, src + off, n) != 0) return -3;
         if ((i & 7) == 0 || i + 1 == sectors)
             progress_box(row, title, 50 + (int)((i + 1) * 50 / sectors));
@@ -361,7 +364,11 @@ static int screen_welcome(const disk_t *d) {
     r = para(2, r, g_cols - 4, "Welcome to Setup.", COL_TXT);
     r = para(2, r + 1, g_cols - 4,
              "This part of the Setup program prepares SmolOS to run on your computer. "
+#ifdef SERVER_BUILD
+             "It writes the boot code and the kernel to a hard disk (IDE or SATA), creates "
+#else
              "It writes the boot code and the kernel to the first IDE hard disk, creates "
+#endif
              "the " SETUP_FS " file system and copies the starter files.", COL_TXT);
     r = para(4, r + 1, g_cols - 6, "* To set up SmolOS now, press ENTER.", COL_TXT);
     r = para(4, r + 1, g_cols - 6, "* To repair an existing SmolOS installation "
@@ -374,7 +381,11 @@ static int screen_welcome(const disk_t *d) {
                   d->has_boot ? " (SmolOS is installed)" : "");
         para(2, r + 2, g_cols - 4, b, COL_DIM);
     } else {
+#ifdef SERVER_BUILD
+        para(2, r + 2, g_cols - 4, "Hard disk: none found (IDE or SATA)", COL_DIM);
+#else
         para(2, r + 2, g_cols - 4, "Hard disk: none found on the primary IDE channel", COL_DIM);
+#endif
     }
     for (;;) {
         char c = wait_key();
@@ -411,14 +422,61 @@ static int screen_license(void) {
     }
 }
 
+#ifdef SERVER_BUILD
+// v5.7: more than one hard disk (IDE and SATA): which one SmolOS goes on.
+// Up/Down moves, ENTER takes it (it becomes the system disk: probed again
+// for an installation to repair or files to warn about). One disk: no
+// question. 1 = go on, 0 = back to the welcome screen.
+static int screen_pick(disk_t *d) {
+    bdev_t *disks[BDEV_MAX];
+    int n = 0, sel = 0;
+    for (int i = 0; i < bdev_count(); i++) {
+        bdev_t *x = bdev_at(i);
+        if (x && x->kind == BDEV_DISK && x->sector_size == 512) { if (x == bdev_system()) sel = n; disks[n++] = x; }
+    }
+    if (n <= 1) return 1;
+    for (;;) {
+        screen("UP/DOWN=Choose   ENTER=Use this disk   ESC=Back");
+        int r = para(2, 3, g_cols - 4, "This computer has more than one hard disk. Choose the one to install SmolOS on. "
+                     "The others are not touched; they can be used as more volumes afterwards (Storage Manager).", COL_TXT);
+        r++;
+        for (int i = 0; i < n; i++) {
+            char b[120];
+            ksnprintf(b, sizeof(b), "%-6s %-5s %-15s %8lu MB  %s", disks[i]->name, disks[i]->bus, disks[i]->where,
+                      (unsigned long)(disks[i]->sectors / 2048), disks[i]->model);
+            if (i == sel) tx_bg(4, r + i, b, COL_HILITE_FG, COL_HILITE_BG);
+            else tx(4, r + i, b, COL_TXT);
+        }
+        char c = wait_key();
+        if (c == KEY_UP && sel > 0) sel--;
+        else if (c == KEY_DOWN && sel < n - 1) sel++;
+        else if (c == KEY_ESC) return 0;
+        else if (c == KEY_ENTER) {
+            bdev_set_system(disks[sel]);
+            probe_disk(d);
+            kprintf("[setup] installing on %s (%s %s)\n", disks[sel]->name, disks[sel]->bus, disks[sel]->where);
+            return 1;
+        }
+    }
+}
+#endif
+
 // Returns 1 to proceed on this disk, 0 to quit.
 static int screen_disk(const disk_t *d, int repair) {
     screen("ENTER=Install   ESC=Quit");
+#ifdef SERVER_BUILD
+    int r = para(2, 3, g_cols - 4,
+        "The following list shows the hard disk Setup will use and what it will do with it.", COL_TXT);
+    char b[120];
+    bdev_t *sd = bdev_system();
+    ksnprintf(b, sizeof(b), "%u MB  %s  %s %s  [%s]", d->sectors / 2048, sd ? sd->name : "?", sd ? sd->bus : "", sd ? sd->where : "", d->model);
+#else
     int r = para(2, 3, g_cols - 4,
         "The following list shows the hard disk on this computer and what Setup will do with it. "
         "SmolOS installs on the first IDE disk (primary master).", COL_TXT);
     char b[120];
     ksnprintf(b, sizeof(b), "%u MB  Disk 0  IDE primary master  [%s]", d->sectors / 2048, d->model);
+#endif
     tx_bg(4, r + 1, b, COL_HILITE_FG, COL_HILITE_BG);
     r += 3;
     if (d->has_smolfs) {
@@ -467,7 +525,7 @@ static const char *do_install(const payload_t *p, const disk_t *d, int repair) {
         // Repair keeps the partition table on the disk; only refresh the
         // 446 bytes of boot code.
         uint8_t mbr[512];
-        if (ata_read_sectors(0, 1, mbr) < 0) return "reading the master boot record failed";
+        if (sysdisk_read_sectors(0, 1, mbr) < 0) return "reading the master boot record failed";
         memcpy(mbr, p->stage1, 438);                 // code only; pack fields + table stay
         memset(mbr + 8, 0, 56);
         mbr[510] = 0x55; mbr[511] = 0xAA;
@@ -485,11 +543,11 @@ static const char *do_install(const payload_t *p, const disk_t *d, int repair) {
     if (repair) {
         // Refresh the MBR's pack fields; the rest of the MBR was just rewritten.
         uint8_t mbr[512];
-        if (ata_read_sectors(0, 1, mbr) < 0) return "reading the master boot record failed";
+        if (sysdisk_read_sectors(0, 1, mbr) < 0) return "reading the master boot record failed";
         uint32_t pack_bytes = 0; pak_image(&pack_bytes);
         uint32_t pack_off = pack_bytes ? LAY_PACK_LBA * 512u : 0;
         memcpy(mbr + 438, &pack_off, 4); memcpy(mbr + 442, &pack_bytes, 4);
-        if (ata_write_sectors(0, 1, mbr) < 0) return "writing the master boot record failed";
+        if (sysdisk_write_sectors(0, 1, mbr) < 0) return "writing the master boot record failed";
     }
     {
         uint32_t pb = 0; pak_image(&pb);
@@ -574,8 +632,14 @@ void setup_run(const boot_info_t *bi) {
         int mode = screen_welcome(&d);
         if (mode == 0) { kprintf("[setup] quit by user\n"); return; }
         if (!screen_license()) continue;
+#ifdef SERVER_BUILD
+        if (!d.present) { fatal("Setup did not find any hard disk. "
+                                "Attach a disk (IDE or SATA) and start Setup again."); return; }
+        if (!screen_pick(&d)) continue;                 // v5.7: several disks: which one
+#else
         if (!d.present) { fatal("Setup did not find any hard disk drive on the primary IDE channel. "
                                 "Attach a disk (IDE, primary master) and start Setup again."); return; }
+#endif
         uint32_t pack_bytes = 0; pak_image(&pack_bytes);
         uint32_t need = LAY_MIN_SECTORS;
         if (pack_bytes) need = LAY_PACK_LBA + (pack_bytes + 511) / 512;
