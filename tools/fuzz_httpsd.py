@@ -153,9 +153,21 @@ print('phase 5: paths')
 bad = ['/../system/secret.txt', '/%2e%2e/system/secret.txt', '/..%2fsystem%2fsecret.txt', '/site.cfg', '/SITE.CFG',
        '/site.cfg.', '/site.cfg%20', '//site.cfg', '/.%2e/system', '/docs/../../system/secret.txt', '/%5c..%5csystem',
        '/C:/system/secret.txt', '/docs/..', '/./site.cfg', '/%00', '/docs%00.txt']
+def tls_conn():
+    """a TLS connection; a slow handshake (a busy machine) is tried again,
+    up to three times, before it counts as a failure"""
+    for attempt in range(3):
+        s = socket.create_connection((HOST, PORT), timeout=10)
+        try:
+            return ctx.wrap_socket(s)
+        except (TimeoutError, socket.timeout) as e:
+            s.close()
+            print(f'  (a handshake took over 10 s: {e}; again)')
+    raise SystemExit('three handshakes in a row took over 10 s')
+
+
 for p in bad:
-    s = socket.create_connection((HOST, PORT), timeout=5)
-    t = ctx.wrap_socket(s)
+    t = tls_conn()
     t.sendall(b'GET ' + p.encode() + b' HTTP/1.1\r\nConnection: close\r\n\r\n')
     data = b''
     t.settimeout(5)

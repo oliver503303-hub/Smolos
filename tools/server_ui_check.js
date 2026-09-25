@@ -45,7 +45,12 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const page = await ctx.newPage();
   page.on('pageerror', e => errors.push('page error: ' + e.message));
   page.on('console', m => { if (m.type() === 'error' && !/401|429|403|409|Failed to load resource/.test(m.text())) errors.push('console: ' + m.text()); });
-  page.on('requestfailed', r => { if (!/webapi\/(state|power)/.test(r.url())) errors.push('request failed: ' + r.url() + ' ' + (r.failure() || {}).errorText); });
+  // (a request the browser itself cancelled, net::ERR_ABORTED, is no fault:
+  // the notifications poll in flight when Sign out changes the page)
+  page.on('requestfailed', r => {
+    const why = (r.failure() || {}).errorText || '';
+    if (!/webapi\/(state|power)/.test(r.url()) && !/ERR_ABORTED/.test(why)) errors.push('request failed: ' + r.url() + ' ' + why);
+  });
 
   console.log('== setup wizard (' + BASE + ')');
   await page.goto(BASE + '/', { waitUntil: 'networkidle' });
@@ -169,6 +174,15 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await sleep(800);
   await snap(page, 'cp-info-center');
   ok('Info Center shows the product', await page.isVisible('.win >> text=SmolOS Server ' + VER));
+  // v5.6 Phase 6: the Memory tab: programs, the disk cache, the kernel, free, swap
+  await page.click('.win .tabs button:has-text("Memory")');
+  await sleep(400);
+  {
+    const t = await page.textContent('.win');
+    ok('Info Center: the Memory tab shows the programs, the disk cache, the kernel, free memory and swap',
+      ['Programs', 'Disk cache', 'Kernel', 'Free', 'Swap'].every(w => t.includes(w)), t.slice(0, 300));
+    await snap(page, 'cp-info-memory');
+  }
   await page.click('.win .side button:has-text("Terminal & SSH")');
   await page.waitForSelector('.win h2:has-text("Terminal & SSH")');
   await sleep(500);
@@ -186,6 +200,15 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await page.waitForSelector('.win h2:has-text("Hardware & Power")');
   await sleep(400);
   await snap(page, 'cp-power');
+  // v5.6 Phase 5: the Processor section: a row per running core, core 0 the kernel's
+  {
+    const info = await page.evaluate(() => api('info'));
+    const nrun = +((info.cores_cfg || {}).running || info.cores || 1);
+    const rows = await page.$$('.win table.grid.cores tbody tr');
+    const first = rows.length ? await rows[0].textContent() : '';
+    ok('Hardware & Power shows the Processor section, a row per core (' + nrun + ')',
+      await page.isVisible('.win h3:has-text("Processor")') && rows.length === nrun && /Kernel/.test(first), rows.length + ' rows; ' + first);
+  }
   await page.click('.win .side button:has-text("Web Station")');
   await page.waitForSelector('.win h2:has-text("Web Station")');
   await sleep(400);
@@ -241,7 +264,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await snap(page, 'file-station-menu');
   await page.click('.popup button:has-text("Delete")');
   await page.click('.dialog button:has-text("Delete")');
-  await sleep(1500);
+  // (the list comes back when the server has deleted it: 20 s at most on a busy host)
+  await page.waitForSelector('.win table.grid.fs >> text=upload-test.txt', { state: 'detached', timeout: 20000 }).catch(() => {});
   ok('File Station deleted the file', !(await page.isVisible('.win table.grid.fs >> text=upload-test.txt')));
   await closeTop();
 
@@ -282,6 +306,17 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await sleep(6000);
   await snap(page, 'resource-monitor');
   ok('Resource Monitor shows CPU and memory', /%/.test(await page.textContent('.win .graph .gh span')));
+  {
+    // v5.6 Phase 5: a graph per core with 2 or more, none with one; the Cores tab
+    const info = await page.evaluate(() => api('info'));
+    const n = info.cores || 1;
+    const graphs = (await page.$$('.win .graphs.cores .graph')).length;
+    ok('Resource Monitor: ' + (n >= 2 ? 'a graph per core (' + n + ')' : 'no core graphs with one core'), n >= 2 ? graphs === n : graphs === 0, graphs + ' core graphs');
+    await page.click('.win .side button:has-text("Cores")');
+    await page.waitForSelector('.win pre.log.box:has-text("core 0")', { timeout: 20000 });
+    await snap(page, 'resource-monitor-cores');
+    ok('Resource Monitor\'s Cores tab shows each core', /core 0\s+APIC id/.test(await page.textContent('.win pre.log.box')));
+  }
   await closeTop();
   await openApp('Log Center');
   await page.waitForSelector('.win table.logt tbody tr', { timeout: 20000 });

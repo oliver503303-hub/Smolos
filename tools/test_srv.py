@@ -11,7 +11,8 @@ window there; what they print goes to the log (the `log` command).
 
 PART is one of
   programs  the C library self-test, arguments, a sieve, `cat`, every
-            kind of crash (crashme), a program that never ends and
+            kind of crash (crashme), system calls made with the direction
+            flag set (memtest std), a program that never ends and
             `kill`, `kill` during file-system calls (diskstress), eight
             programs at once, memory back after they end, who may `run`
   mem8g     the same library test and a big sieve with 8 GiB of RAM
@@ -28,13 +29,25 @@ PART is one of
   smp       the cores (v5.6): at 1, 2, 4, 8 and 12 cores, how many run
             (at most 8), `cpu`, `cpu ping`, what the sleeping cores cost
             the host, the 1-core switch (cpu.cfg) across a restart
+  mem       memory (v5.6 Phase 6): the server at 64, 96, 128 and 1024 MiB
+            of RAM with its four network programs on: which services
+            start, the free frames, what each program takes; then (at
+            1024 MiB) memtest's modes: pages on first use (stack, .bss),
+            code read-only, free() giving memory back, a heap bigger than
+            memory refused, shared code unchanged; and the disk cache (a
+            file read twice comes from the disk once). Also OUTDIR/mem.json.
+  swap      the encrypted swap file (v5.6 Phase 6): a 1 GiB disk (C: grown
+            at the first start), 96 MiB of RAM: the file is made and
+            nobody may open it; three 32 MiB programs run through it with
+            every page right; a page changed in the file ends its program;
+            no page is in the file in the clear
 
 Every part boots its own VM. SMOLOS_SMP=N runs them with N cores (the
 smp part sets its own).
 Writes OUTDIR/checks.txt; the last line reads
 "test_srv: N passed, 0 failed" when everything worked.
 """
-import hashlib, os, re, shutil, socket, subprocess, sys, tempfile, threading, time
+import hashlib, json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -193,6 +206,7 @@ def no_kernel_trouble(sh, vm, what):
     got = sh.log(200)
     bad = [l for l in (got + vm.serial()).splitlines()
            if 'KERNEL PANIC' in l or 'non-critical task' in l or 'fault inside a syscall' in l or 'double fault' in l
+           or '[net] BUG' in l
            or ('[exception]' in l and 'CS=0x8' in l)]
     ok(not bad, 'no kernel fault (%s)' % what, bad[:4])
 
@@ -264,6 +278,14 @@ def part_programs(img, out):
         how, got = sh.ended('crashme', pid, 60)
         ok(how == 'exited (7)', 'an exit code reaches the log (7)', how)
         ok('SmolOS' in sh.run('ver'), 'the serial console still answers after the crashes')
+        # v5.6 Phase 6: system calls made with the direction flag set (a
+        # program's `std`): the kernel clears it on entry, so its copies run
+        # forwards (SYS_STATS wrote below the program's buffer before)
+        pid = sh.start('memtest std')
+        how, got = sh.ended('memtest', pid, 60)
+        said = app_lines(got, 'memtest')
+        ok(how == 'exited (0)' and any('4 of 4 system calls right with DF=1' in l for l in said),
+           'memtest std: read, write, stat and stats made with DF=1 give right answers', (how, said))
 
         # a program that never ends: ps shows it, kill ends it
         pid = sh.start('crashme loop')
@@ -677,6 +699,15 @@ def part_net(img, out):
         sh.run('services ntp off')
         got = sh.run('services')
         ok('ssh' in got.lower(), 'services lists the switches', got[-400:])
+        # v5.6 Phase 4: with 2+ cores the network ran on core 1 only
+        smp = int(os.environ.get('SMOLOS_SMP', '1') or 1)
+        got = sh.run('cpu')
+        if smp >= 2:
+            m = re.search(r'network: on core 1; (\d+) moves through its gates; network code off its core: (\d+)', got)
+            ok('[net] the network runs on core 1' in vm.serial() and m and m.group(2) == '0',
+               '%d cores: the network ran on core 1 only (%s moves through its gates)' % (smp, m.group(1) if m else '?'), got)
+        else:
+            ok('network: on core 0' in got, '1 core: the network on core 0 (as v5.5)', got)
         no_kernel_trouble(sh, vm, 'net')
         sh.signout()
     finally:
@@ -808,60 +839,110 @@ def part_smp(img, out):
             if m:
                 lines.append('INFO %d cores: %s moves in %s ms' % (run, m.group(1), m.group(2)))
                 print(lines[-1], flush=True)
+            # v5.6 Phase 6: a program's page moved 1000 times while it reads
+            # it on another core (the TLB shootdown): never the old frame
+            m = re.search(r'a page moved (\d+) times while a program read it([^\n]*)', got)
+            ok(m and m.group(1) == '1000' and m.group(2).endswith(': ok') and (run == 1 or ' on core ' in m.group(2)),
+               '%d cores: a page moved 1000 times under a program%s, it never read the old frame' % (run, ' on another core' if run > 1 else ''),
+               m.group(0) if m else got)
+            if m:
+                lines.append('INFO %d cores: %s' % (run, m.group(0).strip()))
+                print(lines[-1], flush=True)
             # (signed in on the serial console, the log stays in memory: `log`)
             logged = [l for l in sh.log(200).splitlines() if 'selftest: mover' in l]
             ok(len(logged) == 18 and all(re.search(r'^\[smp\] selftest: mover \d, round \d000, on core \d$', l.strip('\r ')) for l in logged),
                'the log from every core: 18 whole lines', logged[:20])
             ok(sh.run('cpu selftest', 300).count('selftest passed') == 1, '%d cores: cpu selftest again' % run)
             got = sh.run('cpu')
+            # v5.6 Phase 4: the network's own core
+            if run > 1:
+                ok('[net] the network runs on core 1' in vm.serial() and 'network: on core 1' in got
+                   and re.search(r'network code off its core: 0\b', got) is not None,
+                   '%d cores: the network runs on core 1, nothing of it elsewhere' % run, [l for l in got.splitlines() if 'network' in l])
+                # the I/O APIC: the card's interrupts to core 1, the timer's to core 0
+                sl = vm.serial()
+                nic = re.search(r'\[ioapic\] IRQ (\d+) -> pin \d+ \((?:edge|level), active \w+\) to core 1: the network card', sl)
+                irqs = re.search(r'interrupts \(I/O APIC\): (.*)', got)
+                c1 = re.search(r'core 1((?: \d+:\d+)*)', irqs.group(1)) if irqs else None
+                c0 = re.search(r'core 0((?: \d+:\d+)*)', irqs.group(1)) if irqs else None
+                nic_on_1 = nic and c1 and re.search(r' %s:[1-9]' % nic.group(1), c1.group(1))
+                pit_on_0 = c0 and re.search(r' 0:[1-9]', c0.group(1))
+                ok('the devices\' interrupts go through it now' in sl and nic and nic_on_1 and pit_on_0,
+                   '%d cores: the I/O APIC sends the network card\'s interrupts (IRQ %s) to core 1, the timer\'s to core 0'
+                   % (run, nic.group(1) if nic else '?'), ([l for l in sl.splitlines() if '[ioapic]' in l], irqs.group(0) if irqs else got))
+            else:
+                ok('[net] the network runs' not in vm.serial() and 'network: on core 0' in got, '1 core: the network on core 0', got)
+                ok('[ioapic]' not in vm.serial() and 'interrupts: the 8259 PIC' in got, '1 core: the 8259 PIC, as v5.5', got)
+            # v5.6 Phase 5: modes and roles (the plan's table), the web admin's home
+            cfg = dict(l.strip().split('=', 1) for l in sh.run('cpu config').splitlines() if '=' in l)
+            want_web = {1: 0, 2: 1, 3: 1}.get(run, 2)
+            modes = [cfg.get('core%d_mode' % k) for k in range(run)]
+            ok(cfg.get('running') == str(run) and cfg.get('usable') == str(run) and cfg.get('reserved') == '0'
+               and modes[0] == 'kernel' and (run < 2 or (modes[1] == 'kernel' and cfg.get('net_core') == '1'))
+               and all(m == 'shared' for m in modes[2:]) and cfg.get('role_webadmind') == str(want_web),
+               '%d cores: cpu config: core 0 kernel%s, the web admin\'s home core %d' % (run, ', core 1 the network, the rest shared' if run > 1 else '', want_web),
+               {k: v for k, v in cfg.items() if k.startswith(('running', 'usable', 'reserved', 'net_core', 'core', 'role_'))})
+            homes = dict((m.group(2), int(m.group(3))) for m in re.finditer(r'^\s*(\d+)\s+(\S+)\s+(\d+)\s*$', sh.run('cpu programs'), re.M))
+            ok(homes.get('webadmind') == want_web, '%d cores: webadmind runs from core %d (its role)' % (run, want_web), homes)
             per = re.findall(r'core (\d+)\s+APIC id \d+.*busy (\d+)\.\d% since the start, (\d+) switches', got)
             ok(len(per) == run and all(int(sw) > 0 for _, _, sw in per),
                'cpu: every core counts its switches and busy time (%s)' % ', '.join('core %s %s%%' % (c, b) for c, b, _ in per), got)
             # v5.6 Phase 3: programs run on the other cores; their system
             # calls and faults are dealt with on core 0
             sh.run('cd \\')
-            pid = sh.start('primes 20000000')
+            pid = sh.start('primes 50000000')     # (long enough to be seen at work: 2-5 s)
             on, got = [], ''
             # (its first moments are system calls on core 0, clearing its
             # memory: look a few times; with one core, that core runs the
             # shell while `cpu` answers)
-            for _ in range(8 if run > 1 else 1):
+            # (Phase 7: its first seconds are mostly page faults, dealt with on
+            # core 0: look for up to about 12 s)
+            for _ in range(30 if run > 1 else 1):
                 time.sleep(0.4)
                 got = sh.run('cpu')
                 on = re.findall(r'core (\d+)\s+APIC id \d+.*now: p:primes', got)
                 if on:
                     break
             if run > 1:
-                ok(pid and on and int(on[0]) >= 1, '%d cores: a program runs on a core other than 0 (core %s)' % (run, on[0] if on else '?'), got)
+                ok(pid and on and int(on[0]) >= 1 and (run < 3 or on[0] != '1'),
+                   '%d cores: a program runs on a core other than 0%s (core %s)' % (run, ' and 1' if run >= 3 else '', on[0] if on else '?'), got)
             how, log = sh.ended('primes', pid, 300)
-            solo = [int(x) for x in re.findall(r'primes up to 20000000 in (\d+) ms', log)]
-            ok(how == 'exited (0)' and solo, '%d cores: primes 20000000 alone ends (%s ms)' % (run, solo[-1] if solo else '?'), how)
-            # several at once, each on its own core (seen in `cpu` while they run)
-            k = min(max(run - 1, 1), 3)
+            solo = [int(x) for x in re.findall(r'primes up to 50000000 in (\d+) ms', log)]
+            ok(how == 'exited (0)' and solo, '%d cores: primes 50000000 alone ends (%s ms)' % (run, solo[-1] if solo else '?'), how)
+            # several at once, each on its own core (seen in `cpu` while they run).
+            # Phase 4: from 3 cores on, core 1 is the network's and takes no programs
+            prog_cores = run - 1 if run <= 2 else run - 2
+            k = min(max(prog_cores, 1), 3)
             pids = [sh.start('primes 50000000') for _ in range(k)]
             t0 = time.time()
             seen = set()
-            for _ in range(4):
-                time.sleep(0.7)
+            # (Phase 7: while they touch their memory for the first time they
+            # wait for core 0, which answers `cpu` meanwhile: look until each
+            # was seen, at most about 15 s)
+            for i in range(24 if run > 1 else 4):
+                time.sleep(0.6)
                 seen |= set(int(x) for x in re.findall(r'core (\d+)\s+APIC id \d+.*now: p:primes', sh.run('cpu')))
+                if run > 1 and len(seen) >= k and i >= 3:
+                    break
             hows = [sh.ended('primes', p, 900)[0] for p in pids]
             wall = time.time() - t0
             log = sh.log(200)
             at = log.find("spawned 'primes' pid=%d " % pids[0]) if pids[0] else -1
             ms = [int(x) for x in re.findall(r'primes up to 50000000 in (\d+) ms', log[at:])] if at >= 0 else []
-            lines.append('INFO %d cores: primes 20M alone %s ms; %d x primes 50M at once: %s ms each, %.1f s in all; seen on cores %s'
+            lines.append('INFO %d cores: primes 50M alone %s ms; %d x primes 50M at once: %s ms each, %.1f s in all; seen on cores %s'
                          % (run, solo[-1] if solo else '?', k, ms, wall, sorted(seen)))
             print(lines[-1], flush=True)
             ok(all(pids) and all(h == 'exited (0)' for h in hows) and len(ms) == k,
                '%d cores: %d programs at once, each ends with its answer' % (run, k), (hows, ms))
             if run > 1:
-                ok(len(seen) >= k and 0 not in seen, '%d cores: the %d programs ran on %d different cores other than 0 (%s)'
-                   % (run, k, len(seen), sorted(seen)), sorted(seen))
+                ok(len(seen) >= k and 0 not in seen and (run < 3 or 1 not in seen),
+                   '%d cores: the %d programs ran on %d different cores, none on core 0%s (%s)'
+                   % (run, k, len(seen), ' or the network\'s core 1' if run >= 3 else '', sorted(seen)), sorted(seen))
             if run >= 4:
                 # more programs than cores: a core that runs dry takes over
                 # one waiting for a busy core (work stealing)
                 before = sum(int(x) for x in re.findall(r'took over (\d+)', sh.run('cpu')))
-                m = min(2 * (run - 1) + 1, 9)     # (the log shows 200 lines: about 16 a program)
+                m = min(2 * prog_cores + 1, 9)    # (the log shows 200 lines: about 16 a program)
                 pids = [sh.start('primes 20000000') for _ in range(m)]
                 hows = [sh.ended('primes', p, 900)[0] for p in pids]
                 after = sum(int(x) for x in re.findall(r'took over (\d+)', sh.run('cpu')))
@@ -870,16 +951,42 @@ def part_smp(img, out):
                 right = len(re.findall(r'1270607 primes up to 20000000', log[at:])) if at >= 0 else 0
                 ok(all(pids) and all(h == 'exited (0)' for h in hows) and right >= m and after > before,
                    '%d cores: %d programs on %d cores all end right; idle cores took over %d waiting ones'
-                   % (run, m, run - 1, after - before), (hows, right, before, after))
+                   % (run, m, prog_cores, after - before), (hows, right, before, after))
+            if run >= 4:
+                # v5.6 Phase 5: a pin applies at once, and a pinned program is not borrowed
+                cfg = dict(l.strip().split('=', 1) for l in sh.run('cpu config').splitlines() if '=' in l)
+                k = int(cfg.get('role_webadmind', '2'))           # a shared core other than the programs' core
+                pid = sh.start('primes 50000000')
+                time.sleep(0.5)
+                got = sh.run('cpu pin primes %d' % k)
+                seen, stayed = [], True
+                for _ in range(12):
+                    time.sleep(0.4)
+                    seen += re.findall(r'core (\d+)\s+APIC id \d+.*now: p:primes', sh.run('cpu'))
+                on_k = [c for c in seen if c == str(k)]
+                after = seen[seen.index(str(k)):] if on_k else []
+                ok('saved' in got and on_k and all(c == str(k) for c in after),
+                   '%d cores: cpu pin primes %d: it moves there at once and stays (seen on %s)' % (run, k, seen), (got, seen))
+                ok('saved' in sh.run('cpu pin primes off'), 'cpu pin primes off')
+                sh.run('kill %d' % pid)
+                sh.ended('primes', pid, 60)
+                bad = [sh.run(c) for c in ('cpu pin primes 0', 'cpu pin primes 1', 'cpu set reserve=1 cores=abc')]
+                ok(all('Nothing was changed' in b for b in bad), '%d cores: pins to core 0 or the network\'s core, and a bad value, change nothing' % run, bad)
+                ok('pin.' not in sh.run('type C:\\system\\cpu.cfg') and 'reserve' not in sh.run('type C:\\system\\cpu.cfg'),
+                   'cpu.cfg keeps no pin and no reserve after that')
             pid = sh.start('crashme null')
             how, log = sh.ended('crashme', pid, 60)
             where = re.findall(r'\[exception\] vec=14 \(Page fault\) err=0x\w+ on core (\d+)', log)
             ok(how == 'terminated: Page fault' and where and (int(where[-1]) >= 1 if run > 1 else where[-1] == '0'),
                '%d cores: a program that crashes on %s is ended, the system goes on' % (run, 'another core' if run > 1 else 'core 0'), (how, where))
             pid = sh.start('crashme loop')
-            time.sleep(1)
-            got = sh.run('cpu')
-            spun = re.findall(r'core (\d+)\s+APIC id \d+.*now: p:crashme', got)
+            spun = []
+            for _ in range(8 if run > 1 else 1):        # (it shares its core with the network's task at 2 cores)
+                time.sleep(0.5)
+                got = sh.run('cpu')
+                spun = re.findall(r'core (\d+)\s+APIC id \d+.*now: p:crashme', got)
+                if spun:
+                    break
             got = sh.run('kill %d' % pid)
             how, _ = sh.ended('crashme', pid, 60)
             reaped = "reaped 'crashme' pid=%d" % pid in sh.log_wait("reaped 'crashme' pid=%d" % pid, 30)
@@ -895,7 +1002,8 @@ def part_smp(img, out):
             used = (qemu_cpu_s(vm) - a) / 20 * 100
             lines.append('INFO %d cores: the idle VM used %.0f%% of a host core' % (n, used))
             print(lines[-1], flush=True)
-            ok(used < 60, '%d cores idle: the VM uses %.0f%% of a host core (sleeping cores cost little)' % (n, used))
+            ok(used < 60, '%d cores idle: the VM uses %.0f%% of a host core (sleeping cores cost little)' % (n, used),
+               '' if used < 60 else sh.run('cpu'))     # (what the cores do then)
             no_kernel_trouble(sh, vm, '%d cores' % n)
             if n == 4:
                 # the 1-core switch, and back
@@ -915,13 +1023,300 @@ def part_smp(img, out):
                 ok('[smp] 4 cores running' in vm.serial(), 'after a restart with cores=all: 4 cores again')
                 sh = Shell(t, 'Oliver', 'secret')
                 got = sh.run('cpu cores 9')
-                ok('usage' in got, 'cpu cores 9 is refused (1..8 or all)', got)
+                ok('Nothing was changed' in got and '1 to 8, or all' in got, 'cpu cores 9 is refused (1 to 8, or all)', got)
+                # v5.6 Phase 4: net=0 keeps the network on core 0 (and the cores setting stays)
+                ok('saved' in sh.run('cpu net off'), 'cpu net off (from the next start)')
+                sh.signout()
+                vm.stop()
+                vm, t, _ = boot(img, out, 'smp4', '', '', smp=4, fresh=False)
+                sl = vm.serial()
+                sh = Shell(t, 'Oliver', 'secret')
+                got = sh.run('cpu')
+                ok('[smp] 4 cores running' in sl and 'cpu.cfg: net=0, the network stays on core 0' in sl and 'network: on core 0' in got,
+                   'after a restart with net=0: 4 cores, the network on core 0', [l for l in (sl + got).splitlines() if 'net' in l][:6])
+                ok('saved' in sh.run('cpu net on'), 'cpu net on')
+                # ioapic=off: the 8259 PIC again; the network still on core 1
+                ok('saved' in sh.run('cpu ioapic off'), 'cpu ioapic off (from the next start)')
+                sh.signout()
+                vm.stop()
+                vm, t, _ = boot(img, out, 'smp4', '', '', smp=4, fresh=False)
+                sl = vm.serial()
+                sh = Shell(t, 'Oliver', 'secret')
+                got = sh.run('cpu')
+                ok('ioapic=off, the devices\' interrupts stay on the 8259 PIC' in sl and 'the network runs on core 1' in sl
+                   and 'interrupts: the 8259 PIC' in got and re.search(r'network code off its core: 0\b', got) is not None,
+                   'after a restart with ioapic=off: the 8259 PIC, the network on core 1', [l for l in (sl + got).splitlines() if 'ioapic' in l or 'network' in l or 'interrupts' in l][:6])
+                ok('saved' in sh.run('cpu ioapic on'), 'cpu ioapic on')
+                # v5.6 Phase 5: a core kept free for virtual machines
+                ok('saved' in sh.run('cpu reserve 1'), 'cpu reserve 1 (from the next start)')
+                sh.signout()
+                vm.stop()
+                vm, t, _ = boot(img, out, 'smp4', '', '', smp=4, fresh=False)
+                sh = Shell(t, 'Oliver', 'secret')
+                cfg = dict(l.strip().split('=', 1) for l in sh.run('cpu config').splitlines() if '=' in l)
+                ok(cfg.get('usable') == '3' and cfg.get('reserved') == '1' and cfg.get('core3_mode') == 'reserved' and cfg.get('role_programs') == '2',
+                   'after a restart with reserve=1: core 3 kept free, programs on core 2', cfg)
+                pids = [sh.start('primes 50000000') for _ in range(2)]
+                seen = set()
+                # (v5.6 Phase 6: a new program first spends a while on core 0
+                # getting its pages; sample until it is seen computing, 20 s at most)
+                for i in range(40):
+                    time.sleep(0.5)
+                    seen |= set(re.findall(r'core (\d+)\s+APIC id \d+.*now: p:primes', sh.run('cpu')))
+                    if seen and i >= 5:
+                        break
+                for p in pids:
+                    sh.ended('primes', p, 300)
+                ok(seen and '3' not in seen and '0' not in seen and '1' not in seen, 'the core kept free runs no programs (seen on %s)' % sorted(seen), sorted(seen))
+                ok('saved' in sh.run('cpu reserve 0'), 'cpu reserve 0')
             sh.signout()
         finally:
             vm.stop()
 
 
-PARTS = {'programs': part_programs, 'mem8g': part_mem8g, 'net': part_net, 'boot': part_boot, 'smp': part_smp}
+# ----------------------------------------------------------------------
+# mem: memory (v5.6 Phase 6; written before Phase 6 changes anything, so
+# it records how things are now: the later steps tighten its checks)
+# ----------------------------------------------------------------------
+MEM_SIZES = (64, 96, 128, 1024)
+MEM_SERVICES = (('web admin', 'listening on port 5000'), ('web admin HTTPS', 'listening on port 5001'),
+                ('SSH', 'listening on port 22'), ('file sharing', 'sharing \\\\'), ('HTTPS hosting', 'listening on port 443'))
+
+
+def info(text):
+    lines.append('INFO ' + text)
+    print(lines[-1], flush=True)
+
+
+def mem_boot(img, out, mem):
+    """a copy of the image with the four network programs on (web admin,
+    SSH, file sharing, HTTPS hosting), at `mem` MiB of RAM; (vm, tty,
+    seconds until every service listened, or 240 s went by)"""
+    name = 'mem%d' % mem
+    simg = os.path.join(out, name + '.img')
+    shutil.copy(img, simg)
+    # (big.bin: 2 MiB for the disk cache's check, mem_cache)
+    big = os.path.join(out, 'big.bin')
+    if not os.path.exists(big):
+        with open(big, 'wb') as f:
+            f.write(os.urandom(2 << 20))
+    fatput(simg, '--users', 'Oliver:secret:admin:sharepass1', 'system/services.cfg:"icmp=1\\nwebadmin=1\\nssh=1\\nsmb=1\\nhttps=1\\n"',
+           'big.bin=' + big)
+    sock = os.path.join(tempfile.mkdtemp(prefix='st'), 'ttyS0.sock')
+    port = 16680
+    vm = VM(simg, os.path.join(out, name), serial_sock=sock, mem=mem,
+            nic_spec='user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:%d-:5000' % port)
+    t0 = time.time()
+    vm.start()
+    t = Tty(sock)
+    # HTTPS starts once the random generator has had enough input: network
+    # traffic (as tools/bench_srv.py does)
+    end = time.time() + 240
+    while time.time() < end and not all(n in vm.serial() for _, n in MEM_SERVICES):
+        try:
+            urllib.request.urlopen('http://127.0.0.1:%d/webapi/state' % port, timeout=2).read()
+        except Exception:
+            pass
+        time.sleep(0.5)
+    return vm, t, time.time() - t0
+
+
+def memtest(sh, args, timeout=300):
+    """run memtest with these arguments; (how it ended, what it printed, the log)"""
+    pid = sh.start('memtest ' + args)
+    how, got = sh.ended('memtest', pid, timeout)
+    at = got.find("spawned 'memtest' pid=%d " % pid)
+    return how, app_lines(got[at:] if at >= 0 else '', 'memtest'), got
+
+
+def mem_modes(sh, res):
+    """memtest's modes as they behave now (Phase 6 step 0)"""
+    sh.run('cd \\')
+    how, said, _ = memtest(sh, 'hog 32 5')
+    ok(how == 'exited (0)' and any('every page right' in l for l in said), 'memtest hog 32: 32 MiB filled and checked for 5 s', (how, said[-3:]))
+    how, said, _ = memtest(sh, 'touch 16')
+    ok(how == 'exited (0)' and any('every page right' in l for l in said), 'memtest touch 16: a word in every page, all read back', (how, said[-2:]))
+    if said:
+        info(said[-1])
+    how, said, _ = memtest(sh, 'stack')
+    m = re.search(r'stack: (\d+) KiB of the stack used, every frame right', ' '.join(said))
+    ok(how == 'exited (0)' and m and int(m.group(1)) >= 240, 'memtest stack: %s KiB of the 256 KiB stack used and checked' % (m.group(1) if m else '?'), (how, said))
+    how, said, _ = memtest(sh, 'bss')
+    ok(how == 'exited (0)' and any('all zero at the start, the pattern came back right' in l for l in said), 'memtest bss: 1 MiB of .bss zero, then filled', (how, said))
+    how, said, got = memtest(sh, 'pastbrk', 60)
+    err = re.findall(r'\[exception\] vec=14 \(Page fault\) err=(0x\w+)', got)
+    ok(how == 'terminated: Page fault' and err and err[-1] == '0x6', 'memtest pastbrk: a write past the heap ends the program (err=%s)' % (err[-1] if err else '?'), (how, said))
+    how, said, _ = memtest(sh, 'pagebench')
+    ok(how == 'exited (0)' and any('us a page in all' in l for l in said), 'memtest pagebench (1024 pages) ends', (how, said))
+    for l in said:
+        if 'in all' in l:
+            info(l)
+            res['pagebench'] = l
+    how, said, got = memtest(sh, 'writetext', 60)
+    err = re.findall(r'\[exception\] vec=14 \(Page fault\) err=(0x\w+)', got)
+    # v5.6 Phase 6: code is the app pack's pages, read-only
+    ok(how == 'terminated: Page fault' and err and err[-1] == '0x7', 'memtest writetext: a write into its own code ends it (err=%s)' % (err[-1] if err else '?'), (how, said))
+    res['writetext'] = how
+    how, said, _ = memtest(sh, 'readtext', 60)
+    ok(how == 'exited (0)' and any('gave -1' in l for l in said) and any('the next file call works' in l for l in said),
+       'memtest readtext: read() into its own code is refused, the next file call works', (how, said))
+    info('; '.join(l for l in said if 'gave' in l) or 'memtest readtext: no read() result')
+    how, said, _ = memtest(sh, 'std', 60)
+    # (Phase 6 step 1: the kernel clears the direction flag on entry)
+    ok(how == 'exited (0)' and any('4 of 4 system calls right with DF=1' in l for l in said) and 'SmolOS' in sh.run('ver'),
+       'memtest std: system calls with DF=1 give right answers, 4 of 4 (%s)' % how, (how, said))
+    res['std'] = said
+    # hold: the free frames before, while it holds 32 MiB, after its free() (still running), after it ended
+    f0, _ = sh.free_frames()
+    pid = sh.start('memtest hold 32 8')
+    got = sh.log_wait("hold: 32 MiB in use (pid %d)" % pid, 120)
+    f1, _ = sh.free_frames()
+    got = sh.log_wait("hold: 32 MiB freed, still running", 60)
+    f2, _ = sh.free_frames()
+    how, got = sh.ended('memtest', pid, 120)
+    time.sleep(2)
+    f3, _ = sh.free_frames()
+    info('memtest hold 32: frames free before %d, holding %d, after free() while still running %d, after it ended %d' % (f0, f1, f2, f3))
+    res['hold'] = [f0, f1, f2, f3]
+    ok(how == 'exited (0)' and f1 <= f0 - 8192 and f3 >= f0 - 256, 'memtest hold 32: the 32 MiB are taken, and back when it ends', (how, f0, f1, f2, f3))
+    # v5.6 Phase 6: free() gives the memory back while the program still runs
+    ok(f2 >= f0 - 512, 'memtest hold 32: its free() gave the 32 MiB back while it still ran', (f0, f1, f2, f3))
+    got = sh.run('mem')
+    m = re.search(r'shared code: (\d+) KiB', got)
+    ok(m and int(m.group(1)) > 0 and 'every program as in the app pack' in sh.run('mem verify'),
+       'shared code: programs run from the app pack\'s own pages, and those are unchanged (mem verify)', got)
+
+
+def mem_cache(sh, res):
+    """v5.6 Phase 6: the disk cache: a file read twice is read from the disk once"""
+    def disk_read_secs():
+        m = re.search(r'read\s+\d+ commands, (\d+) sectors', sh.run('disk stats'))
+        return int(m.group(1)) if m else -1
+    got = sh.run('cache drop')
+    ok('forgot' in got, 'cache drop (an Administrator)', got)
+    rounds = []
+    for _ in range(2):
+        d0 = disk_read_secs()
+        pid = sh.start('wc C:\\big.bin')
+        how, log = sh.ended('wc', pid, 300)
+        rounds.append((how, disk_read_secs() - d0))
+    info('the disk cache: big.bin (2 MiB) read twice: %d, then %d sectors from the disk' % (rounds[0][1], rounds[1][1]))
+    res['cache_reads'] = rounds
+    ok(rounds[0][0] == 'exited (0)' and rounds[1][0] == 'exited (0)' and rounds[0][1] >= 4000 and rounds[1][1] < 100,
+       'the disk cache: the second read of a 2 MiB file comes from memory (%d sectors from the disk)' % rounds[1][1], rounds)
+    got = sh.run('cache')
+    ok('from the cache' in got, 'cache: what the cache holds and how often it helped', got)
+
+
+def part_mem(img, out):
+    res = {}
+    for mem in MEM_SIZES:
+        vm, t, secs = mem_boot(img, out, mem)
+        try:
+            sl = vm.serial()
+            up = [what for what, needle in MEM_SERVICES if needle in sl]
+            sh = Shell(t, 'Oliver', 'secret')
+            free, total = sh.free_frames()
+            progs = dict((n, int(k)) for n, k in re.findall(r'^\s*\d+\s+(\S+)\s+\S+\s+(\d+) KiB', sh.run('ps'), re.M))
+            spawn = dict((n, [int(f), int(us)]) for n, f, us in re.findall(r"spawned '(\S+)' pid=\d+ .*frames=(\d+) in (\d+) us", sl))
+            r = res[mem] = {'boot_s': round(secs, 1), 'started': up, 'free_frames': free, 'total_frames': total,
+                            'programs_kib': progs, 'spawn_frames_us': spawn}
+            info('%d MiB: %s started (%.0f s); %d of %d frames free (%.1f MiB); programs (KiB): %s; their start (frames, us): %s'
+                 % (mem, ', '.join(up) or 'nothing', secs, free, total, free / 256.0,
+                    ', '.join('%s %d' % kv for kv in sorted(progs.items())), ', '.join('%s %d %d' % (n, f, us) for n, (f, us) in sorted(spawn.items()))))
+            ok(len(up) == len(MEM_SERVICES), '%d MiB: every network service starts' % mem, [w for w, _ in MEM_SERVICES if w not in up])
+            ok(total > 0 and free > 0, '%d MiB: free answers (%d of %d frames free)' % (mem, free, total))
+            if mem == MEM_SIZES[0]:
+                # v5.6 Phase 6: memory is promised: a heap bigger than memory
+                # (and no swap here) is refused, malloc returns NULL, nothing else ends
+                sh.run('cd \\')
+                how, said, got = memtest(sh, 'hog 200', 120)
+                ok(how == 'exited (2)' and 'the heap may not grow' in got,
+                   '%d MiB: memtest hog 200 is refused (malloc returns NULL), the program ends by itself' % mem, (how, said[-2:]))
+                ok('SmolOS' in sh.run('ver'), '%d MiB: the system goes on after the refusal' % mem)
+            if mem == MEM_SIZES[-1]:
+                mem_modes(sh, r)
+                mem_cache(sh, r)
+                for c in ('disk stats', 'cpu'):
+                    for l in sh.run(c).splitlines():
+                        if l.strip():
+                            info('%s: %s' % (c, l.strip()))
+            no_kernel_trouble(sh, vm, '%d MiB' % mem)
+            sh.signout()
+        finally:
+            vm.stop()
+    with open(os.path.join(out, 'mem.json'), 'w') as f:
+        json.dump(res, f, indent=1)
+
+
+SWAP_MARK = b'SMOLMEMTESTPAGE!'       # the start of every page memtest hog fills
+
+
+def part_swap(img, out):
+    """v5.6 Phase 6: the encrypted swap file, on a 1 GiB disk (C: grown at
+    the first start) with 96 MiB of memory"""
+    simg = os.path.join(out, 'swap.img')
+    shutil.copy(img, simg)
+    fatput(simg, '--users', 'Oliver:secret:admin', 'system/services.cfg:"icmp=1\\nwebadmin=1\\n"', 'system/grow-c:"yes\\n"')
+    marks0 = open(simg, 'rb').read().count(SWAP_MARK)      # (memtest's own copy of it, in the app pack)
+    os.truncate(simg, 1 << 30)
+    sock = os.path.join(tempfile.mkdtemp(prefix='st'), 'ttyS0.sock')
+    port = 16690
+    vm = VM(simg, os.path.join(out, 'swap'), serial_sock=sock, mem=96,
+            nic_spec='user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:%d-:5000' % port)
+    vm.start()
+    t = Tty(sock)
+    try:
+        # (the key waits for the random generator: network input helps)
+        end = time.time() + 300
+        while time.time() < end and '[swap] o' not in vm.serial():
+            try:
+                urllib.request.urlopen('http://127.0.0.1:%d/webapi/state' % port, timeout=2).read()
+            except Exception:
+                pass
+            time.sleep(0.5)
+        sl = vm.serial()
+        ok('[swap] on: ' in sl, 'swap: on, in C:\\system\\swapfile, encrypted',
+           [l for l in sl.splitlines() if '[swap]' in l or '[storage]' in l])
+        sh = Shell(t, 'Oliver', 'secret')
+        sh.run('cd \\')
+        got = sh.run('type C:\\system\\swapfile') + sh.run('del C:\\system\\swapfile')
+        ok(got.lower().count('denied') == 2, 'nobody may read or delete the swap file (not even an Administrator)', got)
+        # three programs that need more than the memory: their pages go
+        # out and come back, and every page stays right
+        pids = [sh.start('memtest hog 32 30') for _ in range(3)]
+        hows = [sh.ended('memtest', pid, 900)[0] for pid in pids]
+        got = sh.run('swap')
+        m = re.search(r'pages out (\d+), back in (\d+)', got)
+        info('3 x memtest hog 32 in 96 MiB: %s; %s' % (hows, got))
+        ok(all(h == 'exited (0)' for h in hows) and m and int(m.group(1)) > 1000 and int(m.group(2)) > 100,
+           '3 x 32 MiB in 96 MiB: pages went out to the swap file and came back, every page right', (hows, got))
+        # a page changed in the file: its program ends, the other goes on
+        p1, p2 = sh.start('memtest hog 48 90'), sh.start('memtest hog 48 90')
+        out1 = 0
+        end = time.time() + 120
+        while time.time() < end and not out1:
+            time.sleep(3)
+            mm = re.search(r'^\s*%d\s+memtest\s+\d+ KiB\s+(\d+) KiB' % p1, sh.run('mem'), re.M)
+            out1 = int(mm.group(1)) if mm else 0
+        got = sh.run('swap tamper %d' % p1)
+        ok('were changed' in got, 'swap tamper: its pages in the swap file changed (a test)', (out1, got))
+        how1, log1 = sh.ended('memtest', p1, 600)
+        how2, _ = sh.ended('memtest', p2, 900)
+        ok(how1.startswith(('killed', 'exited (-9)')) and ("a page of 'memtest' pid=%d came back damaged" % p1) in log1,
+           'a page changed in the swap file is found out: its program is ended (%s)' % how1, (how1, [l for l in log1.splitlines() if '[swap]' in l][-3:]))
+        ok(how2 == 'exited (0)', 'the other program goes on, every page right (%s)' % how2)
+        no_kernel_trouble(sh, vm, 'swap')
+        sh.signout()
+    finally:
+        vm.stop()
+    marks = open(simg, 'rb').read().count(SWAP_MARK)
+    ok(marks == marks0, 'the swap file holds no page in the clear (memtest\'s mark: %d in the disk image, as before)' % marks, (marks0, marks))
+    os.remove(simg)
+
+
+PARTS = {'programs': part_programs, 'mem8g': part_mem8g, 'net': part_net, 'boot': part_boot, 'smp': part_smp, 'mem': part_mem,
+         'swap': part_swap}
 
 
 def main():

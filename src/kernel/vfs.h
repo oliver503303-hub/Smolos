@@ -98,4 +98,11 @@ int     vfs_mkdir_p(const char *path);
 
 const char *vfs_strerror(int err);
 
+#ifdef SERVER_BUILD
+#include "fat32.h"
+int vfs_swap_prepare(uint64_t bytes, fat_extent_t *ext, int max, int *n);   // v5.6 Phase 6 (srv_swap.c)
+int vfs_swap_remove(void);
+int vfs_prealloc_new(const char *canon, uint64_t bytes, fat_extent_t *ext, int max, int *n);   // VM Station's new disks (srv_vm.c)
+int vfs_vm_disk(const char *canon, int on, fat_extent_t *ext, int max, int *n);            // a running VM's disk: its runs, pinned
+#endif
 #endif

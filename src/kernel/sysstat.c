@@ -33,7 +33,16 @@ void sysstat_fill(smol_stats_t *s) {
     s->disk_read_sectors = g_disk_rd_sec; s->disk_write_sectors = g_disk_wr_sec;
     s->disk_reads = g_disk_rd; s->disk_writes = g_disk_wr;
     s->mem_total = (uint64_t)pmm_total_frames() * 4096;
-    s->mem_free = (uint64_t)pmm_free_count_frames() * 4096;
+    s->mem_free = (uint64_t)mem_available_frames() * 4096;   // v5.6 Phase 6: the disk cache counts as free
+#ifdef SERVER_BUILD
+    {
+        extern uint64_t bcache_frames(void), mm_program_frames(void), swap_total_slots(void), swap_used_slots(void);
+        s->mem_cache = bcache_frames() * 4096;
+        s->mem_programs = mm_program_frames() * 4096;
+        s->swap_total = swap_total_slots() * 4096;
+        s->swap_used = swap_used_slots() * 4096;
+    }
+#endif
     s->heap_used = kheap_used_bytes(); s->heap_total = kheap_total_bytes();
     s->vol_total = vfs_total_bytes(); s->vol_free = vfs_free_bytes();
     s->vol_on_disk = (uint32_t)vfs_uses_disk();
@@ -41,11 +50,9 @@ void sysstat_fill(smol_stats_t *s) {
     int ids[16]; const char *names[16];
     task_list_snapshot(ids, names, 16);
     for (int i = 0; i < 16 && ids[i]; i++) s->tasks++;
-    for (int i = 0; i < TCP_MAX_CONNS; i++) {
-        int cid, st; uint32_t rip, rxq, txq; uint16_t rport, lport;
-        if (tcp_info(i, &cid, &st, &rip, &rport, &lport, &rxq, &txq) == 0) s->tcp_conns++;
-    }
-    for (int i = 0; i < TCP_MAX_LISTEN; i++) { uint16_t port; int q; if (tcp_listen_info(i, &port, &q) == 0) s->tcp_listen++; }
+    int conns, listens;
+    tcp_counts(&conns, &listens);                   // v5.6 Phase 4: one visit to the network's core
+    s->tcp_conns = (uint32_t)conns; s->tcp_listen = (uint32_t)listens;
     s->ip = net_local_ip(); s->mask = net_subnet(); s->gateway = net_gateway_ip(); s->dns = net_dns_ip();
     s->addr_source = net_addr_source ? net_addr_source() : (s->ip ? 1 : 0);
     s->link_up = net_present() && net_link_up();
@@ -54,6 +61,11 @@ void sysstat_fill(smol_stats_t *s) {
     s->edition = 1;
     extern int smp_cores(void);
     s->cores = (uint32_t)smp_cores();       // v5.6
+    for (int n = 0; n < (int)s->cores && n < 8; n++) {      // v5.6 Phase 5: each core's busy time
+        uint64_t sw, busy, idle;
+        sched_core_stats(n, &sw, &busy, &idle);
+        s->core_busy[n] = busy; s->core_all[n] = busy + idle;
+    }
 #else
     s->cores = 1;
 #endif

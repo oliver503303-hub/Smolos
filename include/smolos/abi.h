@@ -99,6 +99,7 @@ enum {
     SYS_ACCOUNT     = 69,  // (SMOL_ACCT_* op, a, b, c, n) change accounts as the user the caller acts as
     SYS_STATS       = 70,  // (smol_stats_t *) counters for resource graphs
     SYS_KLOG        = 71,  // (uint64_t *pos, buf, cap) -> bytes of whole log lines from *pos on; *pos advances
+    SYS_MDISCARD    = 72,  // v5.6 (Server Edition): (va, len) page-aligned heap pages back to the system (they read as zeros again) -> pages that had memory, or -1
     SYS_MAX
 };
 
@@ -272,6 +273,13 @@ typedef struct {
     uint32_t cores;                     // v5.6: cores running (was reserved, 0 before)
     uint64_t boot_unix;                 // RTC time (local) at boot
     char     cpu[48];                   // CPU brand string
+    // v5.6 Phase 5: each core's time since the start (TSC cycles): busy
+    // (a task other than its idle task) and all; 0 for cores not running
+    uint64_t core_busy[8], core_all[8];
+    // v5.6 Phase 6 (bytes): the disk cache (counted in mem_free: it gives
+    // memory back when programs need it), the programs' own memory, the
+    // swap file and what of it is in use (0 when swap is off)
+    uint64_t mem_cache, mem_programs, swap_total, swap_used;
 } smol_stats_t;
 
 #endif

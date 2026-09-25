@@ -35,18 +35,37 @@ void pic_remap(void) {
     kprintf("[pic] remapped IRQ0..15 -> vec 32..47\n");
 }
 
+#ifdef SERVER_BUILD
+// v5.6 Phase 4: once the I/O APIC delivers the devices' interrupts
+// (srv_ioapic.c), their lines open and close there and the end of an
+// interrupt goes to this core's local APIC
+extern volatile int g_ioapic_on;
+void ioapic_unmask(uint8_t irq);
+void ioapic_mask(uint8_t irq);
+void lapic_eoi(void);
+#endif
+
 void pic_send_eoi(uint8_t irq) {
+#ifdef SERVER_BUILD
+    if (g_ioapic_on) { lapic_eoi(); return; }
+#endif
     if (irq >= 8) outb(PIC2_CMD, PIC_EOI);
     outb(PIC1_CMD, PIC_EOI);
 }
 
 void pic_mask(uint8_t irq) {
+#ifdef SERVER_BUILD
+    if (g_ioapic_on) { ioapic_mask(irq); return; }
+#endif
     uint16_t port = (irq < 8) ? PIC1_DATA : PIC2_DATA;
     if (irq >= 8) irq -= 8;
     outb(port, inb(port) | (uint8_t)(1u << irq));
 }
 
 void pic_unmask(uint8_t irq) {
+#ifdef SERVER_BUILD
+    if (g_ioapic_on) { ioapic_unmask(irq); return; }
+#endif
     uint16_t port = (irq < 8) ? PIC1_DATA : PIC2_DATA;
     if (irq >= 8) irq -= 8;
     outb(port, inb(port) & (uint8_t)~(1u << irq));

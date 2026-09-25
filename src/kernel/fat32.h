@@ -42,5 +42,9 @@ uint64_t fat_free_bytes(void);
 const char *fat_label(void);
 uint32_t fat_cluster_bytes(void);
 void     fat_cache_stats(uint32_t *hits, uint32_t *misses);
+// v5.6 Phase 6 (Server Edition): the swap file's room
+typedef struct { uint32_t lba, sectors; } fat_extent_t;
+int      fat_prealloc(fat_ent_t *e, uint32_t bytes);                         // clusters for a new, empty file, not written
+int      fat_extents(fat_ent_t *e, fat_extent_t *out, int max);              // its disk runs; how many, or -1
 
 #endif

@@ -102,6 +102,16 @@ static void compose(char lines[NLINES][96], uint32_t colors[NLINES]) {
         uint64_t dt = st.ticks - g_prev_ticks, di = st.idle_ticks - g_prev_idle;
         g_cpu = (int)(100 - (di >= dt ? 100 : di * 100 / dt));
     }
+    // v5.6 Phase 5: with 2 or more cores, the mean of all cores' use
+    static uint64_t prev_busy[8], prev_all[8];
+    if (st.cores >= 2) {
+        uint64_t b = 0, a = 0;
+        for (uint32_t k = 0; k < st.cores && k < 8; k++) {
+            if (prev_all[k] && st.core_all[k] > prev_all[k]) { b += st.core_busy[k] - prev_busy[k]; a += st.core_all[k] - prev_all[k]; }
+            prev_busy[k] = st.core_busy[k]; prev_all[k] = st.core_all[k];
+        }
+        if (a) g_cpu = (int)(b >= a ? 100 : b * 100 / a);
+    }
     g_prev_ticks = st.ticks; g_prev_idle = st.idle_ticks;
     int ready = !users_demo() && !users_damaged();
     char ip[20]; fmt_ip(st.ip, ip, sizeof(ip));
@@ -156,7 +166,11 @@ static void compose(char lines[NLINES][96], uint32_t colors[NLINES]) {
     char up[40]; uptime_str(st.ticks / 100, up, sizeof(up));
     ksnprintf(lines[10], 96, "Uptime        %s", up);
     uint64_t used = st.mem_total > st.mem_free ? st.mem_total - st.mem_free : 0;
-    ksnprintf(lines[11], 96, "CPU %3d%%      Memory %lu MiB used of %lu MiB", g_cpu, (unsigned long)(used >> 20), (unsigned long)(st.mem_total >> 20));
+    if (st.cores >= 2)                  // v5.6 Phase 5: the cores, their mean use
+        ksnprintf(lines[11], 96, "CPU %3d%%  %u cores  Memory %lu MiB used of %lu MiB", g_cpu, (unsigned)st.cores,
+                  (unsigned long)(used >> 20), (unsigned long)(st.mem_total >> 20));
+    else
+        ksnprintf(lines[11], 96, "CPU %3d%%      Memory %lu MiB used of %lu MiB", g_cpu, (unsigned long)(used >> 20), (unsigned long)(st.mem_total >> 20));
     if (st.vol_on_disk) {
         ksnprintf(lines[12], 96, "The desktop is off on this screen. An Administrator can turn it on");
         ksnprintf(lines[13], 96, "in the web admin: Control Panel > Hardware & Power.");

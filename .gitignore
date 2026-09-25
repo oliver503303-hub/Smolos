@@ -8,3 +8,6 @@ build-server/
 build-check/
 build-check-pi/
 build-p1/
+
+# VM Station tests: downloaded Alpine files (tools/test_vmstation.py)
+tools/.cache/

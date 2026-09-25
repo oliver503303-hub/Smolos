@@ -92,6 +92,9 @@ static void list_dir(arch_t *a, const char *dir) {
         if (!strcmp(de.name, ".") || !strcmp(de.name, "..")) continue;
         if (ksnprintf(child, sizeof(child), "%s/%s", strcmp(dir, "/") ? dir : "", de.name) >= (int)sizeof(child) - 1) { a->bad = 1; break; }
         if (!strcmp(child, GROW_FLAG)) continue;
+#ifdef SERVER_BUILD
+        if (!strcmp(child, "/system/swapfile")) continue;   // v5.6 Phase 6: made again by the swap once C: is up
+#endif
         if (de.is_dir) { rec_add(a, REC_DIR, child, de.mtime, 0); a->dirs++; continue; }
         if (de.size > GROW_MAX_DATA) { a->bad = 1; break; }
         uint8_t *data = rec_add(a, REC_FILE, child, de.mtime, (uint32_t)de.size);
@@ -351,4 +354,9 @@ void disk_cmd(cmd_ctx_t *c, int argc, char **argv) {
     ksnprintf(b, sizeof(b), "grow_to=%lu", (unsigned long)(ok ? (uint64_t)(disk_last - lba) * 512 : 0)); cmd_out(c, b);
     ksnprintf(b, sizeof(b), "grow_pending=%d", vfs_stat(GROW_FLAG, &st) == 0); cmd_out(c, b);
     ksnprintf(b, sizeof(b), "volume=%s", vfs_volume_name()); cmd_out(c, b);
+#ifdef SERVER_BUILD
+    char m[140];                                    // v5.6 Phase 6: how the disk is driven (ata.c)
+    ata_mode(m, sizeof(m));
+    ksnprintf(b, sizeof(b), "mode=%s", m); cmd_out(c, b);
+#endif
 }

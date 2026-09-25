@@ -21,6 +21,17 @@
 
 #include "kernel.h"
 #include "fat32.h"
+#if defined(SERVER_BUILD) && !defined(HOST_FUZZ) && !defined(HOST_TEST)
+// v5.6 Phase 6: the Server Edition reads and writes through the disk cache
+// (srv_bcache.c: write-through, so the disk gets the same writes in the
+// same order, each flushed); fat_mkfs writes the disk directly
+#include "bcache.h"
+#define DISK_READ  bcache_read
+#define DISK_WRITE bcache_write
+#else
+#define DISK_READ  ata_read_sectors
+#define DISK_WRITE ata_write_sectors
+#endif
 
 #define SEC 512
 static inline int k_tolower(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
@@ -62,14 +73,14 @@ static void cache_drop(uint32_t lba, uint32_t n) {
 static int rd_sec(uint32_t lba, uint8_t **out) {
     int i = (int)(lba % CACHE_N);
     if (C[i].valid && C[i].lba == lba) { g_cache_hits++; *out = C[i].d; return 0; }
-    if (ata_read_sectors(lba, 1, C[i].d) < 0) { C[i].valid = 0; return -1; }
+    if (DISK_READ(lba, 1, C[i].d) < 0) { C[i].valid = 0; return -1; }
     C[i].valid = 1; C[i].lba = lba; g_cache_misses++;
     *out = C[i].d;
     return 0;
 }
 static int wr_sec(uint32_t lba, const uint8_t *d) {
     int i = (int)(lba % CACHE_N);
-    if (ata_write_sectors(lba, 1, d) < 0) { C[i].valid = 0; return -1; }
+    if (DISK_WRITE(lba, 1, d) < 0) { C[i].valid = 0; return -1; }
     if (C[i].d != d) memcpy(C[i].d, d, SEC);
     C[i].valid = 1; C[i].lba = lba;
     return 0;
@@ -103,7 +114,7 @@ static int zero_cluster(uint32_t c) {
     static uint8_t z[SEC];
     memset(z, 0, SEC);
     uint32_t lba = clus_lba(c);
-    for (uint32_t k = 0; k < V.spc; k++) if (ata_write_sectors(lba + k, 1, z) < 0) return -1;
+    for (uint32_t k = 0; k < V.spc; k++) if (DISK_WRITE(lba + k, 1, z) < 0) return -1;
     cache_drop(lba, V.spc);
     return 0;
 }
@@ -596,6 +607,9 @@ int fat_mount(uint32_t part_lba, uint32_t part_sectors) {
     g_dir_gen++;
     memset(&V, 0, sizeof(V));
     cache_invalidate_all();
+#if defined(SERVER_BUILD) && !defined(HOST_FUZZ) && !defined(HOST_TEST)
+    bcache_drop_all();                    // (C: may have been made again under it: grow)
+#endif
     uint8_t *bs;
     if (rd_sec(part_lba, &bs) < 0) return -1;
     uint16_t bps; memcpy(&bps, bs + 11, 2);
@@ -721,6 +735,91 @@ int fat_create(const char *path, int is_dir, fat_ent_t *out) {
     return 0;
 }
 
+#if defined(SERVER_BUILD) && !defined(HOST_FUZZ) && !defined(HOST_TEST)
+// ----------------------------------------------------------------------
+// v5.6 Phase 6: the swap file's room (srv_swap.c through vfs.c). A new,
+// empty file e gets clusters for `bytes` without their being written (the
+// swap file is open to nobody, so what was in them before is never read):
+// the chain goes into FAT1, then FAT2, whole runs of FAT sectors at a
+// time, and only then is the directory entry updated. A power cut in
+// between leaves lost clusters and an empty file, nothing worse. 0 or -1.
+// ----------------------------------------------------------------------
+#define PRE_RUN 64                                  // FAT sectors a write
+int fat_prealloc(fat_ent_t *e, uint32_t bytes) {
+    if (!V.mounted || e->first >= 2 || e->size || (e->attr & ATTR_DIR)) return -1;
+    uint32_t need = (uint32_t)(((uint64_t)bytes + V.cs - 1) / V.cs);
+    if (!need) return 0;
+    uint32_t *cl = (uint32_t *)kmalloc((uint64_t)need * 4);
+    uint8_t *buf = (uint8_t *)kmalloc(PRE_RUN * SEC);
+    if (!cl || !buf) { kfree(cl); kfree(buf); return -1; }
+    // the free clusters, from where the last allocation ended on
+    uint32_t got = 0, start = V.next_free >= 2 && V.next_free < V.nclusters + 2 ? V.next_free : 2;
+    for (uint32_t n = 0; n < V.nclusters && got < need; n++) {
+        uint32_t c = start + n, v;
+        if (c >= V.nclusters + 2) c -= V.nclusters;
+        if (fat_get(c, &v) < 0) { kfree(cl); kfree(buf); return -1; }
+        if (v == 0) cl[got++] = c;
+    }
+    if (got < need) { kfree(cl); kfree(buf); return -1; }
+    // the chain, FAT by FAT, in runs of consecutive FAT sectors
+    for (uint32_t k = 0; k < V.nfats; k++) {
+        uint32_t base = V.fat_lba + k * V.fatsz;
+        for (uint32_t i = 0; i < need; ) {
+            uint32_t s0 = cl[i] * 4 / SEC, m = 1;
+            // the entries of this run: while the next entry's sector is within PRE_RUN of s0 and not before it
+            uint32_t j = i;
+            while (j < need && cl[j] * 4 / SEC >= s0 && cl[j] * 4 / SEC < s0 + PRE_RUN) {
+                if (cl[j] * 4 / SEC + 1 - s0 > m) m = cl[j] * 4 / SEC + 1 - s0;
+                j++;
+            }
+            if (DISK_READ(base + s0, m, buf) != (int)m) { kfree(cl); kfree(buf); return -1; }
+            for (uint32_t q = i; q < j; q++) {
+                uint32_t v = q + 1 < need ? cl[q + 1] : (EOC | 0x0FFFFFFF), old;
+                uint8_t *at = buf + (cl[q] * 4 - s0 * SEC);
+                memcpy(&old, at, 4);
+                v = (old & 0xF0000000u) | (v & 0x0FFFFFFF);
+                memcpy(at, &v, 4);
+            }
+            if (DISK_WRITE(base + s0, m, buf) != (int)m) { kfree(cl); kfree(buf); return -1; }
+            cache_drop(base + s0, m);
+            i = j;
+        }
+    }
+    e->first = cl[0];
+    e->size = bytes;
+    e->cur_clus = 0;
+    e->cur_idx = 0;
+    V.next_free = cl[need - 1] + 1;
+    if (V.free_count != 0xFFFFFFFFu) V.free_count = V.free_count > need ? V.free_count - need : 0;
+    kfree(cl);
+    kfree(buf);
+    return ent_sync(e);
+}
+
+// the disk sectors of file e as runs (lba, sectors); how many, or -1 (more
+// than max, or the chain is broken)
+int fat_extents(fat_ent_t *e, fat_extent_t *out, int max) {
+    if (!V.mounted || (e->attr & ATTR_DIR)) return -1;
+    int n = 0;
+    uint64_t left = e->size;
+    for (uint32_t c = e->first, steps = 0; left && c >= 2 && c < V.nclusters + 2; steps++) {
+        if (steps > V.nclusters) return -1;
+        uint32_t lba = clus_lba(c), secs = V.spc;
+        if (n > 0 && out[n - 1].lba + out[n - 1].sectors == lba) out[n - 1].sectors += secs;
+        else {
+            if (n >= max) return -1;
+            out[n].lba = lba; out[n].sectors = secs; n++;
+        }
+        left = left > V.cs ? left - V.cs : 0;
+        uint32_t nx;
+        if (fat_get(c, &nx) < 0) return -1;
+        if (is_eoc(nx)) break;
+        c = nx;
+    }
+    return left ? -1 : n;
+}
+#endif
+
 int fat_unlink(const char *path) {
     g_dir_gen++;
     if (!V.mounted) return -1;
@@ -790,7 +889,7 @@ int64_t fat_read(fat_ent_t *e, uint64_t off, void *buf, uint32_t n) {
             uint32_t left_in_c = (V.cs - in_c) / SEC;
             if (secs > left_in_c) secs = left_in_c;
             if (secs > 64) secs = 64;
-            if (ata_read_sectors(lba, secs, out + done) < 0) return -1;
+            if (DISK_READ(lba, secs, out + done) < 0) return -1;
             done += secs * SEC;
         } else {
             uint8_t *s;
@@ -837,7 +936,7 @@ int64_t fat_write(fat_ent_t *e, uint64_t off, const void *buf, uint32_t n) {
             uint32_t left_in_c = (V.cs - in_c) / SEC;
             if (secs > left_in_c) secs = left_in_c;
             if (secs > 64) secs = 64;
-            if (ata_write_sectors(lba, secs, in + done) < 0) break;
+            if (DISK_WRITE(lba, secs, in + done) < 0) break;
             cache_drop(lba, secs);
             done += secs * SEC;
         } else {

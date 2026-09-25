@@ -24,6 +24,33 @@ typedef struct blk { size_t size; size_t free; struct blk *next; size_t pad; } b
 static blk_t *g_head;
 static uint64_t g_brk;
 
+#ifdef SERVER_BUILD
+// v5.6 Phase 6 (Server Edition): freed memory goes back to the system. A
+// free block at the top of the heap of GIVE_TOP or more lowers the break,
+// keeping KEEP_TOP; a free block inside the heap of GIVE_MID or more gives
+// the whole pages inside it back (SYS_MDISCARD: they read as zeros when
+// used again) and is marked (pad = 1) so that is done once. Coalescing and
+// handing a block out clear the mark.
+#define GIVE_TOP (256 * 1024)
+#define KEEP_TOP (128 * 1024)
+#define GIVE_MID (256 * 1024)
+static int at_brk(const blk_t *t) { return (uint64_t)(uintptr_t)((const uint8_t *)t + BLK_HDR + t->size) == g_brk; }
+static void give_pages(blk_t *t) {
+    uint64_t lo = ((uint64_t)(uintptr_t)t + BLK_HDR + 4095) & ~4095ULL;
+    uint64_t hi = ((uint64_t)(uintptr_t)t + BLK_HDR + t->size) & ~4095ULL;
+    if (hi > lo && sys_mdiscard(lo, hi - lo) >= 0) t->pad = 1;
+}
+static void lower_break(blk_t *last) {
+    uint64_t start = (uint64_t)(uintptr_t)last + BLK_HDR;
+    uint64_t keep_end = (start + KEEP_TOP + 4095) & ~4095ULL;
+    if (keep_end >= g_brk) return;
+    uint64_t nb = sys_brk(keep_end);
+    if (nb != keep_end) return;
+    g_brk = nb;
+    last->size = keep_end - start;
+}
+#endif
+
 static blk_t *heap_grow(size_t need) {
     if (!g_brk) g_brk = sys_brk(0);
     size_t chunk = need + BLK_HDR;
@@ -34,7 +61,7 @@ static blk_t *heap_grow(size_t need) {
     if (nb < old + chunk) return 0;
     g_brk = nb;
     blk_t *b = (blk_t *)(uintptr_t)old;
-    b->size = chunk - BLK_HDR; b->free = 1; b->next = 0;
+    b->size = chunk - BLK_HDR; b->free = 1; b->next = 0; b->pad = 0;
     if (!g_head) g_head = b;
     else {
         blk_t *t = g_head;
@@ -42,7 +69,7 @@ static blk_t *heap_grow(size_t need) {
         // Adjacent to the previous last block and both free? merge.
         t->next = b;
         if (t->free && (uint8_t *)t + BLK_HDR + t->size == (uint8_t *)b) {
-            t->size += BLK_HDR + b->size; t->next = 0; b = t;
+            t->size += BLK_HDR + b->size; t->next = 0; t->pad = 0; b = t;
         }
     }
     return b;
@@ -61,9 +88,11 @@ void *malloc(size_t n) {
     if (b->size >= n + BLK_HDR + 16) {
         blk_t *rest = (blk_t *)((uint8_t *)b + BLK_HDR + n);
         rest->size = b->size - n - BLK_HDR; rest->free = 1; rest->next = b->next;
+        rest->pad = b->pad;                 // (its inside pages are still given back, if they were)
         b->size = n; b->next = rest;
     }
     b->free = 0;
+    b->pad = 0;
     return (uint8_t *)b + BLK_HDR;
 }
 void *calloc(size_t nmemb, size_t size) {
@@ -77,12 +106,24 @@ void free(void *p) {
     if (!p) return;
     blk_t *b = (blk_t *)((uint8_t *)p - BLK_HDR);
     b->free = 1;
-    for (blk_t *t = g_head; t; t = t->next)
+    blk_t *last = 0;
+    for (blk_t *t = g_head; t; t = t->next) {
         while (t->free && t->next && t->next->free &&
                (uint8_t *)t + BLK_HDR + t->size == (uint8_t *)t->next) {
             t->size += BLK_HDR + t->next->size;
             t->next = t->next->next;
+            t->pad = 0;                     // (a bigger free block: its pages go back again)
         }
+#ifdef SERVER_BUILD
+        if (t->free && !t->pad && t->size >= GIVE_MID && !(t->next == 0 && at_brk(t))) give_pages(t);
+#endif
+        last = t;
+    }
+#ifdef SERVER_BUILD
+    if (last && last->free && at_brk(last) && last->size >= GIVE_TOP) lower_break(last);
+#else
+    (void)last;
+#endif
 }
 void *realloc(void *p, size_t n) {
     if (!p) return malloc(n);

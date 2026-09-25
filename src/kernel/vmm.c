@@ -98,6 +98,39 @@ int vmm_map(uint64_t pml4_pa, uint64_t va, uint64_t pa, uint64_t flags) {
     return 0;
 }
 
+#ifdef SERVER_BUILD
+// v5.6 Phase 6 (srv_mm.c, srv_swap.c): a program's page-table entry for va,
+// to read or change with atomic operations. vmm_pte makes no table (0: the
+// tables are not there, so neither is the page); vmm_pte_make makes the
+// missing ones (0: no memory for one).
+uint64_t *vmm_pte(uint64_t pml4_pa, uint64_t va) {
+    if (!vmm_user_va_ok(va)) return 0;
+    uint64_t e = P(P(pml4_pa)[0] & ~0xFFFULL)[pdpt_idx(va)];
+    if (!(e & PTE_P) || (e & PTE_PS)) return 0;
+    e = P(e & ~0xFFFULL)[pd_idx(va)];
+    if (!(e & PTE_P) || (e & PTE_PS)) return 0;
+    return &P(e & ~0xFFFULL)[pt_idx(va)];
+}
+uint64_t *vmm_pte_make(uint64_t pml4_pa, uint64_t va) {
+    if (!vmm_user_va_ok(va)) return 0;
+    uint64_t *pdpt = P(P(pml4_pa)[0] & ~0xFFFULL);
+    uint64_t i3 = pdpt_idx(va);
+    if (!(pdpt[i3] & PTE_P)) {
+        uint64_t t = pmm_alloc_frame();
+        if (!t) return 0;
+        pdpt[i3] = t | PTE_P | PTE_RW | PTE_US;
+    }
+    uint64_t *pd = P(pdpt[i3] & ~0xFFFULL);
+    uint64_t i2 = pd_idx(va);
+    if (!(pd[i2] & PTE_P)) {
+        uint64_t t = pmm_alloc_frame();
+        if (!t) return 0;
+        pd[i2] = t | PTE_P | PTE_RW | PTE_US;
+    }
+    return &P(pd[i2] & ~0xFFFULL)[pt_idx(va)];
+}
+#endif
+
 // Physical address behind a user VA, or 0 when not present.
 uint64_t vmm_lookup(uint64_t pml4_pa, uint64_t va) {
     if (!vmm_user_va_ok(va)) return 0;
@@ -158,6 +191,12 @@ void vmm_destroy_address_space(uint64_t pml4_pa) {
                 uint64_t pte = pt[i1];
                 if ((pte & PTE_P) && !(pte & PTE_SHARED))
                     pmm_free_frame(pte & 0x000FFFFFFFFFF000ULL);
+#ifdef SERVER_BUILD
+                else if (!(pte & PTE_P) && (pte & (1ULL << 11))) {
+                    extern void swap_free_entry(uint64_t pte);
+                    swap_free_entry(pte);           // v5.6 Phase 6: a page in the swap file
+                }
+#endif
             }
             pmm_free_frame(pt_pa);
         }
