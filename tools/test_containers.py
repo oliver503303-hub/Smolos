@@ -7,20 +7,31 @@ The server runs with 4 cores (one kept free for virtual machines), 3 GiB
 of memory and -cpu EPYC (SVM with nested paging under QEMU's TCG), on a
 2 GiB disk. From its serial console, as an Administrator, the steps the web
 admin's Container Manager takes:
+  - `fetch` itself: an answer that is not 2xx, one cut short, one that
+    stalls, one bigger than max= are refused, the file there before stays
+    as it was and nothing else is left;
   - `vm containers`: the two Alpine files are missing; they are fetched
     with the server's own `fetch` program (from a small HTTP server on this
     host serving the pinned files: the Alpine mirror's own files are the
-    same ones) and then check out against the pinned SHA-256; a file with
-    other contents is refused;
+    same ones; with max= the size SmolOS knows, as the web admin does) and
+    then check out against the pinned SHA-256; a file with other contents
+    or another size is refused;
+  - `vm containers create` is refused while another VM's disk is being
+    made (the VM would have no data disk);
   - `vm containers create mem=1024 disk=1024`: the VM, its settings (the
-    second initrd) and its data disk; `vm start containers`;
+    second initrd) and its data disk; a kernel file changed after that is
+    refused when the VM starts (the SHA-256 is checked again); `vm start
+    containers`;
   - the agent on the VM's COM2 answers READY once Docker runs (the first
     start downloads Alpine's modules and Docker over the internet: the
     guest needs it), then info, a pull of nginx:alpine, a container with
     a port (port 18081 of this host is forwarded to the VM's port 8080 and
     answers with nginx's page), ps, logs, stop, rm, rmi;
+  - the web admin (tools/vm_ui_check.js): Docker and the container listed;
+    Shut down there and a start from VM Station: Docker seen again;
   - the VM stopped and started again: Docker comes from the data disk's
     cache, the image is still there;
+  - the log says who asked for what (not the container's variable);
   - the server's heap and log clean.
 Writes OUTDIR/checks.txt (PASS / FAIL / INFO lines).
 """
@@ -44,6 +55,31 @@ def serve(d):
 
         def log_message(self, *a):
             pass
+
+        def do_GET(self):
+            # answers fetch must not take for the file (HTTP/1.0: the connection ends with the handler)
+            try:
+                if self.path == '/short':             # 1000 bytes announced, 10 sent
+                    self.send_response(200)
+                    self.send_header('Content-Length', '1000')
+                    self.end_headers()
+                    self.wfile.write(b'0123456789')
+                elif self.path == '/stall':           # a little, then nothing for 20 s
+                    self.send_response(200)
+                    self.send_header('Content-Length', '100000')
+                    self.end_headers()
+                    self.wfile.write(b'x' * 100)
+                    self.wfile.flush()
+                    time.sleep(20)
+                elif self.path == '/endless':         # no length said, 2 MiB
+                    self.send_response(200)
+                    self.end_headers()
+                    for _ in range(256):
+                        self.wfile.write(b'y' * 8192)
+                else:
+                    super().do_GET()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
     srv = socketserver.ThreadingTCPServer(('0.0.0.0', P_FILES), H)
     srv.daemon_threads = True
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -132,6 +168,22 @@ def main():
              'vm containers: nothing there yet', st)
         T.ok(st.get('kernel_url', '').startswith('http://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/netboot-3.24.2/'),
              'the files come from Alpine 3.24.2\'s netboot folder', st.get('kernel_url'))
+        size = {'vmlinuz-virt': st.get('kernel_size'), 'initramfs-virt': st.get('initrd_size')}
+        T.ok(size['vmlinuz-virt'] == str(os.path.getsize(files['vmlinuz-virt'])) and size['initramfs-virt'] == str(os.path.getsize(files['initramfs-virt'])),
+             'vm containers says the sizes of the pinned files (for fetch\'s max=)', size)
+        # fetch: only a whole 2xx answer becomes the file; else what was there stays and nothing is left
+        sh.run(r'write C:\Users\Public\keep.bin OLD', 30)
+        for path, opt, why in (('no-such-file', '', 'the server answered 404'), ('short', '', 'cut short: 10 of 1000 bytes'),
+                               ('stall', ' stall=3', 'nothing for 3 s'), ('endless', ' max=100000', 'more than max=100000 bytes'),
+                               ('vmlinuz-virt', ' max=1000', 'more than max=1000 bytes')):
+            pid = sh.start(r'fetch http://10.0.2.2:%d/%s C:\Users\Public\keep.bin%s' % (P_FILES, path, opt))
+            how, lg = sh.ended('fetch', pid, 120)
+            kept = sh.run(r'type C:\Users\Public\keep.bin', 30).strip()
+            T.ok(how == 'exited (1)' and why in lg and kept == 'OLD' and 'keep.bin.part' not in sh.run(r'dir C:\Users\Public', 30),
+                 'fetch refuses /%s%s (%s): the file stays as it was, nothing else is left' % (path, opt, why), (how, kept, lg[-400:]))
+        sh.run(r'write C:\system\vms\containers\vmlinuz-virt not-a-kernel', 30)
+        st = VS.kv(sh.run('vm containers', 120))
+        T.ok(st.get('kernel') == 'bad', 'a kernel file of another size is refused (and not hashed)', st.get('kernel'))
         # a file with other contents is refused
         pid = sh.start('fetch http://10.0.2.2:%d/bad-vmlinuz C:\\system\\vms\\containers\\vmlinuz-virt' % P_FILES)
         sh.ended('fetch', pid, 300)
@@ -140,11 +192,18 @@ def main():
         got = sh.run('vm containers create mem=1024 disk=1024', 60)
         T.ok('cannot create it' in got, 'vm containers create refuses without the right files', got)
         t0 = time.time()
-        for name in ('vmlinuz-virt', 'initramfs-virt'):
-            pid = sh.start('fetch http://10.0.2.2:%d/%s C:\\system\\vms\\containers\\%s' % (P_FILES, name, name))
+        for name in ('vmlinuz-virt', 'initramfs-virt'):      # (with max=, as the web admin fetches them)
+            pid = sh.start('fetch http://10.0.2.2:%d/%s C:\\system\\vms\\containers\\%s max=%s' % (P_FILES, name, name, size[name]))
             how, _ = sh.ended('fetch', pid, 900)
         st = VS.kv(sh.run('vm containers', 120))
         T.ok(st.get('kernel') == 'ok' and st.get('initrd') == 'ok', 'fetched with the server\'s own fetch: both match the pinned SHA-256 (%.0f s)' % (time.time() - t0), st)
+        # not while another VM's disk is being made: it would get no data disk (Docker in memory)
+        got = sh.run('vm create filler mem=64 disk=256', 60)
+        got2 = sh.run('vm containers create mem=1024 disk=1024', 60)
+        T.ok('making disk 1' in got and "cannot create it now: the disk of 'filler' is being made" in got2 and VS.kv(sh.run('vm containers', 120)).get('vm') == 'no',
+             'vm containers create is refused while another VM\'s disk is being made, and makes nothing', (got, got2))
+        VS.wait_state(sh, 'filler', ('stopped',), 600)
+        sh.run('vm delete filler', 60)
         got = sh.run('vm containers create mem=1024 disk=1024', 60)
         T.ok("created 'containers'" in got, 'vm containers create (1024 MiB, a 1 GiB data disk)', got)
         s = VS.wait_state(sh, 'containers', ('stopped',), 1800)
@@ -152,6 +211,14 @@ def main():
         T.ok(s.get('disk1_mib') == '1024' and m is not None, 'its 1 GiB data disk was written with zeros (%s s)' % (m.group(1) if m else '?'), s)
         T.ok(s.get('autostart') == '1' and 'apkovl=/smolos/containers.apkovl.tar.gz' in s.get('cmdline', ''),
              'it starts with the server, with Container Manager\'s settings', s.get('cmdline'))
+        # the SHA-256 is checked again at every start: a kernel file changed since is not booted
+        pid = sh.start('fetch http://10.0.2.2:%d/bad-vmlinuz C:\\system\\vms\\containers\\vmlinuz-virt' % P_FILES)
+        sh.ended('fetch', pid, 300)
+        got = sh.run('vm start containers', 60)
+        s = VS.wait_state(sh, 'containers', ('stopped',), 300)
+        T.ok('not the ones SmolOS knows' in s.get('why', ''), 'a kernel file changed after vm containers create is refused at the start (%s)' % s.get('why'), (got, s))
+        pid = sh.start('fetch http://10.0.2.2:%d/vmlinuz-virt C:\\system\\vms\\containers\\vmlinuz-virt max=%s' % (P_FILES, size['vmlinuz-virt']))
+        sh.ended('fetch', pid, 900)
         got = sh.run('vm start containers', 60)
         T.ok("starting 'containers'" in got, 'vm start containers', got)
         ag = Agent(sh)
@@ -211,10 +278,12 @@ def main():
                 root = subprocess.run(['npm', 'root', '-g'], stdout=subprocess.PIPE, text=True).stdout.strip()
                 r = subprocess.run([node, os.path.join(HERE, 'vm_ui_check.js'), out, 'https://127.0.0.1:%d' % P_HTTPS, 'Oliver', 'secret',
                                     'containers', '--containers', 'web'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                   timeout=900, env=dict(os.environ, NODE_PATH=root))
+                                   timeout=2400, env=dict(os.environ, NODE_PATH=root))
                 open(os.path.join(out, 'ui.txt'), 'w').write(r.stdout)
-                T.ok(r.returncode == 0, 'the web admin: Container Manager lists web running, its images (%s)' % (r.stdout.strip().splitlines()[-1:] or [''])[0],
-                     [l for l in r.stdout.splitlines() if 'FAIL' in l][:5])
+                T.ok(r.returncode == 0, 'the web admin: Container Manager lists web running, its images; Docker seen again after Shut down and a start from VM Station (%s)'
+                     % (r.stdout.strip().splitlines()[-1:] or [''])[0], [l for l in r.stdout.splitlines() if 'FAIL' in l][:5])
+                ag = Agent(sh)                 # (the VM started again: its agent's channel is new)
+                ag.wait_ready(1800)
             rc, o = ag.ask('logs', ['web'], timeout=120)
             T.ok(rc == 0 and 'GET / HTTP' in o, 'logs web shows the request', o[-300:])
             rc, o = ag.ask('run', ['bad', '--privileged', '', ''], timeout=60)
@@ -243,6 +312,14 @@ def main():
         s = VS.wait_state(sh, 'containers', ('stopped',), 120)
         T.ok('shutting down' in got and s.get('state') == 'stopped' and 'turned itself off' in s.get('why', ''),
              'vm shutdown containers: its agent powers it off cleanly (%s)' % s.get('why'), (got, s.get('why')))
+        if ready:
+            lg = sh.log(3000)
+            want = ["'Oliver' made Container Manager's VM 'containers' (1024 MiB, a 1024 MiB data disk)", "'Oliver' started 'containers'",
+                    "'Oliver' asked Container Manager: pull nginx:alpine", "'Oliver' asked Container Manager: run 'web' from nginx:alpine, port 8080:80",
+                    "'Oliver' asked Container Manager: stop web", "'Oliver' asked Container Manager: rm web",
+                    "'Oliver' asked Container Manager: rmi nginx:alpine", "'Oliver' asked 'containers' to shut down"]
+            T.ok(all(w in lg for w in want) and 'SMOLOS=yes' not in lg and 'U01PTE9TPXllcw' not in lg,
+                 'the log says who asked Container Manager for what, without the container\'s variable', [w for w in want if w not in lg])
         if s.get('state') != 'stopped':
             sh.run('vm stop containers', 60)
         heap = sh.run('heap check', 60)
