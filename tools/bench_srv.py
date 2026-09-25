@@ -478,7 +478,12 @@ def main():
         if pid:
             remote('kill %d' % pid, d)
             disk_wait(pid, d, 300)
-        m = re.search(r'hops to core 0 \(system calls, faults\): \d+, (\d+) us each', con.run('cpu'))
+        try:
+            got = con.run('cpu')
+        except TimeoutError:                # (15 minutes without input sign the serial console out)
+            con = Shell(tty, 'Oliver', 'secret')
+            got = con.run('cpu')
+        m = re.search(r'hops to core 0 \(system calls, faults\): \d+, (\d+) us each', got)
         res['hop_us'] = int(m.group(1)) if m else 0
         con.signout()
 
