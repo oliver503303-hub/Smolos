@@ -66,13 +66,18 @@ typedef struct vdev {
 } vm_vdev_t;
 
 // C:\system\vms\NAME\vm.cfg (paths canonical: "/a/b")
+#define DISK_RO 1                            // diskN=PATH,ro
+#define DISK_RW 2                            // diskN=PATH,rw (else read-write only in the VM's own folder)
 typedef struct {
     uint32_t mem;                            // MiB
     char kernel[VFS_PATH_MAX], initrd[VFS_PATH_MAX], initrd2[VFS_PATH_MAX];
     char cmdline[VM_CMDLINE];
     char disk[VM_DISKS][VFS_PATH_MAX];
+    uint8_t disk_opt[VM_DISKS];              // 0, DISK_RO or DISK_RW
     int  net;                                // 1: bridged to the server's network card
     int  autostart;                          // 1: started with the server
+    uint8_t mac[6];                          // mac= (has_mac): VMs made before it have their name's
+    int  has_mac;
 } vm_cfg_t;
 
 typedef struct vm {
@@ -112,6 +117,9 @@ typedef struct vm {
     volatile int bridged;                    // frames flow (srv_vm.c, under the bridge's lock)
     vm_ring_t *rxq, *txq;                    // the wire -> the guest, the guest -> the wire
     int      tiny;                           // a built-in test guest (vm tiny), 1-based
+    uint32_t starts;                         // vm start: COM2's output begins at 0 again each time
+    char     ag_line[256];                   // a request typed for Container Manager's agent, for the log
+    int      ag_n;
 } vm_t;
 
 // srv_vm_dev.c: the devices
