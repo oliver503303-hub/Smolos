@@ -92,6 +92,19 @@ lines mixed on the serial port (`serial.c`: a piece goes out with
 interrupts off while the port takes bytes at once), and a race in `cpu
 selftest`'s page-move test on a busy host.
 
+After the release (the commits after `server-v5.6`): **VM Station** and
+**Container Manager**, read `docs/VM_STATION.md`. Virtual machines
+(64-bit Linux started directly, AMD SVM with nested paging) run on the
+cores kept free for them (`cpu set reserve=N`); their disks are files in
+`C:\system\vms\NAME\`, read and written directly while the VM runs (the
+files are pinned meanwhile); a network card bridged to the server's; a
+serial console in the web admin. Container Manager runs Docker in an
+Alpine VM it downloads and checks by SHA-256, driven by an agent on the
+VM's second serial port. Tests: `tools/test_vmstation.py` (47 checks),
+`tools/test_containers.py` (28), both by name in `run_regression.sh`
+(`vmstation`, `containers`: they need `-cpu EPYC` and time). Before any
+change there, read `HANDOFF_CHECK.md` (what to check, and how).
+
 ## Where things stood (2026-09-24, v5.5)
 
 **v5.5 is the Server Edition** (below): built overnight from the owner's

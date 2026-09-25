@@ -614,3 +614,41 @@ the new code under `#ifdef SERVER_BUILD` (or it is harmless with one core).
     read the task's home again (a pin may have changed it meanwhile).
   - Output that must stay whole (a kernel log line on the serial port)
     must not be interrupted by a task switch on the same core.
+
+## VM Station and Container Manager addendum (after server-v5.6)
+
+Read `docs/VM_STATION.md` (for users and maintainers) and
+`HANDOFF_CHECK.md`. Server Edition only, off until an Administrator
+uses it.
+
+- **The VMs** (`srv_vm.c`): the `vm` command, a task per VM that starts
+  on core 0 (memory, files, loading Linux: the boot protocol, a zero
+  page, a GDT and identity page tables), moves to its reserved core,
+  turns SVM on there and runs the guest (`vm_svm_run`: VMSAVE/VMLOAD
+  around VMRUN). Guest memory is 2 MiB pieces of the high zone
+  (`pmm_alloc_2m`), zeroed, mapped with 2 MiB nested pages; the server
+  touches it only through `vm_gp` / `vm_copy` (they check the range).
+  Every port and MSR traps except the MSRs VMLOAD/VMSAVE switch; string
+  port I/O, paging off, a triple fault stop the VM, never the server.
+- **The small PC** (`srv_vm_dev.c`): 8259 pair, 8254, two 16550s (COM1
+  the console, COM2 the agent), CMOS, kvmclock, PCI with legacy virtio
+  disks (SIZE_MAX 1 MiB, SEG_MAX 126, FLUSH) and a virtio-net card.
+  Disk requests: about 1 MiB a turn of the VM's loop (`vmdev_work`),
+  straight to the file's runs of sectors (`blk_direct`, the ATA driver,
+  no flush per write; the guest's FLUSH and the VM's stop flush).
+- **Hooks in shared files** (all Server-only): `vfs.c` (`vfs_prealloc_new`
+  for new disks, `vfs_vm_disk` pins a running VM's disk files), `mem.c`
+  (`pmm_alloc_2m`), `net.c` (the bridge: `vm_net_host_tx`, the rx
+  drain), `kernel.c` (`vm_boot`, `vm_net_poll`), `shutdown.c`
+  (`vm_stop_all`: Container Manager's agent powers its VM off first).
+- **Container Manager**: `srv_ct_ovl.h` is made by `tools/mk_ct_ovl.py`
+  (the apkovl: Alpine's settings, the start script, the agent); the
+  kernel's `vm containers` checks the two Alpine files against pinned
+  SHA-256s (`srv_sha256.c`, OpenSSH's sha2.c). The web admin's
+  `APPS.vmstation`, `vmconsole`, `containers` (`ui/apps.js`).
+- **Lessons learned**: a virtio device must say its segment limits
+  (Linux sent 1.25 MiB, refused: ext4 lost data); serve device work in
+  bounded turns or the guest stalls ("soft lockup"); OpenRC starts no
+  service from inside a runlevel it is still running; a guest's disk
+  through the FAT layer (a flush per write) is 50 times slower than
+  its sectors directly.
