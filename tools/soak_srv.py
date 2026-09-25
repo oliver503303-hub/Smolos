@@ -12,7 +12,8 @@ round:
   - a 2 MiB file up and back over SFTP and over file sharing (SMB),
     compared;
   - the web admin's /webapi/stats over HTTPS in a loop the whole time;
-  - two `memtest hog 48 20` (more than the memory: the swap file works)
+  - two `memtest hog H 20`, H half the memory (both together more than
+    the free memory: the swap file works; the end checks pages went out)
     and a `primes 5000000`, started over SSH, all must end with 0;
   - every fifth round `cpu selftest` (the cores, the TLB shootdown).
 
@@ -96,7 +97,7 @@ def main():
         while time.time() < end:
             rnd += 1
             fails = []
-            pids = [con.start('memtest hog 48 20') for _ in range(2)] + [con.start('primes 5000000')]
+            pids = [con.start('memtest hog %d 20' % max(48, mem // 2)) for _ in range(2)] + [con.start('primes 5000000')]
             rc, dt, o = B.sh("echo 'put big.bin /Users/Oliver/s.bin' | timeout 900 " + S +
                              " && echo 'get /Users/Oliver/s.bin back.bin' | timeout 900 " + S + ' && cmp big.bin back.bin', d)
             if rc:
@@ -133,6 +134,12 @@ def main():
             bad_rounds += 1
             note('FAIL kernel trouble: %s' % trouble[:5])
         note('INFO web admin stats requests answered: %d; %s' % (counts['stats'], con.run('mem').splitlines()[0]))
+        # (Phase 7: the first soak never needed the swap file: two hogs of
+        # 48 MiB fit into 128 MiB; now they do not, and pages must go out)
+        m = re.search(r'pages out (\d+)', con.run('swap'))
+        if not m or int(m.group(1)) == 0:
+            bad_rounds += 1
+            note('FAIL the swap file was never used (%s)' % (m.group(0) if m else 'no swap'))
         con.signout()
     finally:
         stop.set()
