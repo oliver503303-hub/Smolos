@@ -274,6 +274,17 @@ def main():
                 r = re.findall(r'R-([0-9a-f]{32})', con.text)
                 T.ok(w and r and w[-1] == r[-1], '1 MiB written to the disk reads back the same', (w[-1:], r[-1:]))
                 written = w[-1] if w else ''
+                T.ok("'alp': disk 1 (64 MiB): its sectors read and written directly" in sh.log(400),
+                     'the disk\'s sectors are read and written directly (not through the file system)')
+                # rough speeds of the VM's disk: 16 MiB at 8 MiB on, written with a flush, then read
+                m = con.cmd('t0=$(date +%s); dd if=/dev/zero of=/dev/vda bs=1M count=16 seek=8 conv=fsync 2>/dev/null; t1=$(date +%s); '
+                            'echo 3 > /proc/sys/vm/drop_caches; dd if=/dev/vda of=/dev/null bs=1M count=16 skip=8 2>/dev/null; t2=$(date +%s); '
+                            'echo SP-$((t1-t0))-$((t2-t1))', r'SP-(\d+)-(\d+)', 900)
+                T.lines.append('INFO the VM\'s disk: 16 MiB written in %s s, read in %s s' % (m.group(1), m.group(2)) if m else 'INFO the VM\'s disk: no speed measured')
+                print(T.lines[-1], flush=True)
+                # its disk file is pinned while it runs (vfs.c): overwriting it is refused
+                got = sh.run(r'copy C:\Users\Public\vmlinuz-virt C:\system\vms\alp\disk1.img', 60)
+                T.ok('copied' not in got, 'while the VM runs its disk file cannot be overwritten (%s)' % got.strip()[:60], got)
                 m = con.cmd('ip link set eth0 up; udhcpc -i eth0 -n -q -t 8 2>&1 | tail -2; ip -4 addr show eth0 | grep inet | sed s/^/IP-/',
                             r'IP-\s*inet (\d+\.\d+\.\d+\.\d+)', 240)
                 T.ok(m is not None and m.group(1).startswith('10.0.2.'), 'the VM got an address by DHCP through the bridge (%s)' % (m.group(1) if m else '-'), con.text[-500:])
@@ -325,8 +336,8 @@ def main():
             srv.shutdown()
     if files and written:
         # the disk file on C:, read on the host: the 1 MiB at 4 MiB is what the guest wrote
-        fs = Fat32(simg)
-        data = fs.read_file('system/vms/alp/disk1.img')
+        with open(simg, 'rb') as fh:
+            data = Fat32(fh, 6144).read_file('system/vms/alp/disk1.img')     # (C: starts at LBA 6144)
         T.ok(len(data) == 64 << 20 and hashlib.md5(data[4 << 20:5 << 20]).hexdigest() == written,
              'on the host: the disk file holds what the guest wrote, at the place it wrote it', (len(data), written))
     with open(os.path.join(out, 'checks.txt'), 'w') as f:

@@ -527,7 +527,7 @@ uint32_t    ata_total_sectors(void);
 const char *ata_model(void);
 // v5.6 Phase 6: a command carries at most ATA_MAX_SECTORS (callers split);
 // every write is followed by a flush, except ata_write_sectors_noflush
-// (swap only), which leaves the flush to ata_flush
+// (swap, and VM Station's disks), which leaves the flush to ata_flush
 #define ATA_MAX_SECTORS 128
 int         ata_read_sectors(uint32_t lba, uint32_t count, void *buf);
 int         ata_write_sectors(uint32_t lba, uint32_t count, const void *buf);

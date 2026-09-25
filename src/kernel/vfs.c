@@ -81,8 +81,19 @@ static int ci_eq(const char *a, const char *b) {
     return *a == *b;
 }
 static int swap_path(const char *canon) { return canon && ci_eq(canon, "/system/swapfile"); }
+// ---- VM Station (srv_vm.c): the disk files of running VMs. A VM reads
+// and writes their sectors itself (vfs_vm_disk gives it their runs), so
+// while it runs nobody opens them for writing, deletes or renames them:
+// their clusters must stay where they are. (Under vlock.)
+#define PINNED_MAX 16
+static char g_pinned[PINNED_MAX][VFS_PATH_MAX];
+static int pinned_path(const char *canon) {
+    for (int i = 0; canon && i < PINNED_MAX; i++) if (g_pinned[i][0] && ci_eq(g_pinned[i], canon)) return 1;
+    return 0;
+}
 #else
 #define swap_path(c) 0
+#define pinned_path(c) 0
 #endif
 
 // ---- mount ----
@@ -276,6 +287,7 @@ int vfs_open(const char *canon, int flags) {
     int a = acc(canon, want_r ? ACC_READ : ACC_LOOK);
     if (a < 0) return a;
     vlock();
+    if (want_w && pinned_path(canon)) { vunlock(); return -VFS_EBUSY; }   // (a running VM's disk)
     int h = handle_alloc();
     if (h < 0) { vunlock(); return -VFS_EMFILE; }
     handle_t *x = &g_h[h];
@@ -650,6 +662,39 @@ int vfs_prealloc_new(const char *canon, uint64_t bytes, fat_extent_t *ext, int m
             bcache_forget(ext[i].lba + d, ext[i].sectors - d < 128 ? ext[i].sectors - d : 128);
     *n = k;
     return 0;
+}
+// VM Station (srv_vm.c): a running VM's disk file. on: its runs of disk
+// sectors (at most max, covering its size) and the file pinned: nobody
+// opens it for writing until it is let go (deleting or renaming it is
+// refused anyway while the VM has it open). The disk cache forgets those
+// sectors: the VM reads and writes them itself. off: let go, and the cache
+// forgets them again. 0, or -errno (-VFS_ENOSPC: more runs than max; then
+// the VM goes through the file system, nothing pinned).
+int vfs_vm_disk(const char *canon, int on, fat_extent_t *ext, int max, int *n) {
+    if (!g_uses_disk) return -VFS_EINVAL;
+    vlock();
+    int rc = 0, k = 0;
+    if (!on) {
+        for (int i = 0; i < PINNED_MAX; i++) if (g_pinned[i][0] && ci_eq(g_pinned[i], canon)) { g_pinned[i][0] = 0; break; }
+        vunlock();
+        k = ext && n ? *n : 0;                               // (the runs it had)
+    } else {
+        fat_ent_t e;
+        int slot = -1;
+        for (int i = 0; i < PINNED_MAX && slot < 0; i++) if (!g_pinned[i][0]) slot = i;
+        if (strlen(canon) >= VFS_PATH_MAX || pinned_path(canon)) rc = -VFS_EBUSY;
+        else if (slot < 0) rc = -VFS_EMFILE;
+        else if (fat_lookup(canon, &e) != 0 || (e.attr & 0x10)) rc = -VFS_ENOENT;
+        else if ((k = fat_extents(&e, ext, max)) < 0) rc = -VFS_ENOSPC;
+        else strcpy(g_pinned[slot], canon);
+        vunlock();
+        if (rc < 0) return rc;
+        *n = k;
+    }
+    for (int i = 0; ext && i < k; i++)
+        for (uint32_t d = 0; d < ext[i].sectors; d += 128)
+            bcache_forget(ext[i].lba + d, ext[i].sectors - d < 128 ? ext[i].sectors - d : 128);
+    return rc;
 }
 // `swap off --remove`: the file goes (swap is off)
 int vfs_swap_remove(void) {

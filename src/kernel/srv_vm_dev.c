@@ -386,9 +386,13 @@ static void blk_work(vm_t *V, vm_vdev_t *d) {
                 memcpy(id, "smolos-vm-disk", 14);
                 vm_copy(V, cur->addr, id, cur->len < 20 ? cur->len : 20, 1);
                 written += cur->len;
-            } else if (type != 4) st = 2;                    // (4: FLUSH, the disk cache is write-through)
+            } else if (type != 4) st = 2;                    // (4: FLUSH, below)
             off += cur->len;
             cur = vq_desc(V, d, 0, cur->next);
+        }
+        if (type == 4 && !st) {                          // FLUSH: the direct way's writes on the disk for good
+            if (!at0) { task_hop(0); at0 = 1; }
+            if (vm_blk_flush(V, d->disk) < 0) st = 1;
         }
         uint8_t *sp = cur ? vm_gp(V, cur->addr, 1) : 0;
         if (sp) { *sp = st; written++; }

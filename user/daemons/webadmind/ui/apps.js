@@ -1278,7 +1278,9 @@ APPS.containers = {
       const s = VM_STATE[vm.state] || ['', vm.state];
       const head = h('div.bar-actions', { style: 'justify-content:flex-start;margin:0 0 12px;gap:8px;align-items:center' },
         h('span.pill' + s[0], s[1]),
-        vm.state === 'running' ? h('span.hint', CT.ready ? `Docker ${info.docker || CT.ready}${info.ip ? ' · ' + info.ip : ''}${info.free_kib ? ' · ' + fmtBytes(info.free_kib * 1024) + ' free on its disk' : ''}` : 'Starting Docker... the first start downloads it (a few minutes).') : null,
+        vm.state === 'running' ? (CT.ready === '?' && !info.docker
+          ? h('span.hint.warn', 'Docker did not start. Open the Console to see why (its first start needs the internet).')
+          : h('span.hint', CT.ready ? `Docker ${info.docker || CT.ready}${info.ip ? ' · ' + info.ip : ''}${info.free_kib ? ' · ' + fmtBytes(info.free_kib * 1024) + ' free on its disk' : ''}` : 'Starting Docker... the first start downloads it (a few minutes).')) : null,
         h('span', { style: 'flex:1' }),
         vm.state === 'stopped' ? h('button.btn.primary', { type: 'button', onclick: async () => { vmSay(await vmsh('vm start containers')); CT.ready = ''; CT.pos = -1; status(); } }, 'Start') : null,
         h('button.btn', { type: 'button', onclick: () => openApp('vmconsole', 'containers') }, 'Console'),

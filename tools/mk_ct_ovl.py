@@ -57,8 +57,19 @@ else say "Docker could NOT be installed (no internet?)"; fi
 # and the agent come once the start is over
 (
     for i in $(seq 1 300); do pgrep -x openrc >/dev/null || break; sleep 1; done
-    rc-service docker start >/dev/null 2>&1
-    for i in $(seq 1 900); do docker info >/dev/null 2>&1 && break; sleep 1; done
+    # (dockerd gives up when its containerd is slow to read its state from
+    # the disk: a later try finds that in memory)
+    for try in 1 2 3; do
+        rc-service docker start >/dev/null 2>&1
+        for i in $(seq 1 600); do
+            docker info >/dev/null 2>&1 && break
+            rc-service docker status >/dev/null 2>&1 || break
+            sleep 1
+        done
+        docker info >/dev/null 2>&1 && break
+        say "Docker did not start (try $try): $(tail -n 1 /var/log/docker.log 2>/dev/null)"
+        rc-service docker stop >/dev/null 2>&1; rc-service docker zap >/dev/null 2>&1; sleep 5
+    done
     if docker info >/dev/null 2>&1; then
         say "Docker runs"
         # images without Docker Hub: a `docker save` file set as the VM's disk 2

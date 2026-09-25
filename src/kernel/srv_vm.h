@@ -41,10 +41,14 @@ typedef struct {                             // a 16550
 
 typedef struct { volatile uint32_t w, r; uint16_t len[VM_NRING]; uint8_t buf[VM_NRING][1536]; } vm_ring_t;
 
+#define VM_RUNS     64                      // runs of disk sectors a disk file may have for the direct way
 typedef struct vm_disk {
     int      h;                              // vfs handle (-1: none)
     uint64_t size;                           // bytes
     int      ro;
+    int      nrun;                           // >0: its sectors read and written directly (vfs_vm_disk)
+    fat_extent_t run[VM_RUNS];
+    char     path[VFS_PATH_MAX];             // the file pinned (let go at the stop)
 } vm_disk_t;
 
 typedef struct vdev {
@@ -130,5 +134,6 @@ void     vm_stop_why(vm_t *V, const char *why);
 void     vm_uart_put(vm_uart_t *u, char c);
 // srv_vm.c: disk I/O between a disk file and guest memory, on core 0
 void     vm_blk_io(vm_t *V, int disk, int write, uint64_t off, uint64_t gpa, uint32_t len, int *err);   // (the caller is on core 0)
+int      vm_blk_flush(vm_t *V, int disk);    // the guest's FLUSH: 0, or -1 (on core 0)
 void     vm_net_kick(vm_t *V);               // frames wait in V->txq
 #endif

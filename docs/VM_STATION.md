@@ -20,6 +20,8 @@ do nothing until an Administrator uses them.
 - **Disk space on C:.** A VM's disks are files in `C:\system\vms\NAME\`,
   up to 4095 MiB each (FAT32 keeps files under 4 GiB). A new disk is
   written with zeros first, so a VM never sees what deleted files left.
+  While a VM runs, its disk files cannot be changed, deleted or renamed
+  from the server.
 
 ## VM Station
 
@@ -71,6 +73,8 @@ default) that starts with the server, and starts it.
 The VM's first start downloads Alpine's kernel modules and Docker (about
 80 MB) over the internet and formats the data disk; later starts take
 Docker from the data disk. Images and containers live on the data disk.
+If Docker does not start (no internet on the first start, for example),
+Container Manager says so; its Console shows why.
 When Docker runs, Container Manager lists containers and images, pulls an
 image, runs a container with one port and one variable (it starts again
 with the VM until you stop it), stops, starts and removes containers,
@@ -95,8 +99,17 @@ limits on memory or CPU per container.
   zeroed, mapped with 2 MiB nested pages. The server touches it only
   through `vm_gp` / `vm_copy`, which check every address against it.
 - The VM's task starts on core 0 (memory, files, loading), moves to its
-  core, turns SVM on there and runs the guest; a disk request moves it to
-  core 0 for the file and back.
+  core, turns SVM on there and runs the guest; disk requests move it to
+  core 0 for the file and back, about 1 MiB of data a visit (the rest at
+  the next turns of the VM's loop, so the guest keeps running). The disks
+  offer at most 1 MiB a segment and 126 segments a request.
+- A disk file in at most 64 runs of sectors (a disk VM Station made is
+  one or a few) is read and written directly (`blk_direct`: the ATA
+  driver, no flush after each write; the guest's FLUSH flushes, and so
+  does the VM's stop). Meanwhile the file is pinned (`vfs_vm_disk` in
+  `vfs.c`): nobody opens it for writing (deleting or renaming an open file
+  is refused anyway), and the disk cache forgets what the VM writes. Other
+  files go through the file system, which flushes every write (slow).
 - The bridge: two rings a VM; the network task (on the network's core)
   sends the VM's frames on by MAC address and gives it the frames for it
   (`vm_net_poll`, `vm_net_from_wire`, `vm_net_host_tx`, one lock).

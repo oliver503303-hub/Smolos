@@ -33,6 +33,7 @@
 #include "vfs.h"
 #include "net.h"
 #include "srv_vm.h"
+#include "bcache.h"
 
 extern int      smp_cores(void);
 extern void     smp_kick(int core);
@@ -618,10 +619,46 @@ static void run(vm_t *V) {
 
 // ---------------------------------------------------------------- disks
 // (on core 0: blk_notify moved there) one segment of a request
+// The direct way (d->nrun): the file's runs of sectors (vfs_vm_disk), at
+// most 128 sectors a command and never across a 2 MiB piece of guest RAM.
+// Writes go without their flush (the guest's FLUSH does it, vm_blk_flush)
+// and the disk cache forgets those sectors. -1 on an error.
+static int blk_direct(vm_t *V, vm_disk_t *d, int write, uint64_t off, uint64_t gpa, uint32_t len) {
+    uint64_t s = off / 512, base = 0;
+    int i = 0;
+    while (len) {
+        while (i < d->nrun && s >= base + d->run[i].sectors) { base += d->run[i].sectors; i++; }
+        if (i >= d->nrun) return -1;
+        uint32_t in_run = (uint32_t)(s - base), k = d->run[i].sectors - in_run;
+        uint64_t o = gpa & (VM_CHUNK - 1);
+        uint32_t kc = (uint32_t)((VM_CHUNK - o) / 512);  // (gpa is sector-aligned: at least 1)
+        if (k > kc) k = kc;
+        if (k > len / 512) k = len / 512;
+        if (k > ATA_MAX_SECTORS) k = ATA_MAX_SECTORS;
+        uint32_t lba = d->run[i].lba + in_run;
+        void *p = (uint8_t *)pmm_p2v(V->chunk[gpa / VM_CHUNK]) + o;
+        if (write) {
+            if (ata_write_sectors_noflush(lba, k, p) < 0) return -1;
+            bcache_forget(lba, k);
+        } else if (ata_read_sectors(lba, k, p) < 0) return -1;
+        s += k; gpa += (uint64_t)k * 512; len -= k * 512;
+    }
+    return 0;
+}
+// the guest's FLUSH (on core 0): the direct way's writes on the disk for good
+int vm_blk_flush(vm_t *V, int disk) {
+    if (cpu_id() != 0) return -1;
+    return V->disk[disk].nrun && ata_flush() < 0 ? -1 : 0;
+}
+
 void vm_blk_io(vm_t *V, int disk, int write, uint64_t off, uint64_t gpa, uint32_t len, int *err) {
     vm_disk_t *d = &V->disk[disk];
     *err = 0;
     if (d->h < 0 || !vm_ram_ok(V, gpa, len) || cpu_id() != 0) { *err = 1; return; }
+    if (d->nrun && !(off & 511) && !(len & 511) && !(gpa & 511)) {
+        if (!len || blk_direct(V, d, write, off, gpa, len) < 0) *err = 1;
+        return;
+    }
     if (vfs_lseek(d->h, (int64_t)off, VFS_SEEK_SET) < 0) *err = 1;
     while (!*err && len) {
         uint64_t o = gpa & (VM_CHUNK - 1), k = VM_CHUNK - o < len ? VM_CHUNK - o : len;
@@ -728,13 +765,23 @@ static const char *prepare(vm_t *V, char *m, int cap) {
     if (V->tiny) load_tiny(V);
     else if ((err = load_linux(V, m, cap))) return err;
     for (int k = 0; k < VM_DISKS; k++) {
-        V->disk[k].h = -1; V->disk[k].size = 0; V->disk[k].ro = 0;
+        V->disk[k].h = -1; V->disk[k].size = 0; V->disk[k].ro = 0; V->disk[k].nrun = 0;
         if (V->tiny || !V->cfg.disk[k][0]) continue;
         int h = vfs_open(V->cfg.disk[k], VFS_O_RDWR);
         int64_t sz = h >= 0 ? file_size(h) : -1;
         if (sz < 512) { if (h >= 0) vfs_close(h); return k == 0 ? "cannot open disk 1" : k == 1 ? "cannot open disk 2" : "cannot open disk 3"; }
         V->disk[k].h = h;
         V->disk[k].size = (uint64_t)sz & ~511ull;
+        // its sectors read and written directly when the file lies in at
+        // most VM_RUNS runs: through the file system every write was
+        // flushed on its own and the guest's disk ran at about 0.15 MB/s.
+        // The file is pinned meanwhile (vfs.c); else the file system way
+        int n = 0;
+        strncpy(V->disk[k].path, V->cfg.disk[k], VFS_PATH_MAX - 1);
+        V->disk[k].path[VFS_PATH_MAX - 1] = 0;
+        if (vfs_vm_disk(V->disk[k].path, 1, V->disk[k].run, VM_RUNS, &n) == 0) V->disk[k].nrun = n;
+        kprintf("[vm] '%s': disk %d (%lu MiB): %s\n", V->name, k + 1, (unsigned long)(V->disk[k].size >> 20),
+                V->disk[k].nrun ? "its sectors read and written directly" : "through the file system (the file is in too many pieces)");
     }
     V->net = !V->tiny && V->cfg.net;
     if (V->net) {
@@ -751,7 +798,15 @@ static const char *prepare(vm_t *V, char *m, int cap) {
 
 static void release(vm_t *V) {
     bridge(V, 0);                                       // the network core leaves its rings alone from here
-    for (int k = 0; k < VM_DISKS; k++) { if (V->disk[k].h >= 0) vfs_close(V->disk[k].h); V->disk[k].h = -1; }
+    for (int k = 0; k < VM_DISKS; k++) {
+        if (V->disk[k].nrun) {                          // (on core 0) what it wrote directly, on the disk for good
+            if (ata_flush() < 0) kprintf("[vm] '%s': disk %d: the flush failed\n", V->name, k + 1);
+            vfs_vm_disk(V->disk[k].path, 0, V->disk[k].run, VM_RUNS, &V->disk[k].nrun);
+            V->disk[k].nrun = 0;
+        }
+        if (V->disk[k].h >= 0) vfs_close(V->disk[k].h);
+        V->disk[k].h = -1;
+    }
     if (V->rxq) kfree(V->rxq);
     if (V->txq) kfree(V->txq);
     V->rxq = V->txq = 0;
