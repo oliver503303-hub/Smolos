@@ -561,3 +561,56 @@ answers, the plan, and a status table saying what differs from it).
   out.
 - **The owner decides the order of work.** **Work only on the Server Edition**: never on the Pi-hole edition (the owner, 2026-09-24: "Never do the pihole, forget about it") nor on the Desktop Edition (frozen at v5.5 the same day); no
   item-5 drivers unless asked.
+
+## server-v5.6 addendum — several cores, memory (Server Edition only)
+
+Read `versions/server-v5.6/changes.md`, `docs/SERVER_V56_PLAN.md` (the
+phases with their measurements) and `STABILITY.md` ("v5.6 — more than one
+core": what may run where, the lock order, the hop). The Desktop Edition
+stays at v5.5 and the Pi-hole edition at pihole-v2.0; shared files carry
+the new code under `#ifdef SERVER_BUILD` (or it is harmless with one core).
+
+- **Cores** (`srv_smp.c`, `ap_boot.asm`): the MADT, up to 8 cores, a TSS
+  per core (`cpu_id()` reads it back with STR), the local APIC timer on a
+  core only while it has work, wake-up IPIs (`smp_kick`), the TLB
+  shootdown (`smp_tlb_shootdown`, callers take turns), `cpu`, `cpu ping`,
+  `cpu selftest`. `srv_ioapic.c`: the I/O APIC (the card's interrupts to
+  the network's core). `srv_cpu.c`: core modes (kernel, shared, reserved)
+  and roles, `C:\system\cpu.cfg`, `cpu set`, `cpu pin`.
+- **The scheduler** (`task.c`): one run queue over all cores under
+  `g_sched` (a ticket spinlock), per-core idle tasks, `task_hop(core)`
+  (the running task continues on that core), homes (`t->home`) and moves
+  (`t->want`), borrowing by idle cores (`stealable`, `pick_next`), pins.
+  A program's system call hops to core 0 and back (`isr.c`, `syscall.c`);
+  a socket call to the network's core (`net_own.h`: `NET_GATE`).
+- **Locks** (`spinlock.h`): ticket locks with owner checks and
+  `spin_held_here()`; the kernel log, the heap, the page allocator and the
+  random numbers are safe from any core (host tests under ThreadSanitizer:
+  `tools/test_spinlock.c`, `tools/test_klog_mt.c`).
+- **Memory** (Phase 6): `srv_bcache.c` (the disk cache below `fat32.c`:
+  write-through, 4 KiB blocks, CLOCK eviction, given back on pressure),
+  `srv_mm.c` + `mm.h` (regions, pages on first use with fault-around,
+  `proc_user_prepare` pointer checks that pin, commit, `mm_discard`),
+  `srv_swap.c` (the encrypted swap file: ChaCha20 + Poly1305 from
+  `lib/crypto/openssh`, unchanged; the pager), `srv_mem.c` (`memory.cfg`,
+  `mem`, `swap`, `cache`), `pak.c` (shared code: the app pack on page
+  boundaries), `proc_int.h` (`struct proc`). `mem.c`: zones with marks
+  (reserve, low, high, cache floor), `pmm_alloc_frame_cache`, pressure.
+- **Build**: the Server build writes `.d` files (`-MMD -MP`): a changed
+  header rebuilds what includes it (a stale object once disagreed about a
+  struct's size). `kernel.bin` is LZ4 (`scripts/lz4k.py`), stage2
+  unpacks it.
+- **Tests**: `SMP=N tools/run_regression.sh OUT` (every VM with N cores);
+  suites `srvsmp` (1/2/4/8/12 cores), `srvmem`, `srvswap`; `tools/bench_srv.py`,
+  `tools/soak_srv.py`.
+- **Lessons learned in the release runs**:
+  - A header change must rebuild what includes it: a struct grew and
+    stale objects disagreed about its size (a heap overflow). The Server
+    build writes `.d` files now; the desktop build still needs `make clean`.
+  - Programs touching new memory spend most of their time waiting for
+    core 0 (their page faults). A test that looks at "which core runs
+    what" must look over the whole run, not a few times at the start.
+  - Anything that decides where a task goes back to after core 0 must
+    read the task's home again (a pin may have changed it meanwhile).
+  - Output that must stay whole (a kernel log line on the serial port)
+    must not be interrupted by a task switch on the same core.

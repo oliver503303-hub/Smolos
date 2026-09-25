@@ -20,6 +20,7 @@
 // the net kernel task.
 
 #include "kernel.h"
+#include "net_own.h"
 #include "net.h"
 #include "io.h"
 
@@ -423,10 +424,25 @@ void net_irq_handler(void) {
     // ISR clears on read; just record the pending bit.
     (void)vio_inb(VIO_ISR);
     g_isr_pending = 1;
+    net_kick();                         // v5.6 Phase 4: the net task on its own core
 }
+
+// v5.6 Phase 4: the net task (kernel.c) and what wakes it. On the
+// network's own core it naps between rounds; the card's interrupt (on any
+// core) and a packet sent to this machine itself wake it at once.
+static task_t *g_net_task;
+static volatile int g_net_work;
+void net_set_task(task_t *t) { g_net_task = t; }
+void net_kick(void) {
+    if (!net_core() || !g_net_task) return;
+    __atomic_store_n(&g_net_work, 1, __ATOMIC_RELEASE);
+    task_wake(g_net_task);
+}
+void net_wait(uint32_t ms) { task_nap_until(&g_net_work, ms); }
 
 void net_poll(void) {
     if (!g_present) return;
+    NET_OWNED();
     if (g_isr_pending) {
         g_isr_pending = 0;
     }

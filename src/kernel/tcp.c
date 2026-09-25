@@ -16,6 +16,7 @@
 // virtio driver only touches its rings there.
 
 #include "kernel.h"
+#include "net_own.h"          // v5.6 Phase 4: the gates to the network's core
 #ifndef HOST_FUZZ
 #include "io.h"
 #endif
@@ -258,6 +259,7 @@ static void parse_mss(conn_t *c, const uint8_t *opt, uint32_t olen) {
 }
 
 int tcp_rx(uint32_t src_ip, const uint8_t *seg, uint32_t len) {
+    NET_OWNED();
     if (len < 20) return 1;
     const tcp_hdr_t *h = (const tcp_hdr_t *)seg;
     uint32_t hl = (uint32_t)(h->off >> 4) * 4;
@@ -424,6 +426,7 @@ int tcp_rx(uint32_t src_ip, const uint8_t *seg, uint32_t len) {
 
 // ---------------------------------------------------------------- timers
 void tcp_tick(void) {
+    NET_OWNED();
     uint64_t irq = irq_save_cli();
     uint64_t now = pit_ticks();
     for (int i = 0; i < TCP_MAX_CONNS; i++) {
@@ -475,6 +478,7 @@ static listener_t *listener_of(int lid, int *slot) {
 }
 
 int tcp_listen(uint16_t port, int backlog) {
+    NET_GATE(int, tcp_listen(port, backlog));
     if (port == 0) return -TCP_EINVAL;
     uint64_t irq = irq_save_cli();
     if (find_listener(port)) { irq_restore(irq); return -TCP_EADDRINUSE; }
@@ -491,6 +495,7 @@ int tcp_listen(uint16_t port, int backlog) {
 }
 
 void tcp_listen_close(int lid) {
+    NET_GATE_V(tcp_listen_close(lid));
     uint64_t irq = irq_save_cli();
     int slot;
     listener_t *l = listener_of(lid, &slot);
@@ -511,6 +516,7 @@ void tcp_listen_close(int lid) {
 }
 
 int tcp_accept(int lid, int block) {
+    NET_GATE(int, tcp_accept(lid, block));
     uint64_t irq = irq_save_cli();
     for (;;) {
         int slot;
@@ -528,6 +534,7 @@ int tcp_accept(int lid, int block) {
 }
 
 int tcp_connect(uint32_t ip, uint16_t port, int block) {
+    NET_GATE(int, tcp_connect(ip, port, block));
     if (!ip || !port) return -TCP_EINVAL;
     if (!net_local_ip()) return -TCP_ENETDOWN;
     uint64_t irq = irq_save_cli();
@@ -564,6 +571,7 @@ int tcp_wait_connected(int cid) {
 }
 
 int tcp_send(int cid, const void *buf, uint32_t n, int block) {
+    NET_GATE(int, tcp_send(cid, buf, n, block));
     uint64_t irq = irq_save_cli();
     conn_t *c = get(cid);
     if (!c) { irq_restore(irq); return -TCP_EINVAL; }
@@ -588,6 +596,7 @@ int tcp_send(int cid, const void *buf, uint32_t n, int block) {
 }
 
 int tcp_recv(int cid, void *buf, uint32_t n, int block) {
+    NET_GATE(int, tcp_recv(cid, buf, n, block));
     uint64_t irq = irq_save_cli();
     conn_t *c = get(cid);
     if (!c) { irq_restore(irq); return -TCP_EINVAL; }
@@ -614,6 +623,7 @@ int tcp_recv(int cid, void *buf, uint32_t n, int block) {
 }
 
 void tcp_close(int cid) {
+    NET_GATE_V(tcp_close(cid));
     uint64_t irq = irq_save_cli();
     conn_t *c = get(cid);
     if (!c) { irq_restore(irq); return; }
@@ -633,6 +643,7 @@ void tcp_close(int cid) {
 }
 
 void tcp_abort(int cid) {
+    NET_GATE_V(tcp_abort(cid));
     uint64_t irq = irq_save_cli();
     conn_t *c = get(cid);
     if (c) {
@@ -643,7 +654,10 @@ void tcp_abort(int cid) {
 }
 
 int tcp_state(int cid) { conn_t *c = get(cid); return c ? c->state : TCPS_CLOSED; }
-int tcp_peer(int cid, uint32_t *ip, uint16_t *port) { conn_t *c = get(cid); if (!c) return -1; if (ip) *ip = c->rip; if (port) *port = c->rport; return 0; }
+int tcp_peer(int cid, uint32_t *ip, uint16_t *port) {
+    NET_GATE(int, tcp_peer(cid, ip, port));
+    conn_t *c = get(cid); if (!c) return -1; if (ip) *ip = c->rip; if (port) *port = c->rport; return 0;
+}
 int tcp_local_port(int cid) { conn_t *c = get(cid); return c ? c->lport : -1; }
 int tcp_readable(int cid) { conn_t *c = get(cid); if (!c) return -1; return c->rx_len ? (int)c->rx_len : (c->fin_rcvd || c->state == TCPS_CLOSED) ? 1 : 0; }
 // v5.4: a task that serves several connections without blocking (the
@@ -651,12 +665,14 @@ int tcp_readable(int cid) { conn_t *c = get(cid); if (!c) return -1; return c->r
 // this connection or listener has news. Cleared with on = 0 and when
 // the connection is released.
 void tcp_watch(int cid, int on) {
+    NET_GATE_V(tcp_watch(cid, on));
     uint64_t irq = irq_save_cli();
     conn_t *c = get(cid);
     if (c) { c->waiter.t = on ? task_current() : 0; c->waiter.id = task_id(c->waiter.t); }
     irq_restore(irq);
 }
 void tcp_listen_watch(int lid, int on) {
+    NET_GATE_V(tcp_listen_watch(lid, on));
     uint64_t irq = irq_save_cli();
     listener_t *l = listener_of(lid, 0);
     if (l) { l->waiter.t = on ? task_current() : 0; l->waiter.id = task_id(l->waiter.t); }
@@ -670,6 +686,7 @@ const char *tcp_state_name(int st) {
     return (st >= 0 && st <= TCPS_TIME_WAIT) ? n[st] : "?";
 }
 int tcp_info(int idx, int *cid, int *state, uint32_t *rip, uint16_t *rport, uint16_t *lport, uint32_t *rxq, uint32_t *txq) {
+    NET_GATE(int, tcp_info(idx, cid, state, rip, rport, lport, rxq, txq));
     if (idx < 0 || idx >= TCP_MAX_CONNS || !g_c[idx].used) return -1;
     conn_t *c = &g_c[idx];
     *cid = idx; *state = c->state; *rip = c->rip; *rport = c->rport; *lport = c->lport; *rxq = c->rx_len; *txq = c->tx_len;
@@ -677,6 +694,7 @@ int tcp_info(int idx, int *cid, int *state, uint32_t *rip, uint16_t *rport, uint
 }
 // v5.1 (SYS_POLL): connections waiting in accept(), or -1 for a dead listener id.
 int tcp_listen_pending(int lid) {
+    NET_GATE(int, tcp_listen_pending(lid));
     uint64_t irq = irq_save_cli();
     listener_t *l = listener_of(lid, 0);
     int n = l ? l->qn : -1;
@@ -684,7 +702,18 @@ int tcp_listen_pending(int lid) {
     return n;
 }
 
+// v5.6 Phase 4: connections and listeners in use, in one visit to the
+// network's core (the resource numbers: sysstat.c)
+void tcp_counts(int *conns, int *listens) {
+    NET_GATE_V(tcp_counts(conns, listens));
+    int c = 0, l = 0;
+    for (int i = 0; i < TCP_MAX_CONNS; i++) { int cid, st; uint32_t rip, rxq, txq; uint16_t rport, lport;
+        if (tcp_info(i, &cid, &st, &rip, &rport, &lport, &rxq, &txq) == 0) c++; }
+    for (int i = 0; i < TCP_MAX_LISTEN; i++) { uint16_t port; int q; if (tcp_listen_info(i, &port, &q) == 0) l++; }
+    *conns = c; *listens = l;
+}
 int tcp_listen_info(int idx, uint16_t *port, int *queued) {
+    NET_GATE(int, tcp_listen_info(idx, port, queued));
     if (idx < 0 || idx >= TCP_MAX_LISTEN || !g_l[idx].used) return -1;
     *port = g_l[idx].port; *queued = g_l[idx].qn;
     return 0;

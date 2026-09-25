@@ -196,7 +196,18 @@ void kmain(boot_info_t *bi) {
     rand_init();
     pcspk_init();
     pci_init();
+#ifdef SERVER_BUILD
+    // v5.6 Phase 6: the TSC's rate is measured against the PIT from here
+    // on (srv_smp.c): the disk's timings and those of the programs
+    // started at boot need it
+    extern void smp_tsc_mark(void);
+    smp_tsc_mark();
+#endif
     ata_init();
+#ifdef SERVER_BUILD
+    extern void bcache_init(void);
+    bcache_init();                      // v5.6 Phase 6: the disk cache (srv_bcache.c), before C: is mounted
+#endif
     atapi_init();
     // v4.0: the app pack (user programs) comes from the boot medium —
     // the disk on a normal boot, the CD through ATAPI on an installer
@@ -206,6 +217,11 @@ void kmain(boot_info_t *bi) {
     // v3.3: booted from the installer CD? Run Setup. It either reboots
     // into the installed system or returns to keep booting from the CD.
     if (setup_should_run(bi)) setup_run(bi);
+#ifdef SERVER_BUILD
+    // v5.6 Phase 6: programs' code shared from the pack (pak.c; a CD boot keeps the pack for Setup)
+    extern int pak_share(int keep_first_copy);
+    pak_share(bi && bi->boot_sector_size == 2048);
+#endif
 
     syscall_init();
 #ifndef PIHOLE_BUILD
@@ -214,6 +230,11 @@ void kmain(boot_info_t *bi) {
     vfs_grow_recover();
 #endif
     fs_init();
+#ifdef SERVER_BUILD
+    ata_apply_config();                 // v5.6 Phase 6: C:\system\disk.cfg (mult=off, io32=off)
+    extern void mem_apply_config(void);
+    mem_apply_config();                 // v5.6 Phase 6: C:\system\memory.cfg (cache=)
+#endif
 
 #ifndef PIHOLE_BUILD
     // v5.4: the accounts (C:\system\users.cfg; upgraded from setup.cfg on
@@ -349,12 +370,16 @@ void kmain(boot_info_t *bi) {
             panic("boot: cannot spawn wm task");
     } else if (!task_spawn_kernel("console", srv_console_task, 0))
         kprintf("[boot] warning: console task spawn failed\n");
+    extern void swap_start(void);
+    swap_start();                 // v5.6 Phase 6: the encrypted swap file and its pager (srv_swap.c)
 #else
     if (!task_spawn_kernel("wm", wm_main_task, (void *)g_user))
         panic("boot: cannot spawn wm task");
 #endif
-    if (net_present() && !task_spawn_kernel("net", net_task, 0))
-        kprintf("[boot] warning: net task spawn failed, continuing offline\n");
+    // v5.6 Phase 4: on the network's own core when it has one (srv_smp.c)
+    task_t *nt = net_present() ? task_spawn_kernel_on("net", net_task, 0, net_core()) : 0;
+    if (net_present() && !nt) kprintf("[boot] warning: net task spawn failed, continuing offline\n");
+    net_set_task(nt);
 #endif
     sched_start();
 }
@@ -368,7 +393,10 @@ void net_task(void *arg) {
     for (;;) {
         net_poll();
         net_proto_tick();
-        task_sleep_ms(20);
+        // v5.6 Phase 4: on its own core it naps until the card's interrupt
+        // (or a packet to itself) wakes it, 20 ms at most
+        if (net_core()) net_wait(20);
+        else task_sleep_ms(20);
     }
 }
 

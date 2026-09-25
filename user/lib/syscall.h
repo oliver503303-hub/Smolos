@@ -94,5 +94,6 @@ static inline int      sys_access(const char *path, int op)     { return (int)sy
 static inline int64_t  sys_account(int op, const char *a, const char *b, const char *c, int64_t n) { return sys_call5(SYS_ACCOUNT, (uint64_t)op, (uint64_t)(uintptr_t)a, (uint64_t)(uintptr_t)b, (uint64_t)(uintptr_t)c, (uint64_t)n); }
 static inline int      sys_stats(smol_stats_t *s)                { return (int)sys_call1(SYS_STATS, s); }
 static inline int64_t  sys_klog(uint64_t *pos, char *buf, uint64_t cap) { return sys_call3(SYS_KLOG, pos, buf, cap); }
+static inline int64_t  sys_mdiscard(uint64_t va, uint64_t len)   { return sys_call2(SYS_MDISCARD, va, len); }
 
 #endif

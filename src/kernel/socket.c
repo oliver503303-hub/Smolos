@@ -6,6 +6,7 @@
 // one registry that net_proto.c consults for every UDP packet.
 
 #include "kernel.h"
+#include "net_own.h"          // v5.6 Phase 4: the gates to the network's core
 #include "io.h"
 #include "net.h"
 #include "tcp.h"
@@ -39,6 +40,7 @@ static int udp_port_used(uint16_t port) {
 }
 
 int sock_create(int type) {
+    NET_GATE(int, sock_create(type));
     if (type != SOCK_STREAM_T && type != SOCK_DGRAM_T) return -TCP_EINVAL;
     uint64_t irq = irq_save_cli();
     for (int i = 0; i < SOCK_MAX; i++) if (!g_s[i].used) {
@@ -55,6 +57,7 @@ int sock_create(int type) {
 // program is ended only at an interrupt or a switch, so a kill cannot
 // fall in between and leave the connection with no socket to close it.
 int sock_close(int s) {
+    NET_GATE(int, sock_close(s));
     uint64_t irq = irq_save_cli();
     sock_t *k = S(s);
     if (!k) { irq_restore(irq); return -TCP_EINVAL; }
@@ -71,6 +74,7 @@ int sock_close(int s) {
 }
 
 int sock_bind(int s, uint16_t port) {
+    NET_GATE(int, sock_bind(s, port));
     sock_t *k = S(s);
     if (!k) return -TCP_EINVAL;
     if (k->type == SOCK_DGRAM_T) {
@@ -86,6 +90,7 @@ int sock_bind(int s, uint16_t port) {
 }
 
 int sock_listen(int s, int backlog) {
+    NET_GATE(int, sock_listen(s, backlog));
     sock_t *k = S(s);
     if (!k || k->type != SOCK_STREAM_T || k->cid >= 0) return -TCP_EINVAL;
     if (k->lid >= 0) return 0;
@@ -100,6 +105,7 @@ int sock_listen(int s, int backlog) {
 // socket in one interrupts-off section (tcp_accept's wait turns them on,
 // before it takes anything): a kill cannot fall in between.
 int sock_accept(int s, sock_addr_t *peer, int block) {
+    NET_GATE(int, sock_accept(s, peer, block));
     uint64_t irq = irq_save_cli();
     sock_t *k = S(s);
     if (!k || k->lid < 0) { irq_restore(irq); return -TCP_EINVAL; }
@@ -116,6 +122,7 @@ int sock_accept(int s, sock_addr_t *peer, int block) {
 // v5.2: block = 0 starts the handshake and returns at once; poll() reports
 // OUT when it is established, HUP|IN when it failed (recv gives the error).
 int sock_connect(int s, uint32_t ip, uint16_t port, int block) {
+    NET_GATE(int, sock_connect(s, ip, port, block));
     sock_t *k = S(s);
     if (!k) return -TCP_EINVAL;
     if (k->type == SOCK_DGRAM_T) {
@@ -143,6 +150,7 @@ int sock_connect(int s, uint32_t ip, uint16_t port, int block) {
 }
 
 int sock_send(int s, const void *buf, uint32_t n, int block) {
+    NET_GATE(int, sock_send(s, buf, n, block));
     sock_t *k = S(s);
     if (!k) return -TCP_EINVAL;
     if (k->type == SOCK_DGRAM_T) return sock_sendto(s, buf, n, k->q[0].ip, k->q[0].port);
@@ -151,6 +159,7 @@ int sock_send(int s, const void *buf, uint32_t n, int block) {
 }
 
 int sock_recv(int s, void *buf, uint32_t n, int block) {
+    NET_GATE(int, sock_recv(s, buf, n, block));
     sock_t *k = S(s);
     if (!k) return -TCP_EINVAL;
     if (k->type == SOCK_DGRAM_T) return sock_recvfrom(s, buf, n, 0, block);
@@ -159,6 +168,7 @@ int sock_recv(int s, void *buf, uint32_t n, int block) {
 }
 
 int sock_sendto(int s, const void *buf, uint32_t n, uint32_t ip, uint16_t port) {
+    NET_GATE(int, sock_sendto(s, buf, n, ip, port));
     sock_t *k = S(s);
     if (!k || k->type != SOCK_DGRAM_T) return -TCP_EINVAL;
     if (!ip || !port) return -TCP_EINVAL;
@@ -172,6 +182,7 @@ int sock_sendto(int s, const void *buf, uint32_t n, uint32_t ip, uint16_t port) 
 }
 
 int sock_recvfrom(int s, void *buf, uint32_t n, sock_addr_t *from, int block) {
+    NET_GATE(int, sock_recvfrom(s, buf, n, from, block));
     uint64_t irq = irq_save_cli();
     sock_t *k = S(s);
     if (!k || k->type != SOCK_DGRAM_T) { irq_restore(irq); return -TCP_EINVAL; }
@@ -198,6 +209,7 @@ int sock_recvfrom(int s, void *buf, uint32_t n, sock_addr_t *from, int block) {
 }
 
 int sock_peer(int s, sock_addr_t *peer) {
+    NET_GATE(int, sock_peer(s, peer));
     sock_t *k = S(s);
     if (!k || k->cid < 0) return -TCP_ENOTCONN;
     uint32_t ip; uint16_t port; tcp_peer(k->cid, &ip, &port);
@@ -208,6 +220,7 @@ int sock_type(int s) { sock_t *k = S(s); return k ? k->type : -1; }
 
 // v5.1 (SYS_POLL): readiness bits SOCK_POLL_IN / OUT / HUP.
 int sock_poll(int s) {
+    NET_GATE(int, sock_poll(s));
     uint64_t irq = irq_save_cli();
     sock_t *k = S(s);
     int m = 0;
@@ -249,6 +262,7 @@ int udp_deliver(uint32_t src_ip, uint16_t sport, uint16_t dport, const uint8_t *
 }
 
 int udp_register(uint16_t port, udp_cb_t cb, void *user) {
+    NET_GATE(int, udp_register(port, cb, user));
     uint64_t irq = irq_save_cli();
     if (udp_port_used(port)) { irq_restore(irq); return -TCP_EADDRINUSE; }
     for (int i = 0; i < 8; i++) if (!g_ureg[i].used) { g_ureg[i].used = 1; g_ureg[i].port = port; g_ureg[i].cb = cb; g_ureg[i].user = user; irq_restore(irq); return 0; }
@@ -256,6 +270,7 @@ int udp_register(uint16_t port, udp_cb_t cb, void *user) {
     return -TCP_ENOMEM;
 }
 void udp_unregister(uint16_t port) {
+    NET_GATE_V(udp_unregister(port));
     uint64_t irq = irq_save_cli();
     for (int i = 0; i < 8; i++) if (g_ureg[i].used && g_ureg[i].port == port) g_ureg[i].used = 0;
     irq_restore(irq);

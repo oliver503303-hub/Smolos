@@ -39,6 +39,10 @@ CFLAGS  := -ffreestanding -fno-stack-protector -fno-pic -mno-red-zone \
            -Wall -Wextra -Wstrict-prototypes -Wshadow \
            -O2 -nostdlib -fno-builtin -std=gnu11 \
            -Iinclude -Ilib/crypto/compat-kernel -Ilib/crypto/compat -Ilib/crypto/openssh -Ilib/crypto/smol
+# v5.6 Phase 6: defines for a test build only (in its own BUILD folder),
+# e.g. the negative control of `cpu selftest`'s TLB part (srv_smp.c):
+#   make ... BUILD=build-test SERVER=1 KDEFS=-DSMP_TEST_NO_SHOOTDOWN
+CFLAGS  += $(KDEFS)
 LDFLAGS := -nostdlib -static -T $(SRC)/kernel/linker.ld
 
 # `make PIHOLE=1` switches the build onto the headless DNS-sinkhole
@@ -59,6 +63,10 @@ else ifeq ($(SERVER),1)
 # desktop edition's code, set up and managed from a web browser (the
 # webadmind program), the screen shows the web admin's address.
 CFLAGS    += -DSERVER_BUILD
+# v5.6: a changed header rebuilds what includes it (the .d files are read
+# at the end of this file); without it a struct that grew in a header
+# left stale objects that disagreed about its size
+CFLAGS    += -MMD -MP
 FLAVOUR   := server
 else
 # v3.0: the desktop flavour is the classic-XP-style ("xp") desktop.
@@ -146,6 +154,9 @@ ASM_OBJS := $(patsubst $(SRC)/kernel/%.asm,$(BUILD)/%.o,$(ASM_SRCS))
 # v5.1: the crypto the kernel needs (SHA-512 for the entropy pool; the
 # ChaCha20 core is header-only). Vendored from OpenSSH, see lib/crypto.
 KCRYPTO_SRCS := lib/crypto/openssh/openbsd-compat/sha2.c lib/crypto/smol/util.c lib/crypto/smol/pbkdf2.c lib/crypto/smol/md4.c
+ifeq ($(SERVER),1)
+KCRYPTO_SRCS += lib/crypto/openssh/poly1305.c    # v5.6 Phase 6: the swap pages' tags (srv_swap.c)
+endif
 KCRYPTO_OBJS := $(patsubst %.c,$(BUILD)/kcrypto_%.o,$(notdir $(KCRYPTO_SRCS)))
 
 # entry.o must be FIRST so its .entry section ends up at the start of the binary.
@@ -166,11 +177,19 @@ KERNEL_OBJS := $(BUILD)/entry.o $(filter-out $(BUILD)/entry.o,$(ASM_OBJS) $(C_OB
 USER_DIR   := user
 USER_BUILD := $(BUILD)/user
 USER_APPS  := hello crashtest breakout calculator charmap clock hexview imageviewer life maze memorymatch minesweeper notepad paint pong reversi snake solitaire tetris tictactoe wordpad dosprompt
-USER_PROGS := hello_c cat guess primes wc libctest tcpget fetch diskstress crashme netbench
+USER_PROGS := hello_c cat guess primes wc libctest tcpget fetch diskstress crashme
+ifeq ($(SERVER),1)
+# v5.6: the Server Edition's test programs: the network's (Phase 4) and memory's (Phase 6)
+USER_PROGS += netbench memtest
+endif
 USER_CFLAGS := -ffreestanding -fno-stack-protector -fno-pic -fno-pie -mno-red-zone \
                -fno-omit-frame-pointer -Wall -Wextra -Wshadow -O2 -nostdlib -fno-builtin \
                -ffunction-sections -fdata-sections \
                -std=gnu11 -I$(USER_DIR)/include -I$(USER_DIR)/lib -Iinclude -I$(SRC)/kernel
+ifeq ($(SERVER),1)
+USER_CFLAGS += -DSERVER_BUILD       # v5.6 Phase 6: the Server Edition's libc gives freed memory back (SYS_MDISCARD)
+USER_CFLAGS += -MMD -MP             # v5.6: header changes rebuild programs too
+endif
 USER_LDFLAGS := -nostdlib -static --gc-sections -T $(USER_DIR)/user.ld
 USER_LIB_SRCS := $(filter-out $(USER_DIR)/lib/appmain.c,$(wildcard $(USER_DIR)/lib/*.c))
 USER_LIB_OBJS := $(patsubst $(USER_DIR)/lib/%.c,$(USER_BUILD)/lib_%.o,$(USER_LIB_SRCS))
@@ -344,6 +363,11 @@ $(BUILD)/%.o: $(SRC)/kernel/%.asm | dirs
 $(BUILD)/%.o: $(SRC)/kernel/%.c | dirs
 	$(CC) $(CFLAGS) -c $< -o $@
 
+# v5.6 Phase 6: memset and memcpy themselves: GCC must not turn their byte
+# loops into calls to memset/memcpy (they would call themselves)
+$(BUILD)/string.o: $(SRC)/kernel/string.c | dirs
+	$(CC) $(CFLAGS) -fno-tree-loop-distribute-patterns -c $< -o $@
+
 $(BUILD)/kcrypto_sha2.o: lib/crypto/openssh/openbsd-compat/sha2.c | dirs
 	$(CC) $(CFLAGS) -DSHA2_SMALL -c $< -o $@
 
@@ -352,6 +376,8 @@ $(BUILD)/kcrypto_util.o: lib/crypto/smol/util.c | dirs
 $(BUILD)/kcrypto_pbkdf2.o: lib/crypto/smol/pbkdf2.c lib/crypto/smol/pbkdf2.h | dirs
 	$(CC) $(CFLAGS) -c $< -o $@
 $(BUILD)/kcrypto_md4.o: lib/crypto/smol/md4.c lib/crypto/smol/md4.h | dirs
+	$(CC) $(CFLAGS) -c $< -o $@
+$(BUILD)/kcrypto_poly1305.o: lib/crypto/openssh/poly1305.c lib/crypto/openssh/poly1305.h | dirs
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/kernel.elf: $(KERNEL_OBJS)
@@ -567,3 +593,7 @@ run-pihole: pihole
 
 clean:
 	rm -rf $(BUILD)
+
+ifeq ($(SERVER),1)
+-include $(shell find $(BUILD) -name '*.d' 2>/dev/null)
+endif

@@ -1,6 +1,34 @@
                        SmolOS — changelog
                        ==================
 
+v5.6 — the Server Edition on several cores, with managed memory
+---------------------------------------------------------------
+  * Only the Server Edition changed; the Desktop Edition stays at v5.5.
+  * Up to 8 cores. Core 0 runs the kernel (disk, files, processes, the
+    screen), core 1 the network, and the other cores run the programs
+    and services, each at home on a core by its role (web admin, HTTPS
+    hosting, SSH, file sharing, background work, programs). An idle
+    core helps a busy one. Control Panel > Hardware & Power > Processor
+    (or "cpu" in the Terminal) shows the cores and changes them: fewer
+    cores, cores kept free for virtual machines, a program pinned to a
+    core. With one core the server works as v5.5 did.
+  * Memory: memory nobody uses holds a copy of recently used disk
+    blocks, and programs get it back the moment they need it. Programs
+    share their code and get memory only when they touch it: the four
+    network services start in 0.8 MiB instead of 3 MiB. free() gives
+    memory back, and asking for more than there is fails at once. Info
+    Center > Memory, and "mem" in the Terminal.
+  * An encrypted swap file (C:\system\swapfile) on a disk with room:
+    when memory runs short the least used pages go there, each sealed
+    with ChaCha20-Poly1305 under a key made at every start, so a backup
+    of the disk carries nothing readable.
+  * Faster disk transfers: 16 sectors a request, 4 bytes at a time.
+  * Fixed: a program could make the kernel copy memory backwards;
+    writing a big file got slower and slower; the HTTPS web hosting
+    could give up when the network was quiet at the start; "fetch"
+    could lose the first kilobytes of a download; a command that failed
+    while holding the shell's lock stopped every shell.
+
 v5.5 — the Server Edition: set up and run from a web browser
 ------------------------------------------------------------
   * A new edition for virtual machines (make BUILD=build-server

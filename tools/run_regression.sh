@@ -7,7 +7,7 @@
 # v5.6: the owner froze the Desktop Edition at v5.5 (and the Pi-hole
 # edition at pihole-v2.0): the default suites are the Server Edition's
 # (make BUILD=build-server SERVER=1):
-#   server srvweb vm lan grow srvprog srvmem8g srvnet srvboot srvsmp
+#   server srvweb vm lan grow srvprog srvmem8g srvnet srvboot srvsmp srvmem srvswap
 # The Desktop Edition's suites still run by name, against build/smolos.img:
 #   smoke libc proc fs kill mem8g install users net web https webpages
 #   vmdesk growdesk upgrade ssh sftp share account browser browser2 (and pihole)
@@ -34,7 +34,7 @@ SMP=${SMP:-1}
 export SMOLOS_SMP=$SMP
 MAXVMS=4
 [ "$SMP" -gt 2 ] && MAXVMS=2
-ALL="server srvweb vm lan grow srvprog srvmem8g srvnet srvboot srvsmp"
+ALL="server srvweb vm lan grow srvprog srvmem8g srvnet srvboot srvsmp srvmem srvswap"
 SUITES=${*:-$ALL}
 IMG=$top/build/smolos.img
 ISO=$top/build/smolos.iso
@@ -47,7 +47,7 @@ result() {   # suite PASS|FAIL reason
     printf '%-9s %s %s\n' "$1" "$2" "$3" | tee -a "$OUT/summary.txt"
 }
 kernel_ok() {   # serial log free of kernel faults
-    ! grep -qE "KERNEL PANIC|panic:|\[fault\] kernel|double fault|triple" "$1"
+    ! grep -qE "KERNEL PANIC|panic:|\[fault\] kernel|double fault|triple|\[net\] BUG" "$1"
 }
 run() {   # suite image script [driver args...]
     local s=$1 img=$2 script=$3; shift 3
@@ -333,6 +333,8 @@ suite_srvmem8g()  { suite_srvpart srvmem8g mem8g; }
 suite_srvnet()    { suite_srvpart srvnet net; }
 suite_srvboot()   { suite_srvpart srvboot boot; }
 suite_srvsmp()    { suite_srvpart srvsmp smp; }
+suite_srvmem()    { suite_srvpart srvmem mem; }      # v5.6 Phase 6: 64, 96, 128 and 1024 MiB; memtest; the disk cache
+suite_srvswap()   { suite_srvpart srvswap swap; }    # v5.6 Phase 6: the encrypted swap file (1 GiB disk, 96 MiB)
 suite_srvweb() {
     # the web test site (tools/websuite) in C:\www of a server whose web
     # servers are switched on in services.cfg; Chromium against both

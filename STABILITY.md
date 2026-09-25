@@ -1444,8 +1444,9 @@ interrupt handler on the same core may want the same lock). Taking a
 lock twice on one core, or releasing one the core does not hold,
 panics; one held more than 5 s is reported on the serial port. The
 locks are `g_sched` (task.c), `kheap` (kheap.c), `pmm` (mem.c), `rand`
-(rand.c) and `klog` (klog.c). The order, outer first:
-`g_sched` → `kheap` → `pmm` → `rand` → `klog`. A core that holds one may
+(rand.c), `ioapic` (srv_ioapic.c) and `klog` (klog.c); Phase 6 adds the
+leaves `bcache`, `commit` and `swap` (below). The order, outer
+first: `g_sched` → `kheap` → `pmm` → `rand` → `ioapic` → `klog`. A core that holds one may
 take only locks that come after it. The nestings that really happen:
 `g_sched` → `pmm` (`pick_next` gives a dead task's stack back),
 `g_sched` → `klog` (the stack canary report in `switch_to`),
@@ -1469,7 +1470,15 @@ atomically; `rand_bytes` folds every core's ring into the pool under
 `rand`, so two cores never get the same bytes.
 The serial port has an owner flag, not a lock (a core waits a while for
 another core's line, then writes anyway): a slow or missing UART must
-not stop the other cores.
+not stop the other cores. Phase 7: a piece of kprintf text goes out with
+interrupts off while the port takes each byte at once (`serial_write`,
+Server build), so a task switch on the same core cannot put another
+task's line inside it (the release run saw "listening on po[swap] off:
+... rt 80" and the test waiting for that line timed out). A program's
+text (SYS_WRITE, which runs on core 0 like every system call) goes out the
+same way (`serial_port_write`): two services' lines were mixed at boot
+("listening on port 4[ssh43"). A port that is not ready is waited for
+with interrupts on again, as before.
 
 **The scheduler's lock crosses a switch.** `g_sched` is held from the
 pick through `task_switch`; the task switched to lets go of it
@@ -1542,7 +1551,196 @@ address space another core may be running must call
 keep (leak) them if it returns -1 (a core did not answer within about a
 second). The shootdown waits for each answer; a core with interrupts off
 answers when it turns them on, so never call it while holding g_sched
-or another spinlock that core may be spinning on.
+or another spinlock that core may be spinning on. Phase 6 (step 1):
+callers take turns (a task mutex), and each request to a core carries a
+number: the core answers with the number it read before it flushed, so
+an answer only counts for requests made before that flush (two callers
+could take one flush for both before, and a late answer counted for the
+next request). A task waits 1000 spins, then lets other tasks run
+between looks.
+
+**The direction flag (Phase 6).** Every way into the kernel goes through
+`isr_common` (`isr_stubs.asm`: system calls, faults, device and
+inter-core interrupts, NMI), which clears the direction flag before any C
+code runs; `iretq` gives the interrupted code its own flags back. Kernel
+code may therefore use the string instructions: `memcpy`, `memset` and a
+forward `memmove` (`string.c`) move 8 bytes at a time with `rep movsq` /
+`rep stosq` from 64 bytes on, `page_zero` clears the page allocator's
+frames, and GCC emits them for struct copies. Before, a program that set
+the flag (`std`) and made a system call had the kernel copy backwards
+(`memtest std`: SYS_STATS wrote 232 bytes below the program's buffer).
+`string.c` is built with `-fno-tree-loop-distribute-patterns`: the
+compiler must not turn its loops into calls to itself. A copy whose two
+ranges overlap goes through `memmove`: `memcpy` never did promise the
+byte-by-byte result, and 8 bytes at a time it no longer gives it.
+
+**A program's page tables: `mm_lock` (Phase 6).** They change only with
+the process's `mm_lock` taken (`proc.c`), a task mutex: in the program's
+own calls (brk, its windows), when the window manager grows a window
+buffer (`uwin_grow`), when `cpu selftest` moves one of its pages, and
+before the reaper destroys the address space. Order: a task holding
+`wm_lock` may take `mm_lock`, never the other way round; the shootdown's
+turn comes after both. The holder never blocks and never waits for
+memory; if it died with the lock all the same (a fault in kernel code),
+the next task that wants it takes it over.
+
+**Waiting inside a system call (Phase 6).** A kill ends a program at once
+when it is BLOCKED (`kill_safe` in `proc.c`: `task_block_current` is only
+used where the task holds no lock). So a wait that may happen while a
+kernel lock is held naps (`task_nap_ms`, which a `task_wake` ends early)
+or yields; it never blocks. The disk's lock (`ata.c`) works this way: a
+task that finds it taken waits in line, napping, and the task that lets
+go hands it straight to the first in line and wakes it (a program in a
+file call waits there holding the file system's lock). Before, each
+waiter looked again every 10 ms, and a task sending command after
+command could keep one waiting for seconds.
+
+**The network on its own core (Phase 4).** With 2 or more cores, a
+network card and no `net=0` in `C:\system\cpu.cfg`, the network's state
+(the card's rings, ARP, DHCP, DNS, UDP, TCP, sockets, mDNS) is touched
+only on core N = `g_net_core` (core 1): the net task and the mDNS task
+live there (`task_spawn_kernel_on`), and programs' socket system calls
+run there (`syscall_core` in `isr.c`: socket, listen, accept, connect,
+send, recv, sendto, recvfrom, resolve, netinfo and poll; close, read and
+write when the descriptor is a socket; everything else, bind too, on
+core 0). Other kernel code reaches the network through its gates
+(`net_own.h`): each network function that is called from outside starts
+with `NET_GATE`, which on another core moves the calling task to N,
+calls the function again there and moves the task back. So:
+- never call a gated function with interrupts off or a spinlock held
+  (it may move; `net_gate_enter` panics with "network gate with
+  interrupts off or a lock held");
+- a new network function that other files call gets a gate as its first
+  line, or it only reads single words (`net_local_ip`, `net_present`,
+  the counters: any core may call those);
+- network code that must only run on N says `NET_OWNED()` (`net_poll`,
+  `net_proto_rx`, `net_proto_tick`, `tcp_rx`, `tcp_tick`): off N it is
+  counted and logged once ("[net] BUG: ... ran on core k"); `cpu` shows
+  the count, which must stay 0, and the suites fail on a "[net] BUG" line.
+The net task naps (`task_nap_until`) until the card's interrupt or a
+packet to this machine wakes it (`net_kick`), 20 ms at most. The kernel's
+web server and NTP keep their tasks on core 0 (they read files and set
+the clock) and reach the network through the gates; NTP's answers are
+taken on N and handed over in `volatile` words. The kill-atomic tails of
+socket(), accept() and close() (the fd and its socket in one
+interrupts-off section) run on N, where a kill from core 0 lands only
+at an interrupt or a switch as before; a call that ends with a kill
+pending moves to core 0 first (`proc_call_end`), where processes end. A
+fault in kernel code on another core is handled on core 0 as v5.5 did
+(the program ends) when that code could have moved (interrupts on, no
+spinlock held, not an idle task); otherwise the machine stops. Tasks
+sleep where they are (`sleep_ticks`); core 0's tick wakes them and their
+core. With 3 or more cores N takes no programs, no work stealing and no
+offloaded work; with 2 it shares core 1 with the programs. With one core,
+or `net=0`, N is 0 and the gates do nothing: as v5.5.
+
+**The I/O APIC (Phase 4).** With 2 or more cores (and no `ioapic=off` in
+`cpu.cfg`) the devices' interrupts go through the I/O APIC
+(`srv_ioapic.c`), not the 8259 PIC: the network card's line to N, all
+others (the PIT, keyboard, mouse, ACPI power button, guest agent) to
+core 0; a line the card shares goes with it. Polarity and trigger come
+from the MADT's overrides (on QEMU: the PIT on pin 2, the PCI lines 5,
+9, 10 and 11 level-triggered). The switch is made once, at the end of
+`smp_init`, with interrupts off: all pins masked, the lines the 8259 had
+open programmed and opened, the 8259 fully masked, core 0's LINT0 (the
+8259's wire) masked; then the PIT's tick must arrive within 100 ms, or
+everything goes back to the 8259 (logged). From then on `pic_unmask` and
+`pic_mask` open and close I/O APIC pins, `pic_send_eoi` goes to the local
+APIC, and the 8259's spurious-IRQ checks are skipped. An interrupt on a
+core other than 0 runs `sched_preempt` after its EOI, so the task it
+woke (the net task) runs at once. The I/O APIC's registers are behind a
+leaf spinlock (`ioapic`). `cpu` shows the interrupts each core took per
+line.
+
+**Core modes and roles (Phase 5).** `srv_cpu.c` decides what each core
+does, once, at the end of `smp_init`: modes (kernel: core 0 and the
+network's core; shared: the others; reserved: the last `reserve` cores of
+`cpu.cfg`, at most running-2, which run only their idle task) and roles
+from the plan's table by the usable cores (web admin, HTTPS hosting, SSH,
+file sharing, background work, programs). A program's home is chosen once,
+at its start (`sched_place_program(name)`: a pin, else its role, else the
+programs core). An idle core that takes programs may borrow one waiting
+for its busy home core (`t->want`, not `t->home`): the program goes home at
+its next system call, so homes do not drift. Phase 7: a program waiting
+for any busy core that runs programs (its home, or the core that borrowed
+it) may be borrowed (`stealable` looks at `target(t)`); before, a borrowed
+program was never offered again, and two borrowed by one core (the second
+taken while the first was on core 0 for its pages) shared it for good
+while other cores sat idle. A program on its way to core 0 or to the
+network's core (a system call there) is never taken. A pinned program
+(`pin.NAME=K`, `t->pinned`) is never borrowed. Kernel cores and reserved
+cores never borrow and never get programs or offloaded work. A pin changes
+at once (`task_rehome`: the running program moves at its next switch or
+system call); cores, reserve, net and ioapic change at the next start.
+Phase 7: after a page fault (dealt with on core 0) a program goes back to
+the core it faulted on, but a pinned one goes to its home (`isr.c`,
+`task_pinned`): a pin that came while the program was on core 0 for a
+page once left it on the old core for good (not borrowable, and its
+faults kept sending it back there).
+`cpu.cfg` is read leniently (a bad line is left out: the file cannot stop
+a start) and written only by `cpu set` and its short forms, all or
+nothing, with defaults left out. Only Administrators change it.
+
+**Memory (Phase 6).** `srv_mm.c`, `srv_swap.c`, `srv_bcache.c`:
+- *Where it runs.* A program's page tables change only on core 0 with
+  its `mm_lock` (a task mutex; `mm_lock` panics off core 0): its faults
+  (`isr.c` moves the fault to core 0, turns interrupts on and calls
+  `mm_user_fault`), brk and `SYS_MDISCARD`, the slow part of its pointer
+  checks (a call on the network's core moves to core 0 for it and back),
+  the pager (with `mm_trylock` only), the selftest and the reaper. The
+  holder never waits for memory while it holds it (a fault that finds no
+  memory lets go, wakes the pager and sleeps 100 ms, up to 10 s).
+- *Pointers.* A system call uses a program's buffer only after
+  `uok_in` / `uok_out` / `ustr_ok` (syscall.c) made every page of it
+  present (a page on first use, or one back from swap), checked it
+  writable for out, and pinned it (the PIN bit, set with a
+  compare-and-swap) before any lock is taken; `proc_call_end` unpins
+  them. The pager takes a page away only with a compare-and-swap that
+  expects no PIN bit, so a pin and an eviction cannot both win. A
+  kernel fault on a program's address is a missing check: it logs
+  "[mm] BUG" (the suites fail on it) and ends the program.
+- *Shootdown before reuse.* A frame taken from a program that may run on
+  another core is reused only after `smp_tlb_shootdown` returned 0 (the
+  pager; on -1 the page stays). The program's own calls (brk,
+  `SYS_MDISCARD`) run while its task is on core 0, and its core loaded
+  another CR3 when it left: `invlpg` on core 0 is enough there.
+- *Locks.* `bcache` (the disk cache), `commit` (the promises) and `swap`
+  (the slot maps) are leaf spinlocks: nothing is called under them but
+  `memcpy`; frames are given back after they are let go. The page
+  allocator takes memory back from the cache (`bcache_shrink`) before it
+  takes `pmm`, never inside it; the cache allocates its descriptors
+  before it takes `bcache`. So: `kheap` → `bcache` (shrink, from a large
+  block) and `bcache` never takes anything. The pager holds a program's
+  `mm_lock` across its disk writes and takes the ATA lock; it never takes
+  `vlock` or waits for memory.
+- *What never goes to swap.* Kernel memory (the heap, page tables, task
+  stacks), the app pack's shared pages (they are read-only kernel frames,
+  never freed), window buffers (shared), pinned pages, and the disk cache
+  (it is dropped instead).
+- *The disk cache is write-through.* The disk gets every write it would
+  get without the cache, in the same order, each flushed; the cache is
+  updated after the disk said yes. A write that does not come through it
+  (setup, update, grow, swap: `ata_write_sectors`) makes it forget those
+  sectors before and after, and a read that began before such a write
+  does not put what it read into the cache (the generation number). So
+  giving the cache back is only forgetting, and a power cut loses nothing.
+- *A flush waits for the write before it.* `ata_write_locked` sends FLUSH
+  CACHE only once the disk is idle after the last block: a disk ignores a
+  command while it is busy, and before Phase 6 QEMU's IDE disk dropped
+  most flushes that way. Uploads got slower for that (0.24 MB/s before,
+  0.12 MB/s at one core, measured the same hour: Phase 7), but a write the
+  file system saw finish is on the disk.
+- *The swap file.* `C:\system\swapfile` is open to nobody (vfs.c refuses
+  open, delete and rename even to SYSTEM): its clusters were never
+  cleared. Swap writes are not flushed (nothing there must outlive a power
+  cut: the next start makes a new key and uses the file again). Each page
+  is sealed with ChaCha20-Poly1305 (OpenSSH's code), the nonce is its slot
+  and that slot's write count (a slot whose count would wrap is retired);
+  a page that comes back changed ends its program.
+- *Commit.* Memory is promised at spawn and brk (`mm_commit`) against
+  memory, the cache, what programs hold and swap, less the kernel's
+  reserve; a refusal is an error the program sees (malloc returns NULL),
+  never a later crash.
 
 **Starting a core.** A core that answers late races core 0 giving up on
 it: both sides settle it with one compare-and-swap (`g_up`), so a core
@@ -1557,12 +1755,17 @@ interrupts off and then block (the kill must not be lost), every core
 writes to the log, and a task on each core takes and gives back heap
 blocks (8 KiB ones too), frames and random numbers at the same time
 (Phase 4: blocks intact, no lock left held, no two random numbers
-alike, the heap's walk clean). The `smp` suite runs it at 1, 2, 4, 8
-and 12 cores.
+alike, the heap's walk clean). Phase 6: a program (`memtest tlb`) reads
+a page of its own over and over on another core while core 0 moves that
+page to a new frame 1000 times, filling each old frame with poison after
+the shootdown: the program must never read poison (a build without the
+shootdown, `make ... KDEFS=-DSMP_TEST_NO_SHOOTDOWN`, fails this, as it
+should). The `smp` suite runs it at 1, 2, 4, 8 and 12 cores.
 `tools/test_spinlock.c` and `tools/test_klog_mt.c` run the lock and the
 log with real threads under ThreadSanitizer; `tools/test_kheap_mt.c` and
 `tools/test_rand_mt.c` do the same for the kernel heap (8 KiB blocks
 through a page allocator with its own lock) and the random numbers.
 Each of these two is also built without its lock (`-DNO_LOCK`), where
 ThreadSanitizer must report the race: that shows the clean run means
-something.
+something. `tools/test_string.c` checks `string.c` on the host (every
+size to 9000 at every alignment, overlapping `memmove`).

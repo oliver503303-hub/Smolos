@@ -27,6 +27,7 @@
 // Unicast answers are limited to 5 a second, so spoofed questions cannot
 // make this server flood someone else.
 #include "kernel.h"
+#include "net_own.h"          // v5.6 Phase 4: the gates to the network's core
 #include "net.h"
 #include "socket.h"
 #include "netcfg.h"
@@ -339,16 +340,18 @@ static void mdns_task(void *arg) {
 }
 
 void mdns_set_enabled(int on) {
+    NET_GATE_V(mdns_set_enabled(on));
     make_name();
     g_on = on ? 1 : 0;
     if (!g_on) { g_state = M_OFF; return; }
     if (!g_task) {
         g_task = 1;
-        if (!task_spawn_kernel("mdns", mdns_task, 0)) { g_task = 0; kprintf("[mdns] cannot start its task\n"); }
+        if (!task_spawn_kernel_on("mdns", mdns_task, 0, net_core())) { g_task = 0; kprintf("[mdns] cannot start its task\n"); }
     }
 }
 
 void mdns_name_changed(void) {
+    NET_GATE_V(mdns_name_changed());
     g_suffix = 0;
     if (g_on) { g_state = M_OFF; make_name(); }
 }

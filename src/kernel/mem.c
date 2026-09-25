@@ -65,6 +65,38 @@ static void bm_set(zone_t *z, uint64_t i)   { z->bm[i / 8] |=  (uint8_t)(1u << (
 static void bm_clear(zone_t *z, uint64_t i) { z->bm[i / 8] &= (uint8_t)~(1u << (i % 8)); }
 static int  bm_test(zone_t *z, uint64_t i)  { return (z->bm[i / 8] >> (i % 8)) & 1; }
 
+#ifdef SERVER_BUILD
+// ----------------------------------------------------------------------
+// v5.6 Phase 6: the memory marks, set from the machine's size T (usable
+// frames) once the E820 walk is done:
+//   reserve R = 4 MiB + T/64 (at most 32 MiB): memory programs never get
+//   low     L = R + max(1 MiB, T/100): below it the pager wakes (swap)
+//   high    H = L + max(2 MiB, T/50): the pager stops above it
+//   floor   C = H + max(4 MiB, T/20): the disk cache (srv_bcache.c) grows
+//               only while more than C is free, and an allocation that
+//               finds less than C free first takes some back from it
+// ----------------------------------------------------------------------
+#include "bcache.h"
+static uint64_t g_mark_r, g_mark_l, g_mark_h, g_mark_c;
+static uint64_t g_low_down;                    // the cache's cursor in the low zone (top down)
+static void marks_init(uint64_t t) {
+    const uint64_t mib = (1ULL << 20) / PAGE_SIZE;
+    uint64_t r = 4 * mib + t / 64;
+    if (r > 32 * mib) r = 32 * mib;
+    uint64_t l = r + (t / 100 > mib ? t / 100 : mib);
+    uint64_t h = l + (t / 50 > 2 * mib ? t / 50 : 2 * mib);
+    uint64_t c = h + (t / 20 > 4 * mib ? t / 20 : 4 * mib);
+    g_mark_r = r; g_mark_l = l; g_mark_h = h; g_mark_c = c;
+}
+uint64_t pmm_cache_floor(void) { return g_mark_c; }
+void pmm_marks(uint64_t *reserve, uint64_t *low, uint64_t *high, uint64_t *floor) {
+    if (reserve) *reserve = g_mark_r;
+    if (low) *low = g_mark_l;
+    if (high) *high = g_mark_h;
+    if (floor) *floor = g_mark_c;
+}
+#endif
+
 static zone_t *zone_of(uint64_t pa) {
     if (pa >= g_low.base && pa < g_low.base + g_low.frames * PAGE_SIZE) return &g_low;
     if (g_high.bm && pa >= g_high.base && pa < g_high.base + g_high.frames * PAGE_SIZE) return &g_high;
@@ -171,6 +203,9 @@ void pmm_consume_e820(const mmap_entry_t *entries, uint32_t n) {
         }
     }
     g_total_frames = freed_low + freed_high + PMM_BASE / PAGE_SIZE;
+#ifdef SERVER_BUILD
+    marks_init(g_total_frames);
+#endif
     irq_restore(flags);
     kprintf("[pmm] RAM: %lu MiB total, %lu MiB low (identity) + %lu MiB high (physmap) usable\n",
             (unsigned long)((g_total_frames * PAGE_SIZE) >> 20),
@@ -279,12 +314,68 @@ static void zone_free(zone_t *z, uint64_t pa, uint64_t n) {
     if (first < z->cursor) z->cursor = first;
 }
 
+#ifdef SERVER_BUILD
+// v5.6 Phase 6: memory is short (less than the floor free, in the low zone
+// for a kernel frame): some back from the disk cache first. Before the
+// PMM's lock is taken: the cache gives its frames back through
+// pmm_free_frame. At most 1 MiB at a time (the next allocation takes more).
+static void pressure(int low, uint64_t n) {
+    if (!bcache_frames()) return;
+    uint64_t f = low ? g_low.free : g_low.free + g_high.free;
+    if (f >= g_mark_c + n) return;
+    uint64_t want = g_mark_c + n - f;
+    if (want < 64) want = 64;
+    if (want > 256 + n) want = 256 + n;
+    if (low) bcache_shrink_low(want); else bcache_shrink(want);
+}
+
+// n frames of the low zone, top down (the kernel's own allocations go
+// bottom up: the cache stays out of their way)
+static uint64_t zone_alloc_down(zone_t *z, uint64_t *cur) {
+    if (!z->bm || !z->free) return 0;
+    uint64_t start = *cur && *cur <= z->frames ? *cur : z->frames;
+    for (int pass = 0; pass < 2; pass++) {
+        uint64_t lo = pass == 0 ? 0 : start;
+        for (uint64_t i = pass == 0 ? start : z->frames; i > lo; ) {
+            if ((i & 7) == 0 && i >= lo + 8 && z->bm[(i - 8) / 8] == 0xFF) { i -= 8; continue; }
+            i--;
+            if (!bm_test(z, i)) {
+                bm_set(z, i);
+                z->free--;
+                *cur = i;
+                return z->base + i * PAGE_SIZE;
+            }
+        }
+    }
+    return 0;
+}
+
+// srv_bcache.c: a frame for the disk cache while more than the floor is
+// free (the high zone first; the low zone only while it alone has more
+// than the floor free), not zeroed (the cache fills it). 0: none.
+uint64_t pmm_alloc_frame_cache(void) {
+    uint64_t flags = spin_lock_irqsave(&g_pmm_lock);
+    uint64_t pa = 0;
+    if (g_low.free + g_high.free > g_mark_c) {
+        if (g_high.free) pa = zone_alloc(&g_high);
+        else if (g_low.free > g_mark_c) pa = zone_alloc_down(&g_low, &g_low_down);
+    }
+    spin_unlock_irqrestore(&g_pmm_lock, flags);
+    return pa;
+}
+uint64_t mem_available_frames(void) { return g_low.free + g_high.free + bcache_frames(); }
+#else
+#define pressure(low, n) do { } while (0)
+uint64_t mem_available_frames(void) { return g_low.free + g_high.free; }
+#endif
+
 // Kernel-use frame: low zone only (identity-mapped everywhere), zeroed.
 uint64_t pmm_alloc_frame(void) {
+    pressure(1, 1);
     uint64_t flags = spin_lock_irqsave(&g_pmm_lock);
     uint64_t pa = zone_alloc(&g_low);
     spin_unlock_irqrestore(&g_pmm_lock, flags);
-    if (pa) memset((void *)(uintptr_t)pa, 0, PAGE_SIZE);
+    if (pa) page_zero((void *)(uintptr_t)pa);
     return pa;
 }
 
@@ -292,11 +383,12 @@ uint64_t pmm_alloc_frame(void) {
 // through the physmap. Never use the result as a bare pointer: go
 // through pmm_p2v().
 uint64_t pmm_alloc_frame_user(void) {
+    pressure(0, 1);
     uint64_t flags = spin_lock_irqsave(&g_pmm_lock);
     uint64_t pa = zone_alloc(&g_high);
     if (!pa) pa = zone_alloc(&g_low);
     spin_unlock_irqrestore(&g_pmm_lock, flags);
-    if (pa) memset(pmm_p2v(pa), 0, PAGE_SIZE);
+    if (pa) page_zero(pmm_p2v(pa));
     return pa;
 }
 
@@ -327,21 +419,41 @@ int pmm_addr_in_range(uint64_t pa) {
 // hands out.
 // ----------------------------------------------------------------------
 uint64_t pmm_alloc_contig(uint64_t n) {
+    pressure(1, n);
     uint64_t flags = spin_lock_irqsave(&g_pmm_lock);
     uint64_t pa = zone_alloc_contig(&g_low, n);
     spin_unlock_irqrestore(&g_pmm_lock, flags);
+#ifdef SERVER_BUILD
+    // v5.6 Phase 6: no run that long free: the disk cache's frames of the
+    // low zone may be what splits the runs; all of them back, and again
+    if (!pa && n > 1 && bcache_frames() && bcache_shrink_low(~0ULL)) {
+        flags = spin_lock_irqsave(&g_pmm_lock);
+        pa = zone_alloc_contig(&g_low, n);
+        spin_unlock_irqrestore(&g_pmm_lock, flags);
+    }
+#endif
     return pa;
 }
 
 uint64_t pmm_alloc_contig_user(uint64_t n) {
+    pressure(0, n);
     uint64_t flags = spin_lock_irqsave(&g_pmm_lock);
     uint64_t pa = zone_alloc_contig(&g_high, n);
     if (!pa) pa = zone_alloc_contig(&g_low, n);
     spin_unlock_irqrestore(&g_pmm_lock, flags);
+#ifdef SERVER_BUILD
+    if (!pa && n > 1 && bcache_frames()) {          // (as above, any zone)
+        bcache_drop_all();
+        flags = spin_lock_irqsave(&g_pmm_lock);
+        pa = zone_alloc_contig(&g_high, n);
+        if (!pa) pa = zone_alloc_contig(&g_low, n);
+        spin_unlock_irqrestore(&g_pmm_lock, flags);
+    }
+#endif
     // v5.4: these frames are mapped into a process (window back-buffers):
     // never hand it what an earlier owner left in them (the part of the
     // last page past the window's pixels was not cleared before).
-    if (pa) memset(pmm_p2v(pa), 0, n * PAGE_SIZE);
+    if (pa) for (uint64_t i = 0; i < n; i++) page_zero(pmm_p2v(pa + i * PAGE_SIZE));
     return pa;
 }
 

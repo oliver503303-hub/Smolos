@@ -5,7 +5,7 @@ it first, then `NOTES_FROM_LAST_AI.md` (how the code is organised, one
 addendum per release) and `STABILITY.md` (the rules each release
 follows). This file is about **what is left to do**.
 
-## In progress: server-v5.6 (multicore, memory) — read `docs/SERVER_V56_PLAN.md`
+## server-v5.6 (multicore, memory): released — read `docs/SERVER_V56_PLAN.md`
 
 The owner (2026-09-24): **work only on the Server Edition** (the DSM-like
 one). The Desktop Edition stays at v5.5 and the Pi-hole edition at
@@ -59,9 +59,38 @@ ThreadSanitizer. Read `STABILITY.md`, "v5.6", before touching any of it:
 what may run on which core, the lock order, the lock that crosses a
 switch.
 
-Next: Phase 3 (programs on the other cores: a system call or a fault
-moves the program to core 0 and back, `docs/SERVER_V56_PLAN.md`, "the
-hop").
+Phase 3 (done): programs run on the other cores and move to core 0 for a
+system call and back ("the hop", `task_hop`); the TLB shootdown; ending
+a program another core runs; idle cores taking over programs that wait;
+the password hash (PBKDF2) on an idle core.
+
+Phase 4 (done): with 2 or more cores the network (the card, TCP/IP,
+sockets, mDNS) runs on core 1 only; network functions other code calls
+start with a gate (`net_own.h`) that moves the caller there. The I/O APIC
+sends the card's interrupts to core 1 and the rest to core 0.
+
+Phase 5 (done): core modes (kernel, shared, reserved for virtual
+machines), homes by role (web admin, HTTPS hosting, SSH, file sharing,
+background work, programs), `C:\system\cpu.cfg` (`cores=`, `reserve=`,
+`net=`, `ioapic=`, `pin.NAME=`), Control Panel > Hardware & Power >
+Processor, Info Center > Processor, a graph per core in Resource Monitor.
+`cores=1` behaves as v5.5.
+
+Phase 6 (done): the disk cache (`srv_bcache.c`), pages on first use,
+pointer checks that pin, commit, shared code (`pak.c`), `free()` giving
+memory back (`SYS_MDISCARD`), the encrypted swap file (`srv_swap.c`),
+`mem`, `swap`, `cache`, Info Center > Memory.
+
+Phase 7 (done): the release `versions/server-v5.6`. The full runs found
+and fixed: a stale build (a struct grown in a header, objects that did
+not see it: the Server build now tracks headers, `-MMD -MP`), a
+scheduler weakness at 8 cores (two programs borrowed by one core shared
+it for good while other cores idled: `stealable` in `task.c`), a pin
+that did not move a program that was on core 0 for a page (`isr.c`: a
+pinned program goes home after a fault), kernel log lines and programs'
+lines mixed on the serial port (`serial.c`: a piece goes out with
+interrupts off while the port takes bytes at once), and a race in `cpu
+selftest`'s page-move test on a busy host.
 
 ## Where things stood (2026-09-24, v5.5)
 
@@ -151,7 +180,9 @@ Releases are in `versions/v5.2/` … `versions/v5.5/` (Desktop) and
   new server or listener starts off and is switched on in Control Panel
   / Network Services.
 - The OS stays **visible on LAN scans** (it answers ICMP ping).
-- **No multicore / SMP.** Stay single-CPU.
+- **Several cores only in the Server Edition** (v5.6, asked for by the
+  owner); with `cores=1` it behaves as v5.5. The Desktop Edition stays
+  single-CPU.
 - **Crypto and protocol code comes "from somewhere proven"**, copied
   unchanged, never written by hand: OpenSSH 9.9p2 files in
   `lib/crypto/openssh`, BearSSL in `lib/bearssl`, stb_image in
@@ -168,6 +199,8 @@ Releases are in `versions/v5.2/` … `versions/v5.5/` (Desktop) and
 - **Never work on the Pi-hole edition or the Desktop Edition**: only the Server Edition (the owner, 2026-09-24). Every
   kernel must stay **≤ 587 776 bytes** (stage2 loads at most 574 KiB):
   the Server Edition's kernel is 553 KiB in v5.5, the desktop's 542 KiB.
+  v5.6: the Server kernel is 653 KiB, stored LZ4-compressed as 415 KiB
+  (`kernel.bin`, which is what must fit; stage2 unpacks it).
 
 ## How to build and test (everything is in the repo)
 
@@ -176,9 +209,10 @@ Releases are in `versions/v5.2/` … `versions/v5.5/` (Desktop) and
 make CC=gcc LD=ld OBJCOPY=objcopy NM=nm -j8
 # v5.5: Server edition -> build-server/smolos-5.5-server.img and the update file smolos-5.5-server.sup
 make CC=gcc LD=ld OBJCOPY=objcopy NM=nm BUILD=build-server SERVER=1 -j8
-# after changing a header: make clean (and make BUILD=build-server clean): the Makefile has no header dependencies
+# after changing a header: make clean for the desktop build; the Server build tracks headers (v5.6: -MMD -MP)
 
-bash tools/run_regression.sh OUTDIR        # all 25 QEMU suites (server, vm, lan, grow need the Server build), writes OUTDIR/summary.txt
+bash tools/run_regression.sh OUTDIR        # v5.6: the Server's 12 suites by default (the desktop's by name), writes OUTDIR/summary.txt
+SMP=4 bash tools/run_regression.sh OUTDIR  # v5.6: every VM with 4 cores (1, 2, 4, 8 were run for the release)
 bash tools/run_regression.sh OUTDIR ssh sftp   # just some suites
 sh tools/test_browser.sh                   # browser code on Linux, ASan: 88 checks
 bash tools/test_sftp.sh                    # sftp/scp against real OpenSSH clients, ASan: 107 checks

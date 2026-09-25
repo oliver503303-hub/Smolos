@@ -65,12 +65,14 @@ int serial_rx(void) {
 }
 #endif
 
+#ifndef SERVER_BUILD
 static void port_putc(char c) {
     if (c == '\n') {
         if (tx_wait()) outb(COM1, '\r');
     }
     if (tx_wait()) outb(COM1, (uint8_t)c);
 }
+#endif
 
 // v5.6: the port is written one piece at a time, so what two cores print
 // at once does not mix within a line. Interrupts stay on while a core
@@ -97,6 +99,21 @@ static void port_give(int took) {
 extern void klog_write(const char *s, int n);
 #endif
 
+#ifdef SERVER_BUILD
+// v5.6 Phase 7 (interrupts off): one byte out. A port that is not ready
+// is waited for with interrupts as the caller had them (a missing port
+// may keep it waiting: see tx_wait).
+static void port_out(uint8_t c, uint64_t fl) {
+    if (!tx_ready()) {
+        irq_restore(fl);
+        int ok = tx_wait();
+        (void)irq_save_cli();
+        if (!ok) return;
+    }
+    outb(COM1, c);
+}
+#endif
+
 // v5.6: a piece of kprintf text: into the kernel log in one go, then out
 // of the port
 void serial_write(const char *s, int n) {
@@ -105,9 +122,42 @@ void serial_write(const char *s, int n) {
     if (g_quiet) return;
 #endif
     int took = port_take();
+#ifdef SERVER_BUILD
+    // Phase 7: with interrupts off while the port takes each byte at once
+    // (as a VM's does), so no task switch on this core puts another task's
+    // text inside the piece (two log lines mixed on the serial port:
+    // "listening on po[swap] off: ... rt 80"). A few hundred bytes to an
+    // emulated port take well under a millisecond.
+    uint64_t fl = irq_save_cli();
+    for (int i = 0; i < n; i++) {
+        if (s[i] == '\n') port_out('\r', fl);
+        port_out((uint8_t)s[i], fl);
+    }
+    irq_restore(fl);
+#else
     for (int i = 0; i < n; i++) port_putc(s[i]);
+#endif
     port_give(took);
 }
+
+#ifdef SERVER_BUILD
+// v5.6 Phase 7: a program's text (SYS_WRITE) out of the port in one piece
+// too, the log has it already (klog_prog). Every program's system call
+// runs on core 0, and a task switch there mixed two programs' lines
+// ("listening on port 4[ssh43"). '\r' is left out, '\n' goes as "\r\n".
+void serial_port_write(const char *s, int n) {
+    if (g_quiet) return;
+    int took = port_take();
+    uint64_t fl = irq_save_cli();
+    for (int i = 0; i < n; i++) {
+        if (s[i] == '\r') continue;
+        if (s[i] == '\n') port_out('\r', fl);
+        port_out((uint8_t)s[i], fl);
+    }
+    irq_restore(fl);
+    port_give(took);
+}
+#endif
 
 void serial_putc(char c) {
     serial_write(&c, 1);
