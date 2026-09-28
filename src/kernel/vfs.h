@@ -37,6 +37,7 @@
 #define VFS_EINVAL  22
 #define VFS_EMFILE  24
 #define VFS_ENOSPC  28
+#define VFS_EXDEV   18          // v5.7: a rename between two volumes (a move is a copy there)
 #define VFS_ENOTEMPTY 39
 #define VFS_ENAMETOOLONG 36
 
@@ -104,5 +105,7 @@ int vfs_swap_prepare(uint64_t bytes, fat_extent_t *ext, int max, int *n);   // v
 int vfs_swap_remove(void);
 int vfs_prealloc_new(const char *canon, uint64_t bytes, fat_extent_t *ext, int max, int *n);   // VM Station's new disks (srv_vm.c)
 int vfs_vm_disk(const char *canon, int on, fat_extent_t *ext, int max, int *n);            // a running VM's disk: its runs, pinned
+int vfs_remake_volume_fs(uint32_t lba, uint32_t len, int fs);   // v5.7: C: formatted as FAT32 (1) or exFAT (2) and mounted (grow, convert, Setup)
+void vfs_sync(void);                          // v5.7: the RAM cache's writes to the disk, every volume marked clean (Setup)
 #endif
 #endif

@@ -21,7 +21,8 @@
 // then is the header cleared.
 //
 // Limits: at most 256 MiB of files, the archive at most a third of the
-// new C:, and C: at most 128 GiB (the IDE driver's 28-bit addresses).
+// new C:, and C: at most 128 GiB (the IDE driver's 28-bit addresses;
+// v5.7 Server Edition: 48-bit, so 1 TiB on FAT32, 2 TiB on exFAT).
 #include "kernel.h"
 #include "vfs.h"
 #include "users.h"
@@ -31,6 +32,15 @@
 
 #define GROW_MAGIC     "SMOLGROW"
 #define GROW_FLAG      "/system/grow-c"
+#ifdef SERVER_BUILD
+// v5.7: C: made again as exFAT (and over the whole disk) by the same
+// steps: the owner, "make it exfat". A new server does it by itself at its
+// first start while it grows; a set-up one when an Administrator asks
+// (Storage Manager's "Convert C: to exFAT", `disk convert`). The copy
+// needs room after C:, as a grow does.
+#define CONVERT_FLAG   "/system/convert-c"
+#include "srv_vol.h"
+#endif
 #define GROW_MIN       (64u * 2048)                 // sectors after C: worth growing into
 #define GROW_MAX_DATA  (256u << 20)
 #define LBA28_END      0x0FFFFFFFu
@@ -52,10 +62,23 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v
 static int disk_layout(uint32_t *disk_last, uint32_t *lba, uint32_t *len) {
     uint32_t total = sysdisk_present() ? sysdisk_total_sectors() : 0;
     if (total < 8192) return -1;
+#ifdef SERVER_BUILD
+    // v5.7: the disk drivers take 48-bit addresses (IDE and SATA): C: may
+    // grow to 1 TiB on FAT32 (its 4 KiB clusters' limit) and to 2 TiB, the
+    // MBR's, on exFAT
+    extern int vol_c_fs(void);
+    uint32_t cap = vol_c_fs() == 2 ? 0xFFFFFFFFu : 0x80000000u;
+    if (total > cap) total = cap;
+#else
     if (total > LBA28_END) total = LBA28_END;
+#endif
     *disk_last = total - 1;
     uint8_t mbr[512];
+#ifdef SERVER_BUILD
+    if (sysdisk_read_sectors(0, 1, mbr) < 0 || mbr[510] != 0x55 || mbr[511] != 0xAA || (mbr[446 + 4] != 0x0C && mbr[446 + 4] != 0x07)) return -1;
+#else
     if (sysdisk_read_sectors(0, 1, mbr) < 0 || mbr[510] != 0x55 || mbr[511] != 0xAA || mbr[446 + 4] != 0x0C) return -1;
+#endif
     memcpy(lba, mbr + 446 + 8, 4);
     memcpy(len, mbr + 446 + 12, 4);
     if (!*lba || !*len || (uint64_t)*lba + *len > (uint64_t)*disk_last + 1) return -1;
@@ -92,6 +115,9 @@ static void list_dir(arch_t *a, const char *dir) {
         if (!strcmp(de.name, ".") || !strcmp(de.name, "..")) continue;
         if (ksnprintf(child, sizeof(child), "%s/%s", strcmp(dir, "/") ? dir : "", de.name) >= (int)sizeof(child) - 1) { a->bad = 1; break; }
         if (!strcmp(child, GROW_FLAG)) continue;
+#ifdef SERVER_BUILD
+        if (!strcmp(child, CONVERT_FLAG)) continue;
+#endif
 #ifdef SERVER_BUILD
         if (!strcmp(child, "/system/swapfile")) continue;   // v5.6 Phase 6: made again by the swap once C: is up
 #endif
@@ -150,11 +176,14 @@ static int read_all(uint32_t lba, uint8_t *dst, uint32_t bytes) {
 }
 
 // header sector: magic, version, archive lba, bytes, new C: lba and length, SHA-256 of the archive, SHA-256 of 0..59
-static int header_write(uint32_t at, uint32_t alba, uint32_t abytes, uint32_t plba, uint32_t plen, const uint8_t sha[32]) {
+// (v5.7: the version's second byte is the file system the new C: gets,
+// FS_FAT32 or FS_EXFAT; 0, as every header before v5.7 has, is FAT32)
+static int header_write(uint32_t at, uint32_t alba, uint32_t abytes, uint32_t plba, uint32_t plen, const uint8_t sha[32], int fs) {
     uint8_t h[512];
     memset(h, 0, sizeof(h));
     memcpy(h, GROW_MAGIC, 8);
-    wr32(h + 8, 1); wr32(h + 12, alba); wr32(h + 16, abytes); wr32(h + 20, plba); wr32(h + 24, plen);
+    wr32(h + 8, 1u | ((uint32_t)(fs == 2 ? 2 : 0) << 8));   // (FAT32: 1, as before)
+    wr32(h + 12, alba); wr32(h + 16, abytes); wr32(h + 20, plba); wr32(h + 24, plen);
     memcpy(h + 28, sha, 32);
     upd_sha256(h, 60, h + 60);
     return write_verify(at, h, 512);
@@ -178,15 +207,25 @@ static int rec_at(const uint8_t *arch, uint32_t abytes, uint32_t off, uint32_t *
     return *pl && *pl < VFS_PATH_MAX && (uint64_t)off + REC_HDR + *pl + *size <= abytes;
 }
 
-static int rebuild(const uint8_t *arch, uint32_t abytes, uint32_t plba, uint32_t plen) {
+static int rebuild(const uint8_t *arch, uint32_t abytes, uint32_t plba, uint32_t plen, int fs) {
+#ifdef SERVER_BUILD
+    kprintf("[storage] formatting C: over %u MiB (%s)\n", plen / 2048, fs == FS_EXFAT ? "exFAT" : "FAT32");
+    if (vfs_remake_volume_fs(plba, plen, fs) < 0) { kprintf("[storage] formatting C: failed\n"); return -1; }
+    { uint32_t l; vfs_partition(&l, &plen); }             // (a FAT32 made instead of exFAT ends by 1 TiB)
+#else
+    (void)fs;
     kprintf("[storage] formatting C: over %u MiB\n", plen / 2048);
     if (vfs_remake_volume(plba, plen) < 0) { kprintf("[storage] formatting C: failed\n"); return -1; }
+#endif
     uint8_t mbr[512];
     if (sysdisk_read_sectors(0, 1, mbr) < 0) return -1;
     uint32_t cur;
     memcpy(&cur, mbr + 446 + 8, 4);
     if (cur != plba) return -1;
     memcpy(mbr + 446 + 12, &plen, 4);
+#ifdef SERVER_BUILD
+    mbr[446 + 4] = vol_c_fs() == FS_EXFAT ? 0x07 : 0x0C;   // (the type of what C: became)
+#endif
     if (write_verify(0, mbr, 512) < 0) { kprintf("[storage] writing the partition table failed\n"); return -1; }
     uint32_t dirs = 0, files = 0;
     // folders and files in the order they were listed (a folder before its contents)
@@ -226,7 +265,16 @@ static int rebuild(const uint8_t *arch, uint32_t abytes, uint32_t plba, uint32_t
         vfs_set_mtime(path, rd32(r + 3));
         off += REC_HDR + pl + size;
     }
+#ifdef SERVER_BUILD
+    // v5.7: what the write cache holds of the new C: on the disk before the
+    // caller clears the header (the copy is the only one until then)
+    vfs_sync();
+#endif
     kprintf("[storage] C: now fills the disk: %u MiB, %u folders and %u files copied back and compared\n", plen / 2048, dirs, files);
+#ifdef SERVER_BUILD
+    kprintf("[storage] C: is %s\n", vol_c_fs() == FS_EXFAT ? "exFAT" : "FAT32");
+    if (fs == FS_EXFAT && vol_c_fs() == FS_EXFAT) vfs_unlink(CONVERT_FLAG);
+#endif
     return 0;
 }
 
@@ -241,7 +289,9 @@ static void recover(uint32_t disk_last, uint32_t cur_lba, uint32_t cur_len) {
     if ((uint64_t)cur_lba + cur_len > disk_last) return;
     if (sysdisk_read_sectors(disk_last, 1, h) < 0 || memcmp(h, GROW_MAGIC, 8)) return;
     upd_sha256(h, 60, sum);
-    if (memcmp(sum, h + 60, 32) || rd32(h + 8) != 1) { kprintf("[storage] the grow header at the end of the disk is damaged: ignored\n"); return; }
+    if (memcmp(sum, h + 60, 32) || (rd32(h + 8) & 0xFF) != 1) { kprintf("[storage] the grow header at the end of the disk is damaged: ignored\n"); return; }
+    int fs = (int)(rd32(h + 8) >> 8);
+    if (!fs) fs = 1;                                      // (before v5.7: FAT32)
     uint32_t alba = rd32(h + 12), abytes = rd32(h + 16), plba = rd32(h + 20), plen = rd32(h + 24);
     if (plba != cur_lba || abytes == 0 || abytes > GROW_MAX_DATA + (16u << 20) || alba <= plba || (uint64_t)alba + (abytes + 511) / 512 > disk_last ||
         (uint64_t)plba + plen > disk_last) {
@@ -258,7 +308,7 @@ static void recover(uint32_t disk_last, uint32_t cur_lba, uint32_t cur_len) {
         kprintf("[storage] the copy of C: at the end of the disk is damaged: C: is left as it is (restore the VM snapshot)\n");
         return;
     }
-    if (rebuild(arch, abytes, plba, plen) == 0) header_clear(disk_last);
+    if (rebuild(arch, abytes, plba, plen, fs) == 0) header_clear(disk_last);
     else kprintf("[storage] finishing the grow failed: it is tried again at the next start\n");
     kfree(arch);
 }
@@ -276,9 +326,24 @@ void vfs_grow_at_boot(int new_server) {
     if (layout(&disk_last, &lba, &len) < 0) return;
     vfs_stat_t st;
     int asked = vfs_stat(GROW_FLAG, &st) == 0;
+    int fs = 1;                                           // (FAT32)
+#ifdef SERVER_BUILD
+    // v5.7: exFAT when asked, and for a new server as it grows
+    fs = vol_c_fs();
+    int conv_asked = vfs_stat(CONVERT_FLAG, &st) == 0;
+    if (conv_asked && fs == FS_EXFAT) { vfs_unlink(CONVERT_FLAG); conv_asked = 0; }
+    if (conv_asked || (new_server && fs == FS_FAT32)) fs = FS_EXFAT;
+    if (conv_asked) asked = 1;
+#endif
     uint32_t plen = disk_last - lba;                      // up to the header sector
     if (plen < len + GROW_MIN) {
         if (asked) { vfs_unlink(GROW_FLAG); kprintf("[storage] C: already fills the disk\n"); }
+#ifdef SERVER_BUILD
+        if (conv_asked) {
+            vfs_unlink(CONVERT_FLAG);
+            kprintf("[storage] C: cannot become exFAT: its copy needs 64 MiB after C: (make the virtual disk a little bigger, then ask again)\n");
+        }
+#endif
         return;
     }
     if (!new_server && !asked) {
@@ -290,13 +355,24 @@ void vfs_grow_at_boot(int new_server) {
         return;
     }
     uint64_t used = vfs_total_bytes() - vfs_free_bytes();
-    if (used > GROW_MAX_DATA) { kprintf("[storage] C: holds more than 256 MiB: it is not grown\n"); if (asked) vfs_unlink(GROW_FLAG); return; }
+#ifdef SERVER_BUILD
+    if (vfs_stat("/system/swapfile", &st) == 0 && st.size <= used) used -= st.size;   // (not copied: made again)
+#endif
+    if (used > GROW_MAX_DATA) {
+        kprintf("[storage] C: holds more than 256 MiB: it is not grown\n");
+        if (asked) vfs_unlink(GROW_FLAG);
+#ifdef SERVER_BUILD
+        vfs_unlink(CONVERT_FLAG);
+#endif
+        return;
+    }
     arch_t a;
     memset(&a, 0, sizeof(a));
     a.cap = (uint32_t)used + (8u << 20);
     a.buf = (uint8_t *)kmalloc(a.cap);
     if (!a.buf) { kprintf("[storage] not enough memory to grow C:\n"); return; }
-    kprintf("[storage] growing C: from %u MiB to %u MiB%s\n", len / 2048, plen / 2048, asked ? " (an Administrator asked)" : " (a new server)");
+    kprintf("[storage] growing C: from %u MiB to %u MiB%s%s\n", len / 2048, plen / 2048, asked ? " (an Administrator asked)" : " (a new server)",
+            fs == 2 ? ", as exFAT" : "");
     if (collect(&a) < 0) { kprintf("[storage] C: could not be read completely: it is not grown\n"); kfree(a.buf); return; }
     uint32_t asec = (a.n + 511) / 512, alba = disk_last - asec;
     if (alba < lba + len || (uint64_t)a.n * 3 > (uint64_t)plen * 512) {
@@ -307,13 +383,13 @@ void vfs_grow_at_boot(int new_server) {
     uint8_t sha[32];
     upd_sha256(a.buf, a.n, sha);
     // the copy first (after the old C:, where nothing lives), then the header
-    if (write_verify(alba, a.buf, a.n) < 0 || header_write(disk_last, alba, a.n, lba, plen, sha) < 0) {
+    if (write_verify(alba, a.buf, a.n) < 0 || header_write(disk_last, alba, a.n, lba, plen, sha, fs) < 0) {
         kprintf("[storage] writing the copy of C: failed: C: is left as it is\n");
         header_clear(disk_last);
         kfree(a.buf);
         return;
     }
-    if (rebuild(a.buf, a.n, lba, plen) == 0) header_clear(disk_last);
+    if (rebuild(a.buf, a.n, lba, plen, fs) == 0) header_clear(disk_last);
     else kprintf("[storage] growing C: failed: it is tried again from the copy at the next start\n");
     kfree(a.buf);
 }
@@ -341,6 +417,31 @@ void disk_cmd(cmd_ctx_t *c, int argc, char **argv) {
         cmd_out(c, b);
         return;
     }
+#ifdef SERVER_BUILD
+    // v5.7: C: made again as exFAT at the next start (the room after C:
+    // holds the copy; C: grows over the whole disk at the same time)
+    if (argc >= 2 && !strcmp(argv[1], "convert")) {
+        if (!users_caller_is_admin()) { cmd_out(c, "Access is denied: only an Administrator can do that."); return; }
+        if (!ok) { cmd_out(c, "C: is not on a disk."); return; }
+        if (argc >= 3 && !strcmp(argv[2], "off")) { vfs_unlink(CONVERT_FLAG); cmd_out(c, "C: will not be converted."); return; }
+        if (vol_c_fs() == FS_EXFAT) { cmd_out(c, "C: is exFAT already."); return; }
+        if (disk_last - lba < len + GROW_MIN) {
+            cmd_out(c, "C: cannot be converted now: its copy needs 64 MiB after C: on the disk. Make the virtual disk a little bigger "
+                       "(Proxmox: Hardware > Hard Disk > Disk Action > Resize), restart, then convert.");
+            return;
+        }
+        vfs_stat_t sw;
+        uint64_t used = vfs_total_bytes() - vfs_free_bytes();
+        if (vfs_stat("/system/swapfile", &sw) == 0 && sw.size <= used) used -= sw.size;
+        if (used > GROW_MAX_DATA) { cmd_out(c, "C: holds more than 256 MiB of files: it cannot be converted (move files to another volume first)."); return; }
+        int r = vfs_write_file(CONVERT_FLAG, "make C: exFAT (and grow it over the disk) at the next start\n", 60);
+        if (r < 0) { ksnprintf(b, sizeof(b), "could not write C:\\system\\convert-c (%s)", vfs_strerror(r)); cmd_out(c, b); return; }
+        kprintf("[storage] an Administrator asked to make C: exFAT at the next start\n");
+        ksnprintf(b, sizeof(b), "C: becomes exFAT (%u MiB) at the next restart.", (disk_last - lba) / 2048);
+        cmd_out(c, b);
+        return;
+    }
+#endif
     vfs_stat_t st;
     ksnprintf(b, sizeof(b), "model=%s", sysdisk_present() ? sysdisk_model() : ""); cmd_out(c, b);
     ksnprintf(b, sizeof(b), "disk_bytes=%lu", (unsigned long)((uint64_t)sysdisk_total_sectors() * 512)); cmd_out(c, b);
@@ -354,6 +455,12 @@ void disk_cmd(cmd_ctx_t *c, int argc, char **argv) {
     ksnprintf(b, sizeof(b), "grow_to=%lu", (unsigned long)(ok ? (uint64_t)(disk_last - lba) * 512 : 0)); cmd_out(c, b);
     ksnprintf(b, sizeof(b), "grow_pending=%d", vfs_stat(GROW_FLAG, &st) == 0); cmd_out(c, b);
     ksnprintf(b, sizeof(b), "volume=%s", vfs_volume_name()); cmd_out(c, b);
+#ifdef SERVER_BUILD
+    ksnprintf(b, sizeof(b), "fs=%s", vol_c_fs() == FS_EXFAT ? "exFAT" : vol_c_fs() == FS_FAT32 ? "FAT32" : "none"); cmd_out(c, b);
+    ksnprintf(b, sizeof(b), "convert_possible=%d", ok && vol_c_fs() == FS_FAT32 && after >= GROW_MIN); cmd_out(c, b);
+    ksnprintf(b, sizeof(b), "convert_pending=%d", vfs_stat(CONVERT_FLAG, &st) == 0); cmd_out(c, b);
+    ksnprintf(b, sizeof(b), "bus=%s", sysdisk_bus()); cmd_out(c, b);
+#endif
 #ifdef SERVER_BUILD
     char m[140];                                    // v5.6 Phase 6: how the disk is driven (ata.c)
     sysdisk_mode(m, sizeof(m));

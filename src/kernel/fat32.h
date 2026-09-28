@@ -46,5 +46,15 @@ void     fat_cache_stats(uint32_t *hits, uint32_t *misses);
 typedef struct { uint32_t lba, sectors; } fat_extent_t;
 int      fat_prealloc(fat_ent_t *e, uint32_t bytes);                         // clusters for a new, empty file, not written
 int      fat_extents(fat_ent_t *e, fat_extent_t *out, int max);              // its disk runs; how many, or -1
+// v5.7 (Server Edition): several volumes. Each has a context (its place,
+// its sector cache); the calls above act on the one fat_use() chose (0:
+// C:'s, the first). vfs.c chooses under its lock.
+#ifdef SERVER_BUILD
+typedef struct fat_ctx fat_vol_t;
+fat_vol_t *fat_vol_new(void *dev);          // a context for a volume on that disk (a bdev_t); 0: no memory
+void       fat_vol_free(fat_vol_t *v);
+void       fat_use(fat_vol_t *v);
+fat_vol_t *fat_vol0(void);
+#endif
 
 #endif

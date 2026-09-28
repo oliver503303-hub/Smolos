@@ -8,12 +8,14 @@ The server image boots on each bus the owner's Proxmox can give it:
   - sata: an AHCI adapter on the pc machine (Proxmox's "SATA" disks);
   - q35: the q35 machine, whose disks sit on its own AHCI adapter;
 each time with a second, empty disk on the same bus. Each boot must: find
-the disks (`disk list`), take the right one as the system disk, load the
-app pack from it, mount C:, start the web admin, and survive writing and
-reading back a file of 8 MiB through the file system (the disk's sectors
-checked on the host afterwards). Writes OUTDIR/checks.txt.
+both disks, take the right one as the system disk, load the app pack from
+it, mount C: and start the web admin, without a kernel fault (files on
+SATA volumes: tools/test_volumes.py). Then (v5.7: 48-bit LBA on both buses) a
+new server on a 300 GiB disk, IDE and SATA: at its first start C: grows
+over the whole disk, past the 128 GiB that 28-bit addresses reach (its
+files parked at the disk's end and copied back). Writes OUTDIR/checks.txt.
 """
-import hashlib, os, shutil, subprocess, sys, time
+import hashlib, os, re, shutil, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -59,6 +61,31 @@ def boot(img, out, bus, extra_disk):
         return None
 
 
+def big_disk(img, out, bus):
+    d = os.path.join(out, 'big-' + bus)
+    os.makedirs(d, exist_ok=True)
+    mine = os.path.join(d, 'big.img')
+    shutil.copy(img, mine)
+    with open(mine, 'r+b') as f:
+        f.truncate(300 << 30)                                  # (sparse)
+    vm = VM(mine, d, mem=1024, disk_bus=bus)
+    vm.start()
+    try:
+        vm.wait_serial('C: now fills the disk', 900)
+        log = vm.serial()
+        m = re.search(r'C: now fills the disk: (\d+) MiB', log)
+        mib = int(m.group(1)) if m else 0
+        ok(mib > 200000, '%s: a new server on a 300 GiB disk: C: grew to %d MiB (past 128 GiB: 48-bit LBA)' % (bus, mib),
+           [l for l in log.splitlines() if '[storage]' in l or '[ata]' in l or '[sata]' in l][-6:])
+        vm.wait_serial('listening on port 5000', 300)
+        ok(not any(k in vm.serial() for k in ('KERNEL PANIC', 'panic:', '[fault] kernel', 'double fault')), f'{bus} big disk: no kernel fault')
+    except Exception as e:
+        ok(False, f'{bus}: the 300 GiB disk', repr(e)[:300])
+    finally:
+        vm.stop()
+        os.unlink(mine)
+
+
 def main():
     img, out = sys.argv[1], sys.argv[2]
     os.makedirs(out, exist_ok=True)
@@ -73,6 +100,9 @@ def main():
         vm = boot(mine, out, bus, extra)
         if vm:
             vm.stop()
+    if '--quick' not in sys.argv:
+        for bus in ('ide', 'sata'):
+            big_disk(img, out, bus)
     open(os.path.join(out, 'checks.txt'), 'w').write('\n'.join(lines) + '\n')
     n = len(lines)
     print('test_sata: %d passed, %d failed' % (n - fails, fails))

@@ -49,6 +49,13 @@
 static int g_present = 0;
 static uint32_t g_sectors = 0;
 static char g_model[41];
+#ifdef SERVER_BUILD
+// v5.7: 48-bit LBA (IDENTIFY word 83 bit 10): a disk bigger than 128 GiB
+// is used to its end (up to 2 TiB: the calls take 32-bit sector numbers).
+// The 48-bit commands are sent only for sectors past 128 GiB; below, the
+// commands are the ones every release before sent.
+static int g_lba48;
+#endif
 
 // v5.6 Phase 6: faster programmed I/O. READ/WRITE MULTIPLE move g_mult
 // sectors per data request (QEMU then makes one request to its disk file
@@ -170,6 +177,26 @@ static int ata_wait_idle(void) {
 // the registers of a command (count 1..ATA_MAX_SECTORS), then the command
 static int ata_cmd(uint32_t lba, uint32_t count, uint8_t cmd) {
     if (ata_wait_idle() < 0) return -1;
+#ifdef SERVER_BUILD
+    if (g_lba48 && (uint64_t)lba + count > (1u << 28)) {
+        // the EXT form: the registers take the high bytes, then the low ones
+        uint8_t ext = cmd == ATA_CMD_READ_PIO ? 0x24 : cmd == ATA_CMD_WRITE_PIO ? 0x34 :
+                      cmd == ATA_CMD_READ_MULT ? 0x29 : cmd == ATA_CMD_WRITE_MULT ? 0x39 : 0;
+        if (!ext) return -1;
+        outb(ATA_PRI_DRIVE, 0x40);
+        ata_io_wait();
+        outb(ATA_PRI_SECCOUNT, (uint8_t)(count >> 8));
+        outb(ATA_PRI_LBA0, (uint8_t)(lba >> 24));
+        outb(ATA_PRI_LBA1, 0);
+        outb(ATA_PRI_LBA2, 0);
+        outb(ATA_PRI_SECCOUNT, (uint8_t)count);
+        outb(ATA_PRI_LBA0, (uint8_t)lba);
+        outb(ATA_PRI_LBA1, (uint8_t)(lba >> 8));
+        outb(ATA_PRI_LBA2, (uint8_t)(lba >> 16));
+        outb(ATA_PRI_CMD, ext);
+        return 0;
+    }
+#endif
     outb(ATA_PRI_DRIVE, 0xE0 | ((lba >> 24) & 0x0F));
     ata_io_wait();
     outb(ATA_PRI_SECCOUNT, (uint8_t)count);
@@ -305,6 +332,9 @@ void ata_lock_external(void)   { ata_lock(); }
 void ata_unlock_external(void) { ata_unlock(); }
 
 static int range_ok(uint32_t lba, uint32_t count) {
+#ifdef SERVER_BUILD
+    if (!g_lba48)
+#endif
     if (lba >= (1u << 28) || (uint64_t)lba + count > (1u << 28)) return 0;
     // Also bound by the device's own capacity (IDENTIFY word 60/61).
     if (g_sectors && (uint64_t)lba + count > g_sectors) return 0;
@@ -518,6 +548,15 @@ void ata_init(void) {
     for (int i = 0; i < 256; i++) id[i] = inw(ATA_PRI_DATA);
 
     g_sectors = ((uint32_t)id[61] << 16) | id[60];
+#ifdef SERVER_BUILD
+    if ((id[83] & 0xC000) == 0x4000 && (id[83] & (1u << 10))) {
+        uint64_t n48 = (uint64_t)id[100] | ((uint64_t)id[101] << 16) | ((uint64_t)id[102] << 32) | ((uint64_t)id[103] << 48);
+        if (n48 > g_sectors) {
+            g_lba48 = 1;
+            g_sectors = n48 > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)n48;
+        }
+    }
+#endif
 
     // Model is 40 bytes at words 27..46, byte-swapped.
     for (int i = 0; i < 20; i++) {

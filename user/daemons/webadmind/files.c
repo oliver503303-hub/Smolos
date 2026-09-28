@@ -127,6 +127,7 @@ static long rm_tree(const char *p, int depth) {
     long e = plat_rmdir(p);
     return r < 0 ? r : e;
 }
+#define WA_EXDEV 18                         // v5.7: a rename between two volumes (the kernel's VFS_EXDEV)
 static long copy_file(const char *from, const char *to, int overwrite) {
     int in = plat_open(from, PLAT_O_RDONLY);
     if (in < 0) return in;
@@ -227,6 +228,12 @@ static void change(conn_t *c, session_t *s) {
                         plat_stat_t st;
                         if (overwrite && plat_stat(dst, &st) == 0 && !st.is_dir) plat_unlink(dst);
                         e = plat_rename(it, dst);
+                        // v5.7: onto another volume (C:\Volumes\...) a move is a
+                        // copy, and the original goes only when all of it arrived
+                        if (e == -WA_EXDEV) {
+                            e = copy_tree(it, dst, overwrite, 0);
+                            if (e == 0) e = rm_tree(it, 0);
+                        }
                     }
                 }
                 if (e < 0) { failed++; if (!first_err[0]) snprintf(first_err, sizeof(first_err), "%s: %s", base_of(it), err_text(e)); }

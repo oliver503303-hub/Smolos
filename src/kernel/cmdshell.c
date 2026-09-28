@@ -423,7 +423,7 @@ static void run_locked(cmd_ctx_t *c, char *line) {
                 "          users netstat services ntp ntpserver web [restart]\n"
                 "          net timezone log shutdown restart update disk"
 #ifdef SERVER_BUILD
-                " desktop cpu"
+                " desktop cpu volume"
 #endif
                 );
         if (c->remote && SERVER_RUN_REMOTE) cmd_out(c, "          run <program> [arguments], run list, exit (ends this session)");
@@ -593,6 +593,16 @@ static void run_locked(cmd_ctx_t *c, char *line) {
         char a[VFS_PATH_MAX], b[VFS_PATH_MAX];
         if (t_path(c, argv[1], a) < 0 || t_path(c, argv[2], b) < 0) { cmd_out(c, "bad path"); return; }
         int r = vfs_rename(a, b);
+#ifdef SERVER_BUILD
+        // v5.7: between two volumes a move is a copy, then the old file goes
+        if (r == -VFS_EXDEV) {
+            vfs_stat_t st;
+            if (vfs_stat(a, &st) == 0 && st.is_dir) { cmd_out(c, "a folder cannot be moved to another volume: copy what is in it"); return; }
+            int64_t n = t_copy(a, b);
+            r = n < 0 ? (int)n : vfs_unlink(a);
+            if (r == 0) { char m[64]; ksnprintf(m, sizeof(m), "moved %lu bytes to the other volume", (unsigned long)n); cmd_out(c, m); return; }
+        }
+#endif
         if (r < 0) cmd_out(c, vfs_strerror(r));
     } else if (!strcmp(argv[0], "stat") && argc >= 2) {
         char canon[VFS_PATH_MAX]; vfs_stat_t st;
@@ -747,6 +757,10 @@ static void run_locked(cmd_ctx_t *c, char *line) {
         ksnprintf(b, sizeof(b), "C:  %s  %lu MiB free of %lu MiB", vfs_volume_name(),
                   (unsigned long)(vfs_free_bytes() >> 20), (unsigned long)(vfs_total_bytes() >> 20));
         cmd_out(c, b);
+#ifdef SERVER_BUILD
+        extern void vol_df(cmd_ctx_t *c);
+        vol_df(c);                                      // v5.7: the volumes under C:\Volumes
+#endif
     } else if (!strcmp(argv[0], "write") && argc >= 3) {
         static char buf[FS_MAX_SIZE]; int n = 0;   // off the WM task stack
         for (int i = 2; i < argc; i++) {
@@ -857,6 +871,12 @@ static void run_locked(cmd_ctx_t *c, char *line) {
 #endif
         extern void disk_cmd(cmd_ctx_t *c, int argc, char **argv);
         disk_cmd(c, argc, argv);
+#ifdef SERVER_BUILD
+    } else if (!strcmp(argv[0], "volume")) {
+        // v5.7: the volumes (Storage Manager): list, create, eject, mount, rename, check, erase
+        extern void vol_cmd(struct cmd_ctx *c, int argc, char **argv);
+        vol_cmd(c, argc, argv);
+#endif
     } else if (!strcmp(argv[0], "update")) {
         // v5.5: check or install an update file (update.c)
         extern void update_cmd(cmd_ctx_t *c, int argc, char **argv);

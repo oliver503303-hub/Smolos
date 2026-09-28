@@ -378,6 +378,8 @@ void kmain(boot_info_t *bi) {
         kprintf("[boot] warning: console task spawn failed\n");
     extern void swap_start(void);
     swap_start();                 // v5.6 Phase 6: the encrypted swap file and its pager (srv_swap.c)
+    extern void bcache_start_flusher(void);
+    bcache_start_flusher();       // v5.7: the writes held in the disk cache go to the disk (srv_bcache.c; a task: after sched_init)
     extern void vm_boot(void);
     vm_boot();                    // VM Station: the machines in C:\system\vms (srv_vm.c)
 #else

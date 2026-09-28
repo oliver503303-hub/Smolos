@@ -45,6 +45,9 @@
 // edition's CD says so in its title.
 #ifdef PIHOLE_BUILD
 #define SETUP_FS    "SmolFS"
+#elif defined(SERVER_BUILD)
+#define SETUP_FS    "exFAT"          // v5.7: the owner, "make it exfat" (FAT32 only if exFAT cannot be made)
+#include "srv_vol.h"
 #else
 #define SETUP_FS    "FAT32"
 #endif
@@ -222,6 +225,9 @@ static void probe_disk(disk_t *d) {
     uint8_t buf[512];
     if (d->sectors > LAY_PART1_LBA && PROBE_READ_OK(sysdisk_read_sectors(LAY_PART1_LBA, 1, buf))) {
         d->has_smolfs = buf[510] == 0x55 && buf[511] == 0xAA && !memcmp(buf + 82, "FAT32   ", 8);
+#ifdef SERVER_BUILD
+        if (buf[510] == 0x55 && buf[511] == 0xAA && !memcmp(buf + 3, "EXFAT   ", 8)) d->has_smolfs = 1;   // v5.7: C: as exFAT
+#endif
     }
     if (d->sectors > LAY_KERNEL_LBA && PROBE_READ_OK(sysdisk_read_sectors(LAY_KERNEL_LBA, 1, buf)))
         d->has_boot = memcmp(buf, KH_MAGIC, 8) == 0;
@@ -262,12 +268,22 @@ static int write_mbr(const payload_t *p, uint32_t disk_sectors, int row) {
     // Partition 1: LBA 2048 .. end of disk (LBA28-capped), type 0xDA
     // "non-FS data", not bootable (BIOS runs the MBR code, not the
     // partition). Same entry scripts/write_mbr_part.py writes.
+#ifdef SERVER_BUILD
+    // v5.7: 48-bit disk addresses and exFAT (type 0x07): C: may reach
+    // 2 TiB, the partition table's limit (do_install sets the type and
+    // length again if C: had to be FAT32)
+    uint32_t end = disk_sectors;
+#else
     uint32_t end = disk_sectors < 0x0FFFFFFFu ? disk_sectors : 0x0FFFFFFFu;
+#endif
     uint32_t len = end - LAY_PART1_LBA;
     uint8_t *e = mbr + 446;
     memset(e, 0, 64);
     e[0] = 0x00; e[1] = 0x00; e[2] = 0x02; e[3] = 0x00;
     e[4] = 0x0C; e[5] = 0xFE; e[6] = 0xFF; e[7] = 0xFF;     // 0x0C = FAT32 (LBA)
+#ifdef SERVER_BUILD
+    e[4] = 0x07;                                            // exFAT
+#endif
     uint32_t lba = LAY_PART1_LBA;
     memcpy(e + 8, &lba, 4);
     memcpy(e + 12, &len, 4);
@@ -302,8 +318,12 @@ extern const int setup_docs_count __attribute__((weak));
 void web_ensure_files(void) __attribute__((weak));
 static int seed_write(const char *path, const void *data, uint32_t n) { return vfs_write_file(path, data, n) < 0 ? -1 : 0; }
 static int seed_files(int row) {
+#ifdef SERVER_BUILD
+    vfs_init();                                       // v5.7: C: from the partition table, as at every start (exFAT or FAT32)
+#else
     if (fat_mount(LAY_PART1_LBA, 0) != 0) return -1;
     vfs_init();
+#endif
     if (!vfs_uses_disk()) return -1;
     vfs_mkdir_p("/Users/Public"); vfs_mkdir_p("/www"); vfs_mkdir_p("/system"); vfs_mkdir_p("/Docs");   // v5.4: homes are made by the first start
     int total = 3 + (&setup_docs_count ? setup_docs_count : 0), done = 0;
@@ -321,7 +341,12 @@ static int seed_files(int row) {
                           "See README.TXT for the layout.\n";
     if (seed_write("/welcome.txt", welcome, (uint32_t)strlen(welcome)) < 0) return -2;
     progress_box(row, "Copying files", ++done * 100 / total);
+#ifdef SERVER_BUILD
+    char motd[80];
+    ksnprintf(motd, sizeof(motd), "%s on the %s disk - your edits survive reboots.\n", vol_c_fs() == FS_EXFAT ? "exFAT" : "FAT32", sysdisk_bus());
+#else
     const char *motd = "FAT32 on IDE disk - your edits survive reboots.\n";
+#endif
     if (seed_write("/motd.txt", motd, (uint32_t)strlen(motd)) < 0) return -2;
     if (web_ensure_files) web_ensure_files();         // v5.1: C:\\www with README.txt, site.cfg, index.html, 404.html
     const char *notes = "C:\\Users\\Public\n"
@@ -487,8 +512,13 @@ static int screen_disk(const disk_t *d, int repair) {
     }
     r++;
     if (repair) {
+#ifdef SERVER_BUILD
+        r = para(2, r, g_cols - 4, "Repair: Setup will rewrite the master boot record, stage2 and "
+                 "the kernel. C: and every file on it are left alone.", COL_TXT);
+#else
         r = para(2, r, g_cols - 4, "Repair: Setup will rewrite the master boot record, stage2 and "
                  "the kernel. The FAT32 partition and every file on it are left alone.", COL_TXT);
+#endif
     } else if (d->has_smolfs) {
         r = para(2, r, g_cols - 4, "WARNING: this disk already contains a " SETUP_FS " file system. "
                  "Setup will create a new partition table, format the partition and "
@@ -500,9 +530,15 @@ static int screen_disk(const disk_t *d, int repair) {
             if (c == KEY_ESC) return 0;
         }
     } else {
+#ifdef SERVER_BUILD
+        r = para(2, r, g_cols - 4, "Setup will create a partition table, write the boot code and "
+                 "kernel, and format the partition with the exFAT file system "
+                 "(folders, long names, big files; Windows, macOS and Linux read it too).", COL_TXT);
+#else
         r = para(2, r, g_cols - 4, "Setup will create a partition table, write the boot code and "
                  "kernel, and format the partition with the FAT32 file system "
                  "(folders, long names, files of any size; readable by other systems).", COL_TXT);
+#endif
     }
     for (;;) {
         char c = wait_key();
@@ -554,14 +590,35 @@ static const char *do_install(const payload_t *p, const disk_t *d, int repair) {
         kprintf("[setup] app pack written (%u bytes)\n", (unsigned)pb);
     }
     if (!repair) {
+#ifdef SERVER_BUILD
+        // v5.7: exFAT. FAT32 only if exFAT could not be made (then at most
+        // 1 TiB, its 4 KiB clusters' limit): the partition table says which.
+        progress_box(box, "Formatting the partition (exFAT)", 0);
+        if (d->sectors <= LAY_PART1_LBA + 4096 || vfs_remake_volume_fs(LAY_PART1_LBA, d->sectors - LAY_PART1_LBA, FS_EXFAT) != 0)
+            return "formatting the partition failed";
+        {
+            uint8_t mbr[512];
+            uint32_t lba, len;
+            if (vol_c_partition(&lba, &len) < 0 || sysdisk_read_sectors(0, 1, mbr) < 0) return "reading the master boot record failed";
+            mbr[446 + 4] = vol_c_fs() == FS_EXFAT ? 0x07 : 0x0C;
+            memcpy(mbr + 446 + 12, &len, 4);
+            if (write_verify(0, mbr, 512, "Formatting the partition", box) != 0) return "writing the master boot record failed";
+        }
+        progress_box(box, "Formatting the partition (exFAT)", 100);
+        kprintf("[setup] %s formatted\n", vol_c_fs() == FS_EXFAT ? "exFAT" : "FAT32");
+#else
         progress_box(box, "Formatting the partition (FAT32)", 0);
         if (d->sectors <= LAY_PART1_LBA + 4096 || fat_mkfs(LAY_PART1_LBA, d->sectors - LAY_PART1_LBA, "SMOLOS") != 0)
             return "formatting the FAT32 partition failed";
         progress_box(box, "Formatting the partition (FAT32)", 100);
         kprintf("[setup] FAT32 formatted\n");
+#endif
         progress_box(box, "Copying files", 0);
         int e = seed_files(box);
         if (e != 0) return "copying the starter files to the disk failed";
+#ifdef SERVER_BUILD
+        vfs_sync();                                  // v5.7: what the RAM cache holds goes to the disk before the restart
+#endif
         kprintf("[setup] files seeded\n");
     }
     progress_box(box, "Done", 100);
