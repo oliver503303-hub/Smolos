@@ -1,0 +1,18 @@
+# Installer CD test, part 1: boot the ISO with a blank IDE disk and let
+# Setup install SmolOS on it.
+#   python3 tools/qemu_drive.py <blank.img> <outdir> tools/qemu_install.txt --cdrom build/smolos.iso --boot d
+wait running Setup 60
+sleep 2
+shot 30_setup_welcome
+key ret
+sleep 1
+shot 31_setup_license
+type a
+sleep 1
+shot 32_setup_disk
+key ret
+sleep 2
+shot 33_setup_copying
+wait [setup] complete 180
+sleep 1
+shot 34_setup_done

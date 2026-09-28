@@ -1,4 +1,4 @@
-# SmolOS — Desktop Edition v5.5 (classic-XP-style) and Server Edition v5.6
+# SmolOS — Desktop Edition v5.5 (classic-XP-style) and Server Edition v5.7
 
 A small but real custom 64-bit x86 operating system that boots from
 BIOS into a graphical desktop with a working window manager, mouse,
@@ -78,11 +78,15 @@ a fallback address without DHCP, and C: growing into a disk that was
 made bigger (see "Server Edition" below and `versions/server-v5.5/`;
 the desktop's side of v5.5 is in `versions/v5.5/changes.md`).
 **Proxmox/QEMU-only** — see `versions/v5.5/proxmox.md` (desktop) and
-`versions/server-v5.6/proxmox.md` (server). **server-v5.6** (the Server
+`versions/server-v5.7/proxmox.md` (server). **server-v5.6** (the Server
 Edition only) runs on up to 8 cores and manages memory the way a server
 should: a disk cache, programs that share their code and get memory
 when they touch it, and an encrypted swap file (see
-`versions/server-v5.6/`).
+`versions/server-v5.6/`). **server-v5.7** starts from SATA disks too,
+mounts more disks as volumes under `C:\Volumes`, uses exFAT (C: on new
+servers, and new volumes), keeps a write cache in memory, and runs VM
+Station's Linux virtual machines on Intel VT-x as well as AMD-V (see
+`versions/server-v5.7/` and `docs/STORAGE.md`).
 
 This started as a teal splash screen and a fake Win98 desktop. It is
 now a full(ish) toy OS:
@@ -541,12 +545,12 @@ Each version folder contains exactly one flavour — never a mix.
 `versions/AGENTS.md` and `versions/VERSIONS.md` cover the rules and
 the release workflow.
 
-## Server Edition (v5.5, v5.6)
+## Server Edition (v5.5, v5.6, v5.7)
 
 The same kernel and programs as the desktop, built as a server that is
 set up and run from a web browser (`make BUILD=build-server SERVER=1`
-makes `build-server/smolos-5.6-server.img` and the update file
-`smolos-5.6-server.sup`).
+makes `build-server/smolos-5.7-server.img` and the update file
+`smolos-5.7-server.sup`).
 
 **v5.6: several cores and memory.** Up to 8 cores: core 0 runs the
 kernel, core 1 the network, and the programs and services run on the
@@ -560,9 +564,24 @@ back; on a disk with room an encrypted swap file takes the least used
 pages when memory is short. Info Center shows Processor and Memory.
 Details and measurements: `versions/server-v5.6/changes.md`.
 
+**v5.7: disks, exFAT, a write cache, Intel.** The server starts from an
+IDE or a SATA disk (Proxmox's SATA bus, or the q35 machine) of up to
+2 TiB. Every other disk added to the VM can hold a volume, shown as
+`C:\Volumes\<name>`: Storage Manager creates (exFAT or FAT32), ejects,
+mounts, renames, checks and erases them. C: of a new server is exFAT
+(files over 4 GiB; Windows, macOS and Linux read it); Convert C: to
+exFAT changes an existing server's at the next restart. Writes to exFAT
+volumes wait in memory for at most 5 seconds and go to the disk
+together, in order; a volume cut off by a power failure is checked and
+repaired at the next start. VM Station runs Linux VMs on Intel VT-x
+too (tested in the Bochs emulator; not yet on a real Intel processor).
+Details: `docs/STORAGE.md`, `docs/VM_STATION.md` and
+`versions/server-v5.7/changes.md`.
+
 **In Proxmox:** create a VM with SeaBIOS, 1 GiB RAM, the image as an
-**IDE** disk (import it, then resize the disk to what you want: C:
-grows to fill it at the first start), a **VirtIO** network card, and
+**IDE** or **SATA** disk (import it, then resize the disk to what you
+want: C: grows to fill it at the first start), a **VirtIO** network
+card, more disks if you want volumes on them, and
 optionally a serial port and Options > QEMU Guest Agent. Start it. The
 VM screen shows where to go:
 
@@ -591,8 +610,11 @@ widgets, and the apps
   delete, as the signed-in account), **Terminal** (the SmolOS
   Terminal's commands), **Resource Monitor** (live CPU, memory,
   network and disk), **Log Center**, **Package Center** (the built-in
-  services, all off until you run them), **Storage Manager** (the disk,
-  C:, and Expand C: after the disk was made bigger), **Help**.
+  services, all off until you run them), **Storage Manager** (C:,
+  Expand C: after the disk was made bigger, Convert C: to exFAT, the
+  volumes and disks, the memory cache), **VM Station** and **Container
+  Manager** (Linux VMs and Docker containers on cores kept free for
+  them, AMD-V or Intel VT-x: `docs/VM_STATION.md`), **Help**.
 
 **As a VM:** Proxmox's Shutdown presses the ACPI power button (a clean
 shutdown); with the guest agent on, Proxmox shows the server's address,
@@ -612,8 +634,8 @@ take-over, a time client that took any packet, one big copy holding
 up every shell, the sign-in cookie) is in `STABILITY.md` and
 `versions/server-v5.5/changes.md`.
 
-What is not there yet: extra virtual disks as volumes, SATA/SCSI/VirtIO
-disks (use IDE), scheduled backups, your own packages. Tested in
+What is not there yet: SCSI and VirtIO Block disks (use IDE or SATA),
+disks bigger than 2 TiB, scheduled backups, your own packages. Tested in
 Chromium.
 
 ## Pi-hole Edition

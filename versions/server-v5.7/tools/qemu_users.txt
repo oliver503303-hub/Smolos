@@ -1,0 +1,84 @@
+# v5.4: several accounts. The image has Oliver (Administrator, password
+# adminpw1, sharing password share1) and bob (Standard user, bobpw123),
+# written by tools/fatput.py --users. Log on as bob and try what a
+# Standard user may and may not do; Log Off; a wrong password; log on as
+# Oliver and do what an Administrator may; the User Accounts page.
+wait Welcome screen: 2 account 60
+sleep 3
+shot 150_welcome_two_accounts
+key down
+sleep 1
+type bobpw123
+key ret
+wait login ok, user='bob' (Standard user) 60
+sleep 4
+home
+move 714 533
+click
+sleep 1
+move 50 753
+click
+sleep 1
+move 100 422
+click
+sleep 2
+type whoami
+key ret
+type pwd
+key ret
+type write notes.txt written by bob
+key ret
+type cat \system\users.cfg
+key ret
+type write \evil.txt nope
+key ret
+type dir \Users\Oliver
+key ret
+type services ssh on
+key ret
+sleep 2
+shot 151_bob_terminal
+move 50 753
+click
+sleep 1
+move 165 720
+click
+sleep 2
+shot 152_logoff_dialog
+key ret
+wait logged off 30
+sleep 3
+shot 153_welcome_again
+key up
+sleep 1
+type wrongpass
+key ret
+wait wrong password for 'Oliver' 20
+sleep 2
+shot 154_wrong_password
+type adminpw1
+key ret
+wait login ok, user='Oliver' (Administrator) 60
+sleep 4
+home
+move 714 533
+click
+sleep 1
+move 50 753
+click
+sleep 1
+move 100 422
+click
+sleep 2
+type whoami
+key ret
+type cat \Users\bob\notes.txt
+key ret
+type users
+key ret
+sleep 2
+shot 155_oliver_terminal
+type run UserAccounts
+key ret
+sleep 3
+shot 156_user_accounts

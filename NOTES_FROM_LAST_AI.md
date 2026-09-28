@@ -697,3 +697,95 @@ LZ4-compressed: 1 202 176 bytes instead of 2 069 760 (the 39 programs are
   bytes, stored once, that every block may copy from) would get about
   893 000; the decoder would need a dictionary, and a program could then
   not be unpacked without it.
+
+## server-v5.7 addendum — SATA, more disks, exFAT, the write cache, Intel VT-x (Server Edition only)
+
+The owner asked (2026-09-25): "make it bootable with sata, and be able to
+add different drives, also make ram cache and make it exfat, make room
+for new features ... make it able to run intel ... Also fix the bugs".
+Read `versions/server-v5.7/changes.md`, `docs/STORAGE.md`,
+`docs/VM_STATION.md` and `STABILITY.md` ("v5.7 — disks, exFAT, the write
+cache and Intel VT-x"). The Desktop Edition stays at v5.5 and Pi-hole at
+pihole-v2.0: the new code is in `srv_*.c` files or under
+`#ifdef SERVER_BUILD` in shared ones.
+
+- **Disks** (`srv_bdev.c`, `srv_bdev.h`): every disk and CD drive, the
+  system disk among them; `sysdisk_*` (macros in `kernel.h`) is "the
+  disk" for shared code. `srv_ahci.c`: SATA disks and CD drives. `ata.c`
+  (Server): 48-bit LBA, so an IDE disk may be bigger than 128 GiB, and
+  `ata_reset_by_other()` after `atapi.c`'s probe resets the channel.
+- **Volumes** (`srv_vol.c`, `srv_vol.h`): C: and up to 7 more at
+  `C:\Volumes\<label>`; the `volume` command (`volume list` also prints
+  `disk ...` lines that the web admin reads), `df`. `vfs.c` sends a path
+  under `/Volumes/<name>` to its volume and calls the volume layer under
+  its lock. `SYS_VOL_SPACE` (73): a volume's size and free space, for File
+  Station's uploads, SMB and SFTP (`plat_vol_space`).
+- **exFAT** (`srv_exfat.c`, `exfat.h`): pure C over callbacks. Host test:
+  `tools/test_exfat.c` (its build line is at the top: ASan + UBSan; modes
+  `all`, `fuzz`, `--fsck`). `tools/exfat.py` reads and writes exFAT images
+  on the host (the QEMU tests check volumes with it and with `fsck.exfat`).
+- **The write cache** (`srv_bcache.c`): writes of kind `BC_DATA` and
+  `BC_META` wait in memory, `BC_THROUGH` (FAT32) do not; the flush task;
+  `cache write on|off`, `cache config`; `memory.cfg` `wcache=on|off`
+  (`srv_mem.c`, which also writes the file for Storage Manager).
+- **C: as exFAT**: Setup formats C: as exFAT (`setup.c`,
+  `vfs_remake_volume_fs`); the shipped image's FAT32 C: becomes exFAT at
+  the first start, a set-up server's at `disk convert` (`vfs_grow.c`: the
+  grow's archive with a file system byte in its header). `vfs_sync()`
+  writes everything and marks the volumes clean (Setup, the grow).
+- **Web admin**: Storage Manager (`ui/apps.js`, `APPS.storage`: C:,
+  volumes, disks, the cache), `settings.c` sections `disk`, `volume`,
+  `cache`; `api.c` adds `volc` (C:'s file system) to the info.
+- **Intel VT-x** (`srv_vmx.c`): VM Station's second backend; `srv_vm.c`
+  picks it when the processor has VT-x and no AMD-V (`vm probe` says
+  `hv=`). Shared with AMD's: the devices, `vm_msr_other`, `vm_npt_map4k`
+  (EPT leaves take the memory type bits), `vm_idle`. `vm_t.vmx` and
+  `vm_vmx_t` in `srv_vm.h`.
+- **Bochs** (Intel VT-x cannot be emulated by QEMU): `tools/bochs_drive.py`
+  starts the server image under Bochs 2.7 (a Haswell model by default,
+  `--cpu ryzen` for AMD-V), signs in on the serial console and runs a
+  script (`tools/bochs_vmtiny.txt`: VM Station's test guests;
+  `tools/bochs_vmtiny_amd.txt` for Bochs's AMD-V, without the guests its
+  AMD-V gets wrong);
+  `--cpuinfo` decodes a model's VMX/SVM capabilities
+  (`tools/bochs_cpuinfo.asm`). `tools/bochs_alpine.py` boots Alpine Linux
+  in a VM there (the test guests take no interrupts; Linux does).
+- **Also**: `acc.c` lets Administrators rename inside
+  `C:\system\vms\NAME\` (Container Manager's download) and has the
+  `C:\Volumes` rules (`tools/test_access.c` checks both); `tcp.c`
+  (Server) takes 32 KiB before a client must wait (was 8 KiB); the LZ4
+  app pack (the addendum above) and the code review's fixes to VM
+  Station and Container Manager are in this release too.
+- **Tests**: new suites `sata`, `volumes` and `wcache` in
+  `tools/run_regression.sh` (`tools/test_sata.py`, `test_volumes.py`,
+  `test_wcache.py`); `test_grow.py` converts C: (and cuts the power
+  while it does); `test_vm.py`'s CD install checks the exFAT C:.
+- **Lessons learned**:
+  - QEMU runs with `-no-reboot`: a guest's restart ends QEMU, so a test
+    waits for QEMU to exit and starts it again.
+  - While a serial console session is open the kernel's messages do not
+    go to COM1 (`serial_quiet`): look for them in `C:\system\system.log`
+    or in the boot's log before the sign-in.
+  - FAT32 keeps labels in capitals: a FAT32 volume made as `data` is
+    `C:\Volumes\DATA`.
+  - A test that cuts the power leaves the volume marked dirty; start it
+    again and shut it down cleanly before checking it on the host.
+  - A repair must converge: after `exfat_check` repairs, a second check
+    and `fsck.exfat` must find nothing. Three cases did not at first (a
+    folder whose size rounded to less than a cluster, an entry whose
+    type became the end marker when marked unused, a wrong NameLength).
+  - Uploads were held by the 8 KiB TCP window, not by the disk: measure
+    the disk with a copy on the server itself.
+  - Bochs 2.7 never stops a guest that spins with interrupts off, on
+    AMD-V or VT-x: at a VM entry it loads the guest's RFLAGS before it
+    is in guest mode and looks at the interrupt mask again only when IF
+    changes, so the host's `cli` keeps its interrupts masked. Processors
+    and KVM stop it; QEMU's AMD-V test checks it. Its AMD-V also checks
+    a CR0 value before the CR0 intercept, and resets itself at a triple
+    fault before the SHUTDOWN intercept. Read Bochs's source before
+    blaming VM Station for something only Bochs does (the Debian package
+    `bochs_2.7+dfsg.orig.tar.xz` has it).
+  - A test's pass line must match what the guest can really print:
+    `rdinit=/bin/sh` has only the shell's built-ins (no `cat`, no
+    `/proc`). A first version of `bochs_alpine.py` waited for `cat`'s
+    output and reported "no answer" while the guest had answered.

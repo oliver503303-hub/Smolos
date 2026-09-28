@@ -26,8 +26,10 @@ files: accounts, web site, virtual machines, logs.
 
 - **exFAT or FAT32.** New servers use exFAT. Setup formats C: as exFAT,
   and a server made from the disk image turns C: into exFAT at its first
-  start. exFAT holds files bigger than 4 GiB (VM Station's disks can be
-  big), and Windows, macOS and Linux can read it.
+  start, while it grows C: over the disk (import the image, make the disk
+  bigger, then start it; on the 16 MiB image as it is, C: stays FAT32).
+  exFAT holds files bigger than 4 GiB (VM Station's disks can be big),
+  and Windows, macOS and Linux can read it.
 - **Convert C: to exFAT** (Storage Manager, or `disk convert` in the
   Terminal) turns a FAT32 C: of a server that is already set up into
   exFAT at the next restart. Every file is copied to the end of the disk

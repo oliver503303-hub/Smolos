@@ -167,13 +167,17 @@ limits on memory or CPU per container.
   [COMMAND ...]` starts the server there without a window (4 cores, 2 GiB,
   an Intel model by default), signs in on the serial console and runs
   Terminal commands; `--script tools/bochs_vmtiny.txt` runs the test
-  guests (on Intel; `--cpu ryzen` for Bochs's AMD-V) except the one that
-  spins with interrupts off: Bochs 2.7 never ends that one, on either
-  (at a VM entry it keeps the host's interrupt mask when the guest's IF
-  is clear too; processors and KVM do end it, and QEMU's AMD-V test
-  checks it). `tools/bochs_alpine.py SERVER-IMG OUT` boots Alpine Linux in
+  guests on Intel, and `--cpu ryzen --script tools/bochs_vmtiny_amd.txt`
+  on Bochs's AMD-V. Bochs 2.7 gets some of them wrong (QEMU and the
+  processors get them right, and QEMU's AMD-V test checks them all): it
+  never ends the guest that spins with interrupts off, on either (at a VM
+  entry it keeps the host's interrupt mask when the guest's IF is clear
+  too); on AMD-V it refuses a CR0 value that leaves 64-bit mode before it
+  looks at the CR0 intercept, and resets itself at a guest's triple fault
+  before it looks at the SHUTDOWN intercept. The scripts leave those
+  guests out. `tools/bochs_alpine.py SERVER-IMG OUT` boots Alpine Linux in
   a VM there, types a line into its shell and stops it: interrupts put
   into the guest, HLT, its MSRs, `vm stop` of a running guest.
   `--cpuinfo` prints what a model offers (its VMX or SVM capability MSRs,
-  decoded). Bochs is slow: the server takes about a minute to its sign-in
-  prompt. There is no network (Bochs has no virtio-net).
+  decoded). Bochs is slow: the server takes about half a minute to its
+  sign-in prompt. There is no network (Bochs has no virtio-net).

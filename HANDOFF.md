@@ -5,6 +5,48 @@ it first, then `NOTES_FROM_LAST_AI.md` (how the code is organised, one
 addendum per release) and `STABILITY.md` (the rules each release
 follows). This file is about **what is left to do**.
 
+## server-v5.7 (disks, exFAT, the write cache, Intel VT-x): released
+
+The owner (2026-09-25): "make it bootable with sata, and be able to add
+different drives, also make ram cache and make it exfat, make room for
+new features my proxmox has a intel cpu but my pc has ryzen which i can
+run it on, make it able to run intel pls, Also fix the bugs". Asked how,
+the owner chose: on the Ryzen PC, SmolOS runs in a VM (AMD-V, nested);
+exFAT everywhere (added disks, C: on new installs, and a button that
+converts the C: of a server that is already set up).
+
+Done, in `versions/server-v5.7` (how the code is organised:
+`NOTES_FROM_LAST_AI.md`, "server-v5.7 addendum"; the rules:
+`STABILITY.md`, "v5.7"; for users: `docs/STORAGE.md`):
+
+- SATA: an AHCI driver and a block layer; the server starts from and
+  installs to IDE or SATA disks (the pc and q35 machines), 48-bit LBA,
+  disks up to 2 TiB.
+- More disks: a volume on each at `C:\Volumes\<name>` (FAT32 or exFAT),
+  Storage Manager and `volume` / `df` in the Terminal.
+- exFAT: the driver, C: on new servers, Convert C: to exFAT.
+- The write cache in RAM (exFAT volumes), with ordered flushes and a
+  check at the next start after a power cut.
+- Room: the app pack is LZ4-compressed (866 KiB of its 2 MiB region
+  free); `kernel.bin` is 545 915 of stage2's 587 776 bytes.
+- VM Station on Intel VT-x (`srv_vmx.c`), tested under Bochs only.
+- The code review's bugs in VM Station, Container Manager, the web admin
+  and `fetch`; deleting a VM's big disk no longer freezes the server.
+
+Next, for the owner to choose:
+
+- **Run VM Station on the owner's Intel Proxmox** (CPU type `host`,
+  `kvm_intel nested=1`): `vm probe` should say `hv=VT-x` and
+  `probe=passed`. No real Intel processor has run `srv_vmx.c` yet; if
+  anything fails, `vm probe`, `vm show NAME` (`why=`) and the log say
+  where.
+- **SCSI and VirtIO Block disks**: Proxmox gives new disks SCSI (VirtIO
+  SCSI) unless told otherwise; the server sees only IDE and SATA ones.
+- **GPT** (disks over 2 TiB), scheduled backups, the owner's own
+  packages.
+- stage2's window has 41 KiB left for the kernel: a big new feature may
+  need stage2 to load a bigger kernel first.
+
 ## server-v5.6 (multicore, memory): released — read `docs/SERVER_V56_PLAN.md`
 
 The owner (2026-09-24): **work only on the Server Edition** (the DSM-like
@@ -303,7 +345,8 @@ Only the legacy devices exist today: IDE disk + ATAPI CD
 PCI Inspector app). QEMU can emulate all of the new ones, so each can
 be tested headless:
 
-- **AHCI (SATA disk)**: `-device ahci,id=ahci -drive
+- **AHCI (SATA disk)** (done in server-v5.7: `srv_ahci.c`, `srv_bdev.c`,
+  `tools/test_sata.py`): `-device ahci,id=ahci -drive
   id=d0,file=IMG,if=none,format=raw -device ide-hd,drive=d0,bus=ahci.0`.
   Read and write sectors through the HBA (one port, command list, FIS,
   PRDT, polling or MSI/legacy IRQ), and put FAT32/VFS on top of

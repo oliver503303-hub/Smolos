@@ -1,0 +1,68 @@
+# v5.1: account password from Control Panel > Remote Shell on a disk
+# without a Setup account, SSH with it, and stopping the file sharing
+# server in the middle of an upload (the kill must wait for the disk
+# write to finish: the file system must keep working afterwards).
+#   cp build/smolos.img /tmp/acct.img
+#   python3 tools/fatput.py /tmp/acct.img system/smb/ 'system/smb/smb.cfg:"user=user\nnthash=b1434479bbb865326afc29c9cf0a7d6e\n"'
+#   python3 tools/qemu_drive.py /tmp/acct.img OUT tools/qemu_account.txt \
+#       --nic "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:10445-:445,hostfwd=tcp:127.0.0.1:10022-:22"
+sleep 9
+key ret
+wait login ok 60
+sleep 4
+home
+move 714 533
+click
+sleep 1
+move 50 753
+click
+sleep 1
+move 100 422
+click
+sleep 2
+type run RemoteShell
+key ret
+sleep 2
+shot 140_remoteshell_no_password
+move 296 432
+click
+sleep 1
+type newpass123
+key ret
+sleep 1
+type newpass123
+key ret
+wait password changed 30
+sleep 2
+shot 141_password_set
+key ret
+sleep 1
+move 266 187
+click
+wait listening on port 22 90
+sleep 2
+shot 142_remoteshell_on
+host timeout 60 sshpass -p newpass123 ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o PubkeyAuthentication=no -p 10022 user@127.0.0.1 ver; echo "rc=$?"
+host timeout 60 sshpass -p wrongpass ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o PubkeyAuthentication=no -p 10022 user@127.0.0.1 ver; echo "wrong: rc=$?"
+move 730 578
+click
+sleep 1
+move 400 320
+click
+sleep 1
+type services smb on
+key ret
+wait sharing \\ 60
+host head -c 4000000 /dev/urandom > big.bin; (timeout 120 smbclient //127.0.0.1/C -p 10445 -U user%sharepass1 -c 'put big.bin big.bin' > put.log 2>&1 &) ; sleep 6; echo started
+type services smb off
+key ret
+sleep 4
+host sleep 2; cat put.log | tail -2
+type write after.txt the file system still works
+key ret
+type cat after.txt
+key ret
+type dir
+key ret
+sleep 2
+shot 143_fs_after_kill
