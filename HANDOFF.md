@@ -35,6 +35,11 @@ Done, in `versions/server-v5.7` (how the code is organised:
 
 Next, for the owner to choose:
 
+- **The web admin on Debian** (the owner, 2026-09-28: "explain [the web
+  UI] so i can tell my next ai to build it but in linux"):
+  `docs/WEBADMIN_LINUX.md` is the full spec (every screen, setting,
+  request and security rule, and what each does on Debian), with the
+  prompt to give the next AI in its section 0.
 - **Run VM Station on the owner's Intel Proxmox** (CPU type `host`,
   `kvm_intel nested=1`): `vm probe` should say `hv=VT-x` and
   `probe=passed`. No real Intel processor has run `srv_vmx.c` yet; if
