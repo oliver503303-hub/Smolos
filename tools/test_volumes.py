@@ -8,7 +8,10 @@ The server starts on SATA with three more disks on the same adapter:
   sata2  a FAT32 volume made on the host (an MBR partition from 1 MiB,
          label PHOTOS, a file in it): mounted by itself at boot;
   sata3  a FAT32 volume on the whole disk (no partition table), label
-         NOTABLE: mounted too.
+         NOTABLE: mounted too;
+  sata4  an exFAT volume made by mkfs.exfat (exfatprogs) in an MBR
+         partition, label HOSTX, with files added by tools/exfat.py: a
+         volume another system made, mounted, read and written.
 From the serial console, as an Administrator:
   - `volume list` shows C:, both volumes and the empty disk; `ls
     C:\\Volumes` lists them; the file made on the host reads back;
@@ -72,7 +75,24 @@ def make_disks(d):
     with open(whole, 'r+b') as f:
         fs = format_fat32(f, 0, 40 * 2048, label='NOTABLE')
         fs.write_file('readme.txt', b'a volume without a partition table\n')
-    return empty, photos, whole
+    hostx = os.path.join(d, 'hostx.img')
+    with open(hostx, 'wb') as f:
+        f.truncate(48 * MiB)
+    mbr(hostx, 2048, 48 * 2048 - 2048, 0x07)
+    part = os.path.join(d, 'hostx-part.img')
+    with open(part, 'wb') as f:
+        f.truncate((48 * 2048 - 2048) * 512)
+    subprocess.run(['mkfs.exfat', '-L', 'HOSTX', part], check=True, stdout=subprocess.DEVNULL)
+    import exfat
+    with open(part, 'r+b') as f:
+        v = exfat.ExFat(f, 0)
+        v.add_file('hello.txt', b'hello from exfatprogs\n')
+        v.add_file('Gr\u00f6\u00dfe \u2014 a long name.txt', bytes(range(256)) * 400)
+    with open(part, 'rb') as f, open(hostx, 'r+b') as g:
+        g.seek(2048 * 512)
+        shutil.copyfileobj(f, g)
+    os.unlink(part)
+    return empty, photos, whole, hostx
 
 
 def boot(img, out, name, disks, bus, fresh=True):
@@ -99,8 +119,8 @@ def main():
     fs = sys.argv[sys.argv.index('--fs') + 1] if '--fs' in sys.argv else 'exfat'
     bus = sys.argv[sys.argv.index('--bus') + 1] if '--bus' in sys.argv else 'sata'
     os.makedirs(out, exist_ok=True)
-    empty, photos, whole = make_disks(out)
-    disks = [empty, photos, whole]
+    empty, photos, whole, hostx = make_disks(out)
+    disks = [empty, photos, whole, hostx]
     vm, t, simg = boot(img, out, 'boot1', disks, bus)
     ok = T.ok
     try:
@@ -120,6 +140,14 @@ def main():
         ok('PHOTOS' in got and 'NOTABLE' in got, r'ls C:\Volumes lists the volumes', got)
         got = sh.run(r'cat C:\Volumes\NOTABLE\readme.txt')
         ok('without a partition table' in got, 'the whole-disk volume reads back', got)
+        ok('[vol] sata4: exFAT volume' in log and 'C:\\Volumes\\HOSTX' in log, 'the exFAT volume mkfs.exfat made (an MBR partition) mounted at boot',
+           [l for l in log.splitlines() if '[vol]' in l])
+        got = sh.run(r'cat C:\Volumes\HOSTX\hello.txt')
+        ok('hello from exfatprogs' in got, 'a file exfatprogs and tools/exfat.py made reads back', got)
+        got = sh.run(r'ls C:\Volumes\HOSTX')
+        ok('a long name.txt' in got and '102400' in got, 'a long name with accents and its size', got)
+        got = sh.run(r'write C:\Volumes\HOSTX\from-smolos.txt SmolOS wrote this on an exFAT volume it did not make')
+        ok('denied' not in got and 'error' not in got, 'a file written on that volume', got)
 
         # a new volume on the empty disk (FAT32 keeps its name in capitals)
         vn = 'data' if fs == 'exfat' else 'DATA'
@@ -191,7 +219,11 @@ def main():
         ok('written on the new volume' in sh.run(r'cat C:\Volumes\data\note.txt'), 'the files are still there')
         ok('this file moves' in sh.run(r'cat C:\Volumes\data\moved.txt'), 'the moved file too')
         T.no_kernel_trouble(sh, vm, 'after the restart')
-        sh.signout()
+        sh.t.send('shutdown\r')                  # (a clean one: the host checks below want every volume put away)
+        t0 = time.time()
+        while vm.proc.poll() is None and time.time() - t0 < 90:
+            time.sleep(0.5)
+        ok(vm.proc.poll() is not None, 'a clean shutdown')
     finally:
         vm.stop()
 
@@ -214,6 +246,18 @@ def main():
             ok(v.read_file('/note.txt') == b'written on the new volume', 'on the host: note.txt is on the new exFAT volume')
         except Exception as e:
             ok(False, 'on the host: reading the exFAT volume', repr(e))
+    # the volume exfatprogs made: still clean for it, with the new file
+    part = os.path.join(out, 'hostx-part.img')
+    with open(hostx, 'rb') as f, open(part, 'wb') as g:
+        f.seek(2048 * 512)
+        shutil.copyfileobj(f, g)
+    r = subprocess.run(['fsck.exfat', '-n', part], capture_output=True, text=True)
+    ok(r.returncode == 0, 'on the host: fsck.exfat finds HOSTX clean after SmolOS wrote to it', (r.stdout + r.stderr)[-400:])
+    import exfat
+    with open(part, 'rb') as f:
+        v = exfat.ExFat(f, 0)
+        ok(v.read_file('/from-smolos.txt') == b'SmolOS wrote this on an exFAT volume it did not make' and not v.dirty,
+           'on the host: the file SmolOS wrote is there, the volume marked clean')
     with open(photos, 'rb') as f:
         v = Fat32(f, 2048)
         try:
