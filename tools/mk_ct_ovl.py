@@ -16,8 +16,8 @@ appended to initramfs-virt (VM Station's "second initrd"), at
   that cannot reach Docker Hub; the agent;
   /usr/local/bin/smolos-agent: requests on COM2 (/dev/ttyS1) from the web
   admin, one a line "ID COMMAND ARG..." (each ARG base64), answered with
-  "ID OUT <base64 of the output>" and "ID END <exit code>" (an empty ARG is
-  sent as "-", which decodes to nothing). Only these:
+  "ID OUT <base64 of the output, at most 32 KiB of it>" and "ID END <exit
+  code>" (an empty ARG is sent as "-", which decodes to nothing). Only these:
   info, ps, images, pull IMAGE, run NAME IMAGE [HOSTPORT:PORT] [KEY=VALUE],
   start/stop/restart/rm/logs NAME, rmi IMAGE, poweroff (the server asks for it
   when it shuts down: vm_stop_all); every name and image checked.
@@ -92,7 +92,8 @@ stty -F $T 115200 raw -echo 2>/dev/null
 exec 3<$T 4>$T
 ok() { case "$1" in ''|-*|*[!A-Za-z0-9_.:/@-]*) return 1;; esac; }
 dec() { printf '%s' "$1" | base64 -d 2>/dev/null; }
-reply() { printf '%s OUT %s\n' "$1" "$(printf '%s' "$2" | base64 | tr -d '\n')" >&4; printf '%s END %s\n' "$1" "$3" >&4; }
+# (at most 32 KiB of output: the server keeps the last 64 KiB the agent wrote)
+reply() { printf '%s OUT %s\n' "$1" "$(printf '%s' "$2" | head -c 32768 | base64 | tr -d '\n')" >&4; printf '%s END %s\n' "$1" "$3" >&4; }
 printf '0 READY %s\n' "$(docker version --format '{{.Server.Version}}' 2>/dev/null)" >&4
 while IFS= read -r line <&3; do
     set -f; set -- $line; set +f
@@ -116,7 +117,7 @@ while IFS= read -r line <&3; do
     start|stop|restart) ok "$a1" && { out=$(docker $cmd "$a1" 2>&1); rc=$?; } ;;
     rm) ok "$a1" && { out=$(docker rm -f "$a1" 2>&1); rc=$?; } ;;
     rmi) ok "$a1" && { out=$(docker rmi "$a1" 2>&1); rc=$?; } ;;
-    logs) ok "$a1" && { out=$(docker logs --tail 200 "$a1" 2>&1); rc=$?; } ;;
+    logs) ok "$a1" && { out=$(docker logs --tail 200 "$a1" 2>&1); rc=$?; out=$(printf '%s' "$out" | tail -c 32768); } ;;
     poweroff) reply "$id" "powering off" 0; poweroff; exit 0 ;;
     esac
     reply "$id" "$out" "$rc"

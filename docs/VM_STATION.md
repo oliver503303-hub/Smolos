@@ -21,7 +21,9 @@ do nothing until an Administrator uses them.
   up to 4095 MiB each (FAT32 keeps files under 4 GiB). A new disk is
   written with zeros first, so a VM never sees what deleted files left.
   While a VM runs, its disk files cannot be changed, deleted or renamed
-  from the server.
+  from the server. A disk file outside the VM's own folder is read-only
+  for the VM unless it is set with `,rw` (`disk2=C:\Users\Public\x.img,rw`);
+  `,ro` makes any disk read-only.
 
 ## VM Station
 
@@ -31,8 +33,8 @@ Package Center > Virtualization > VM Station > Open. Or the Terminal:
 | --- | --- |
 | `vm probe` | can this server run VMs (and a test guest runs once) |
 | `vm list` | every VM and its state |
-| `vm create NAME [mem=MiB] [disk=MiB] [net=on\|off]` | a new VM (its folder, `vm.cfg`, a disk) |
-| `vm set NAME kernel=PATH initrd=PATH "cmdline=..."` | what it boots; also `mem=`, `net=`, `autostart=`, `initrd2=`, `disk1=` .. `disk3=` |
+| `vm create NAME [mem=MiB] [disk=MiB] [net=on\|off] [kernel=PATH] [initrd=PATH] ["cmdline=..."]` | a new VM (its folder, `vm.cfg`, a disk); every setting is checked before anything is made |
+| `vm set NAME kernel=PATH initrd=PATH "cmdline=..."` | what it boots; also `mem=`, `net=`, `autostart=`, `initrd2=`, `disk1=` .. `disk3=` (a path, with `,ro` or `,rw` after it if wanted) |
 | `vm disk NAME add MiB` / `vm disk NAME remove N` | disks (a removed disk file in the VM's folder is deleted) |
 | `vm start NAME` / `vm stop NAME` | stop is immediate, like pulling the plug |
 | `vm console NAME [POS]` / `vm send NAME TEXT` | its serial console (COM1) |
@@ -51,8 +53,24 @@ timer; two serial ports (COM1 the console, COM2 for Container Manager's
 agent); the clock (CMOS and kvmclock); PCI with up to three virtio disks
 (`/dev/vda`..`vdc`) and a virtio network card. The network card is
 **bridged**: the VM is another computer on the server's network with a
-MAC address of its own (02:53:4d:..., the same at every start), gets its
-address by DHCP, and can reach the server and the other VMs.
+MAC address of its own (02:53:4d and three random bytes, chosen when the
+VM is made and kept in its `vm.cfg`, so it is the same at every start;
+a VM made before this keeps the address it had), gets its address by
+DHCP, and can reach the server and the other VMs.
+
+The Console shows what the VM writes on its serial port as text: escape
+sequences, control characters (also UTF-8's C1 ones) and bytes that are
+not UTF-8 are left out, so a VM cannot work the terminal of whoever
+reads it (the web admin, `vm console` over SSH or the serial console).
+Settings cannot hold control characters. A value with a space and a `"`
+at the same time cannot be given to `vm set` (the Terminal has no way to
+write it): the web admin says so instead of changing it.
+
+Every change is written to the log (Log Center) with the account that
+made it: a VM made, its settings (their names, not their values), disks
+added or removed, started, stopped, deleted, and Container Manager's
+pull, run, start, stop, remove (the container's name, image and port;
+never its variable).
 
 What does not work: other operating systems than 64-bit Linux started
 this way (no BIOS or UEFI, no Windows, no ISO boot); more than one CPU per
@@ -66,13 +84,20 @@ Package Center > Virtualization > Container Manager > Open > Install.
 Install downloads Alpine Linux 3.24.2's netboot kernel and initramfs
 (about 22 MB) from `dl-cdn.alpinelinux.org` with the server's `fetch`
 program, and uses them only if their SHA-256 is the one written in
-SmolOS (`vm containers` in the Terminal shows the check). It then makes a
+SmolOS (`vm containers` in the Terminal shows the check; the VM checks
+them again at every start). `fetch` writes into `NAME.part` and makes it
+`NAME` only when all of it came: an answer that is not a success (2xx),
+bigger than the file SmolOS knows, cut short or silent for a minute is
+refused and leaves nothing behind; one download runs at a time, and the
+web admin stops one that takes more than 20 minutes. Install then makes a
 VM called `containers` (1 GiB of memory and a 4000 MiB data disk by
-default) that starts with the server, and starts it.
+default) that starts with the server, and starts it. It is not made
+while another VM's disk is being made (it would get no data disk).
 
-The VM's first start downloads Alpine's kernel modules and Docker (about
-80 MB) over the internet and formats the data disk; later starts take
-Docker from the data disk. Images and containers live on the data disk.
+The VM downloads Alpine's kernel modules (about 22 MB) at every start,
+and Docker with what it needs (about 95 MB) at its first start, when it
+also formats the data disk; later starts take Docker from the data disk.
+Images and containers live on the data disk.
 If Docker does not start (no internet on the first start, for example),
 Container Manager says so; its Console shows why.
 When Docker runs, Container Manager lists containers and images, pulls an
@@ -110,6 +135,11 @@ limits on memory or CPU per container.
   `vfs.c`): nobody opens it for writing (deleting or renaming an open file
   is refused anyway), and the disk cache forgets what the VM writes. Other
   files go through the file system, which flushes every write (slow).
+- `vm console` / `vm agent NAME POS` answer `pos=` (where to read on),
+  `start=` (the VM's starts: the agent's channel begins again at each)
+  and `lost=` when bytes after POS were overwritten (64 KiB are kept);
+  the web admin then drops the line they were in. The agent sends at most
+  32 KiB of output an answer.
 - The bridge: two rings a VM; the network task (on the network's core)
   sends the VM's frames on by MAC address and gives it the frames for it
   (`vm_net_poll`, `vm_net_from_wire`, `vm_net_host_tx`, one lock).

@@ -166,6 +166,58 @@ static uint32_t alloc_cluster(uint32_t prev) {
     }
     return 0;
 }
+#ifdef SERVER_BUILD
+// v5.6 (Server): a chain is freed in runs of FAT sectors, FAT by FAT, as
+// fat_prealloc takes one: freed an entry at a time, each a flushed sector
+// write in both FATs, a 1 GiB file (262,144 clusters) took 524,288 writes,
+// many minutes under the file system's lock (deleting a VM with its disk
+// held every shell). The same entries end up 0, in the same FATs. The
+// chain is walked FREE_BATCH clusters at a time (static: vfs.c serialises).
+#define FREE_BATCH 4096
+#define FREE_RUN   16                               // FAT sectors a write
+static void free_chain(uint32_t c) {
+    static uint32_t cl[FREE_BATCH];
+    static uint8_t buf[FREE_RUN * SEC];
+    int guard = 0;
+    while (c >= 2 && !is_eoc(c) && c != BAD) {
+        uint32_t n = 0;
+        while (n < FREE_BATCH && c >= 2 && !is_eoc(c) && c != BAD && guard++ < (int)V.nclusters + 2) {
+            uint32_t nx;
+            if (fat_get(c, &nx) < 0) { c = 0; break; }
+            cl[n++] = c;
+            c = nx;
+        }
+        if (!n) return;
+        for (uint32_t k = 0; k < V.nfats; k++) {
+            uint32_t base = V.fat_lba + k * V.fatsz;
+            for (uint32_t i = 0; i < n; ) {
+                // the entries of this run: while the next one's sector is within FREE_RUN of s0 and not before it
+                uint32_t s0 = cl[i] * 4 / SEC, m = 1, j = i;
+                while (j < n && cl[j] * 4 / SEC >= s0 && cl[j] * 4 / SEC < s0 + FREE_RUN) {
+                    if (cl[j] * 4 / SEC + 1 - s0 > m) m = cl[j] * 4 / SEC + 1 - s0;
+                    j++;
+                }
+                if (DISK_READ(base + s0, m, buf) < 0) return;
+                for (uint32_t q = i; q < j; q++) {
+                    uint8_t *at = buf + (cl[q] * 4 - s0 * SEC);
+                    uint32_t v;
+                    memcpy(&v, at, 4);
+                    if (k == 0 && (v & 0x0FFFFFFF)) {       // (counted once, even in a chain that loops)
+                        if (V.free_count != 0xFFFFFFFFu) V.free_count++;
+                        if (cl[q] < V.next_free) V.next_free = cl[q];
+                    }
+                    v &= 0xF0000000u;
+                    memcpy(at, &v, 4);
+                }
+                if (DISK_WRITE(base + s0, m, buf) < 0) return;
+                cache_drop(base + s0, m);
+                i = j;
+            }
+        }
+        if (guard > (int)V.nclusters + 2) return;
+    }
+}
+#else
 static void free_chain(uint32_t c) {
     int guard = 0;
     while (c >= 2 && !is_eoc(c) && c != BAD && guard++ < (int)V.nclusters + 2) {
@@ -177,6 +229,7 @@ static void free_chain(uint32_t c) {
         c = nx;
     }
 }
+#endif
 
 // Cluster number `idx` clusters into the chain starting at first (0 if
 // the chain is shorter). Uses/updates the cursor in e.
