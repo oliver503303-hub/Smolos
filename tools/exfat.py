@@ -13,8 +13,10 @@
 
 Written from Microsoft's exFAT specification, independently of the kernel's
 driver (src/kernel/srv_exfat.c), so the tests can check what the driver
-wrote. Names compare without regard to case (ASCII and Python's upper();
-enough for the tests).
+wrote. Names compare as exFAT compares them: UTF-16 units through the
+volume's own up-case table (so "Straße" and "STRASSE" are two names, as
+Python's upper() would not have it); names outside the BMP (surrogate
+pairs) are read whole.
 """
 import struct
 
@@ -35,6 +37,7 @@ class ExFat:
         self.dirty = bool(self.flags & 2)
         self.label = ''
         self.bitmap = None
+        self._up = None                                              # the up-case table, when first needed
         for t, e in self._entries(self.root, False, None):
             if t == 0x83:
                 n = e[1]
@@ -99,20 +102,29 @@ class ExFat:
                 i += 1
                 continue
             nlen = st[3]
-            name = b''.join(ents[i + 2 + k][1][2:32] for k in range((nlen + 14) // 15)).decode('utf-16le')[:nlen]
+            raw = b''.join(ents[i + 2 + k][1][2:32] for k in range((nlen + 14) // 15))[:2 * nlen]
+            name = raw.decode('utf-16le', 'surrogatepass')          # (NameLength counts UTF-16 units)
             yield {'name': name, 'attr': struct.unpack_from('<H', e, 4)[0], 'nofat': bool(st[1] & 2),
                    'mtime': struct.unpack_from('<I', e, 12)[0],            # LastModifiedTimestamp (DOS date << 16 | time)
                    'valid': struct.unpack_from('<Q', st, 8)[0], 'first': struct.unpack_from('<I', st, 20)[0],
                    'size': struct.unpack_from('<Q', st, 24)[0]}
             i += 1 + n
 
+    def _key(self, name):
+        """a name as exFAT compares it: its UTF-16 units, up-cased by the volume's table"""
+        if self._up is None:
+            self._up = self._upcase()
+        raw = name.encode('utf-16le', 'surrogatepass')
+        return tuple(self._up.get(u, u) for u in struct.unpack('<%dH' % (len(raw) // 2), raw))
+
     def _lookup(self, path):
         cur = {'first': self.root, 'nofat': False, 'size': None, 'attr': 0x10, 'valid': None}
         for part in [p for p in path.replace('\\', '/').split('/') if p]:
             if not cur['attr'] & 0x10:
                 return None
+            want = self._key(part)
             for s in self._sets(cur['first'], cur['nofat'], cur['size']):
-                if s['name'].upper() == part.upper():
+                if self._key(s['name']) == want:
                     cur = s
                     break
             else:
@@ -175,11 +187,10 @@ class ExFat:
         return {}
 
     def add_file(self, name, data):
-        up = self._upcase()
-        units = list(struct.unpack('<%dH' % len(name), name.encode('utf-16le')))
+        raw = name.encode('utf-16le', 'surrogatepass')
+        units = list(struct.unpack('<%dH' % (len(raw) // 2), raw))
         h = 0
-        for u in units:
-            u = up.get(u, u)
+        for u in self._key(name):
             for b in (u & 0xFF, u >> 8):
                 h = (((h << 15) | (h >> 1)) & 0xFFFF) + b & 0xFFFF
         need = max(1, (len(data) + self.cb - 1) // self.cb) if data else 0
