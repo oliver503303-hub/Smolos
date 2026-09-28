@@ -1813,3 +1813,121 @@ image with two programs damaged in its pack (the CRC-32s over the stored
 bytes made to match): both are left out, the others run; and one whose
 pack stores every other program as it is: both kinds run. A kernel built
 with `KDEFS=-DPAK_TEST_NO_RUN` takes the path with no run of pages free.
+
+## v5.7 — disks, exFAT, the write cache and Intel VT-x (Server Edition)
+
+The owner asked for the Server Edition to start from SATA, take more
+disks, keep a write cache in RAM, use exFAT, and run VM Station on Intel
+processors too. The rules below keep that correct; `docs/STORAGE.md` and
+`docs/VM_STATION.md` say how it is used.
+
+**The disks** (`srv_bdev.c`). Every disk and CD drive the drivers find
+(`ata.c`: the IDE primary master; `srv_ahci.c`: SATA ports) is in one
+table. The system disk is the one whose sector 0 matches the copy the
+BIOS loaded to 0x7C00; on a CD boot it is the first hard disk until Setup
+installs onto one. Shared code that means "the disk" calls `sysdisk_*`
+(macros in `kernel.h`): the block layer in the Server build, `ata.c`'s
+own calls in the frozen editions, which build as before. A write that
+does not come through the disk cache makes the cache forget those
+sectors (the block layer does it), as `ata.c` did in v5.6.
+*AHCI* is kept as simple as `ata.c`: one command at a time on a port,
+through a 64 KiB DMA buffer of its own in the low zone, the answer polled
+with yields; a port that errs or times out is stopped, cleared and
+started again, and the command fails. The adapter
+is reset before use, so nothing points into the BIOS's memory.
+
+**Volumes** (`srv_vol.c`). C: is the first partition of the system disk;
+every other disk's FAT32 or exFAT volume is mounted at
+`C:\Volumes\<label>`. The volume layer runs only under `vfs.c`'s lock
+(`vfs.c` calls it, as it calls `fat32.c`); nothing else calls `fat_*` or
+`exfat_*`. `acc.c` treats `C:\Volumes` and `C:\Volumes\<name>` as
+structure (only SYSTEM makes or removes them) and what is on a volume
+like C:'s top level (everyone reads, Administrators write). A volume with
+open files cannot be ejected. Moving between volumes is a copy and a
+delete, never a rename.
+
+**exFAT** (`srv_exfat.c`, from Microsoft's 2019 specification). The rules
+that make a power cut harmless:
+- the first change after a mount sets VolumeDirty and reaches the disk
+  before anything else is written; a clean put-away (shutdown, restart,
+  eject) clears it. A volume found dirty is checked and repaired
+  (`exfat_check`) before it is used;
+- where the order of writes matters, the driver waits for the disk in
+  between: a new folder cluster is zeroed before a folder points at it,
+  a FAT chain is whole before an entry names it, a renamed file's new
+  entry is on the disk before its old one goes;
+- a freed cluster is not given out again until everything written before
+  it is on the medium, so a file can never point at another file's new
+  data;
+- a preallocated file (a VM's disk, the swap file) has all its bytes
+  valid (ValidDataLength = size): its sectors are written directly, and
+  the file system must show what was written there.
+The driver is pure C over callbacks and builds on the host:
+`tools/test_exfat.c` (ASan, UBSan) runs random operations against a model,
+cuts the power at random writes, damages volumes, and has `fsck.exfat`
+check what it made. `exfat_check` repairs until a second check finds
+nothing: the host test requires that.
+
+**The write cache** (`srv_bcache.c`). Writes to exFAT volumes (kinds
+`BC_DATA`, `BC_META`) go into the cache only, marked dirty. The flush task
+(core 0, every second) writes them when the oldest has waited 5 s or
+16 MiB wait; a writer that finds more than 32 MiB (a quarter of the cache
+at most) waiting flushes itself. A round writes the files' data, flushes
+the disk, then the file system's own records, and flushes again. Only
+then does the volume layer hear that everything is on the disk
+(`vol_synced`), and exFAT may give out the clusters freed before. A dirty
+block is never given back for memory, and the dirty total is bounded, so
+the cache can always shrink. Everything is written before a shutdown or
+restart (`vfs_quiesce`, `vfs_sync`), a backup's freeze (`vfs_freeze`), an
+eject, and before a file's sectors are used directly (a VM's disk, the
+swap file: `forget_runs`). FAT32 volumes and C: on FAT32 write through,
+as in v5.6: FAT32 has no dirty mark to find a cut short write with.
+`cache write off` makes every write go through (it flushes first).
+
+**C: to exFAT** (`vfs_grow.c`). "Convert C: to exFAT" is Expand C: with a
+different file system: at the next start every file is copied to an
+archive at the end of the disk and read back, C: is formatted, and the
+files are copied back and compared. The archive's header says which file
+system to make (its version word: `1 | fs << 8`); `C:\system\convert-c`
+asks for it. A power cut at any point is finished at the next start from
+the archive; `tools/test_grow.py` cuts the power while C: is being
+formatted (the archive holds the only copy then), for both.
+
+**Intel VT-x** (`srv_vmx.c`). The same small PC as on AMD-V: every port
+and MSR traps except the ones the VMCS's MSR areas switch (STAR, LSTAR,
+CSTAR, SFMASK, KERNEL_GS_BASE), and a guest sees only its own memory
+through extended page tables made by the same code as AMD's nested
+pages. VMXON runs on a VM's core only while the VM runs there; the VMCS
+is written on that core (core 0, where a VM is prepared, has no VMXON).
+The kernel's GDT and IDT limits are loaded again after every exit (VMX
+leaves them at 0xFFFF). An NMI during the guest exits to the host and goes
+to the kernel's own handler (`int $2`): the cores stop at a panic that
+way. The CR0/CR4 bits VMX fixes are hidden behind read shadows; a guest
+that turns paging off is stopped, as on AMD. The processor must have EPT
+with 2 MiB pages and INVEPT (`vm probe` says what is missing); VPID is
+used when it is there.
+Tested under Bochs 2.7 (`tools/bochs_drive.py`, a Haswell model), since
+QEMU cannot emulate VT-x: the test guests of `tools/bochs_vmtiny.txt`, and
+Alpine Linux booting to its shell and answering a typed line
+(`tools/bochs_alpine.py`: timer and serial interrupts put into the guest,
+the interrupt window, HLT, its MSRs, `vm stop`). Bochs never ends a
+guest that spins with interrupts off, on VT-x or AMD-V (at a VM entry it
+loads the guest's RFLAGS before it is in guest mode and looks at the
+interrupt mask again only when IF changes): that test guest runs under
+QEMU on AMD-V only. (Its AMD-V has two more such gaps, a CR0 value
+checked before the intercept and a reset at a triple fault before the
+SHUTDOWN intercept: `tools/bochs_vmtiny_amd.txt` leaves those guests
+out.) No real Intel processor has run it yet.
+
+**Found and fixed on the way**: `atapi.c`'s probe resets the IDE channel,
+and a disk may forget SET MULTIPLE then (Bochs's does): the next READ
+MULTIPLE was refused. The driver sends it again after the probe. The
+flush task was started before the scheduler; it starts after it now.
+Container Manager's download could not be put in place (a rename in
+`C:\system`, which `acc.c` refuses): renames inside a VM's own folder
+(`C:\system\vms\NAME\...`) are allowed to Administrators. A 32 KiB TCP
+receive window (was 8 KiB) lets uploads go faster than one small window a
+round trip. The Terminal kept 11 words of a line and dropped the rest
+without a word (`write FILE` with a long text lost its end): the Server
+build keeps 32 and refuses a longer line. File Station showed C:'s free
+space in every volume's folders.

@@ -1,0 +1,79 @@
+# v5.1: 'kill' a program while it is busy in the file system (diskstress
+# writes and reads 64 KiB files in a loop). A kill that lands inside a
+# file-system call is deferred until the call returns ("will end when its
+# system call returns"); the file system must keep working after each.
+#   python3 tools/qemu_drive.py build/smolos.img OUT tools/qemu_kill.txt
+sleep 9
+key ret
+wait login ok 60
+sleep 4
+home
+move 714 533
+click
+sleep 1
+move 50 753
+click
+sleep 1
+move 100 422
+click
+sleep 2
+type run diskstress
+key ret
+wait spawned 'diskstress' pid=1 30
+sleep 2
+move 400 560
+click
+type kill 1
+key ret
+wait pid=1 30
+sleep 2
+type run diskstress
+key ret
+wait spawned 'diskstress' pid=2 30
+sleep 3
+move 400 560
+click
+type kill 2
+key ret
+wait pid=2 30
+sleep 2
+type run diskstress
+key ret
+wait spawned 'diskstress' pid=3 30
+sleep 1
+move 400 560
+click
+type kill 3
+key ret
+wait pid=3 30
+sleep 2
+type run diskstress
+key ret
+wait spawned 'diskstress' pid=4 30
+sleep 2
+move 400 560
+click
+type kill 4
+key ret
+wait pid=4 30
+sleep 2
+type run diskstress
+key ret
+wait spawned 'diskstress' pid=5 30
+sleep 3
+move 400 560
+click
+type kill 5
+key ret
+wait pid=5 30
+sleep 2
+type ps
+key ret
+type write after.txt still fine
+key ret
+type cat after.txt
+key ret
+type dir
+key ret
+sleep 2
+shot 150_after_five_kills

@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SmolOS web test site</title>
+<link rel="icon" href="favicon.ico">
+<link rel="stylesheet" href="css/style.css">
+<script src="js/app.js?v=2" defer></script>
+<script src="js/big.js" defer></script>
+<script type="module" src="js/main.mjs"></script>
+</head>
+<body>
+<header>
+  <img id="logo" src="img/logo.png" alt="" width="32" height="32">
+  <img id="icon" src="img/icon.svg" alt="" width="32" height="32">
+  <h1 id="title">SmolOS web test site</h1>
+</header>
+<main>
+  <p id="probe">This line is coloured by css/style.css.</p>
+  <p id="imported">This line has a red bar from css/extra.css (loaded with @import).</p>
+  <p id="classic">classic script: not run</p>
+  <p id="big">big script: not run</p>
+  <p id="module">module script: not run</p>
+  <p id="json">fetch: not run</p>
+  <p id="storage">storage: not run</p>
+  <p id="utf8">UTF-8: äöü – €</p>
+  <ul>
+    <li><a id="sub" href="sub/">a sub folder</a></li>
+    <li><a id="space" href="my%20page.html">a page with a space in its name</a></li>
+    <li><a id="plus" href="c++.html">a page with + in its name</a></li>
+  </ul>
+</main>
+</body>
+</html>

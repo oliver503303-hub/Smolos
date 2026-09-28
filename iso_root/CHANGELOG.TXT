@@ -1,6 +1,43 @@
                        SmolOS — changelog
                        ==================
 
+v5.7 — the Server Edition: more disks, exFAT, a write cache, Intel VT-x
+-----------------------------------------------------------------------
+  * Only the Server Edition changed; the Desktop Edition stays at v5.5.
+  * SATA: the server starts from a SATA disk as well as an IDE one
+    (Proxmox's SATA bus, and the q35 machine), and Setup installs to
+    one. Disks of up to 2 TiB work, on IDE too.
+  * More disks: each disk added to the VM can hold a volume, which
+    appears as the folder C:\Volumes\<name>. Storage Manager lists the
+    disks and volumes and creates, ejects, mounts, renames, checks and
+    erases them; the Terminal has "volume" and "df".
+  * exFAT: new volumes, and C: on new servers, use exFAT (files bigger
+    than 4 GiB; Windows, macOS and Linux read it). "Convert C: to
+    exFAT" in Storage Manager turns the FAT32 C: of a server that is
+    already set up into exFAT at the next restart; a power cut in the
+    middle does no harm. A volume that was not put away cleanly is
+    checked and repaired at the next start.
+  * A write cache in memory: writes to exFAT volumes wait for at most
+    5 seconds and then go to the disk together, in order. Storage
+    Manager (or "cache write off") turns it off.
+  * VM Station: Linux virtual machines on cores kept free for them,
+    with AMD-V or, new, Intel VT-x. Container Manager runs Docker
+    containers in a small Alpine Linux VM. Both are off until an
+    Administrator uses them. In Proxmox: CPU type "host" and nested
+    virtualization on the host. VT-x was tested in the Bochs emulator,
+    not yet on a real Intel processor.
+  * The app pack's programs are stored compressed: 2.0 MiB is now
+    1.2 MiB, which leaves room for new programs.
+  * Faster uploads: the server takes 32 KiB at a time from a client
+    instead of 8 KiB.
+  * Fixed: deleting a VM with a big disk froze the server for minutes;
+    "fetch" could keep a failed or partial download as the file; a VM
+    could be given the password records as its disk (its files were
+    checked as SYSTEM); a guest could write past the table of its
+    interrupt lines; a disk that forgot a setting when the CD drive
+    was checked refused to read; and more from a code review of VM
+    Station and Container Manager.
+
 v5.6 — the Server Edition on several cores, with managed memory
 ---------------------------------------------------------------
   * Only the Server Edition changed; the Desktop Edition stays at v5.5.

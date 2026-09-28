@@ -1,6 +1,6 @@
 # VM Station's test guests under Bochs (tools/bochs_drive.py --script):
 #   python3 tools/bochs_drive.py SERVER-IMG OUT --script tools/bochs_vmtiny.txt               (Intel VT-x)
-#   python3 tools/bochs_drive.py SERVER-IMG OUT --cpu ryzen --script tools/bochs_vmtiny.txt   (AMD-V)
+#   (Bochs's AMD-V: tools/bochs_vmtiny_amd.txt, without the guests its AMD-V gets wrong)
 # the same checks as tools/test_vmstation.py makes under QEMU (vm tiny, srv_vm_tiny.h).
 # Each guest prints letters on its COM1 (vm console tiny) and stops; `why` says why.
 # On Intel, VMMCALL (AMD's) is an invalid instruction: #UD, "KG" (AMD: "KY").

@@ -1,0 +1,16 @@
+stb_image in SmolOS (lib/stb)
+=============================
+
+What:    stb_image.h v2.30 by Sean Barrett and contributors; public domain
+         or MIT, your choice (LICENSE).
+Source:  https://github.com/nothings/stb
+         commit 2c980bb59875b0d32144a71867fbdebb2f77cd20, file stb_image.h
+         sha256 594c2fe35d49488b4382dbfaec8f98366defca819d916ac95becf3e75f4200b3
+         copied UNCHANGED.
+Used by: the Web Browser (user/browser/image.c) for PNG, JPEG, GIF (first
+         frame) and BMP, compiled with STBI_NO_STDIO, STBI_NO_HDR,
+         STBI_NO_LINEAR, STBI_NO_SIMD, STBI_ONLY_{PNG,JPEG,GIF,BMP} and
+         STBI_MAX_DIMENSIONS 4096 (bigger pictures are refused before
+         any memory is allocated for them). Web pictures are untrusted
+         input: the browser decodes them from a size-capped buffer, and
+         tools/fuzz_image.c runs the same configuration under ASan.

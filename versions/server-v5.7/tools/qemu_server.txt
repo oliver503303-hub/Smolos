@@ -1,0 +1,11 @@
+# v5.5: the Server edition, set up and used from a web browser. The VM's
+# ports 5000/5001 are forwarded to the same ports on 127.0.0.1, so the
+# wizard's links and the HTTPS redirect work as on a real network.
+# tools/server_ui_check.js drives headless Chromium through the setup
+# wizard, sign-in and every app, with screenshots.
+wait listening on port 5000 90
+sleep 2
+shot 00-console-before-setup
+host NODE_PATH=$(npm root -g) timeout 1500 node ${SMOLOS_TOP:-/home/user/Smolos}/tools/server_ui_check.js . http://127.0.0.1:5000 > ui.txt 2>&1; tail -3 ui.txt
+sleep 3
+shot 99-console-after-setup
