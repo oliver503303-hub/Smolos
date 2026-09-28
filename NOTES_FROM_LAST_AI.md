@@ -652,3 +652,48 @@ uses it.
   service from inside a runlevel it is still running; a guest's disk
   through the FAT layer (a flush per write) is 50 times slower than
   its sectors directly.
+
+## The app pack compressed (after server-v5.6, Server Edition only)
+
+The pack's region on the disk (LBA 2048 to 6143, 2 MiB) had 27 KiB left.
+It cannot move: the disk layout would change, and existing servers could
+not update. So the Server Edition's pack now holds its programs
+LZ4-compressed: 1 202 176 bytes instead of 2 069 760 (the 39 programs are
+2 067 848 bytes unpacked), and 874 KiB of the region is free.
+
+- **The format** (`tools/mkpak.py --lz4`; only the Server build passes it,
+  `PAK_FLAGS` in the Makefile): still `SMOLPAK1`, the same header and
+  entries. A program stored compressed has its unpacked size in its
+  entry's `pad` field (0: stored as it is), and its bytes are a u32 CRC-32
+  of the program followed by the program as one LZ4 block
+  (`scripts/lz4k.py`'s compressor, the one that packs `kernel.bin`; mkpak
+  checks every round trip). An entry's `crc32` is over the bytes as
+  stored, so server-v5.6's update check (`pack_ok` in `update_fmt.c`,
+  which never reads `pad`) accepts the new pack in a normal update file.
+  Without `--lz4` mkpak writes the very pack it wrote before.
+- **Unpacking** (`pak_share` in `pak.c`): every program is unpacked into
+  its page-aligned place in the shared run (its size taken from `pad`)
+  by `srv_lz4.c`, a bounds-checked LZ4 block decoder (pure C, also built
+  on the host). It must come out with the size and CRC-32 the pack says;
+  one that does not is left out (the log says it is corrupt) and the
+  others run. The kept entries then describe the programs as they run:
+  `pak_find` hands out the plain ELF, `mem verify` checks the unpacked
+  copies against those CRC-32s. With no run that long free, each program
+  is unpacked into heap memory of its own (not shared). Before
+  `pak_share`, only a program stored as it is can be found. A CD boot
+  keeps the pack as stored: Setup writes it to the disk unchanged.
+- **Tests**: `tools/test_lz4.c` (ASan and UBSan; its build line is at the
+  top); `tools/test_srv_upgrade.py` (the `srvupgrade` suite:
+  server-v5.6's image updated to this build through its web admin);
+  `tools/test_srv.py`'s `boot` part damages two programs in a copy of
+  the image (both are left out, the others run) and stores every other
+  program as it is in another (both kinds run). A kernel built with
+  `KDEFS=-DPAK_TEST_NO_RUN` (in its own `BUILD` folder) acts as if no
+  run of pages were free, for the path where each program gets heap
+  memory of its own.
+- **If the region fills up again**: the programs are compressed one by
+  one; the whole pack as one block is 872 155 bytes, because the small
+  programs share their C runtime. One shared dictionary (e.g. libctest's
+  bytes, stored once, that every block may copy from) would get about
+  893 000; the decoder would need a dictionary, and a program could then
+  not be unpacked without it.

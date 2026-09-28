@@ -8,6 +8,7 @@
 # edition at pihole-v2.0): the default suites are the Server Edition's
 # (make BUILD=build-server SERVER=1):
 #   server srvweb vm lan grow srvprog srvmem8g srvnet srvboot srvsmp srvmem srvswap
+#   srvupgrade (server-v5.6's image updated to this build; SRV_OLD=IMG for another)
 # and by name only: vmstation containers (VM Station, Container Manager:
 # QEMU's -cpu EPYC, and the internet for containers)
 # The Desktop Edition's suites still run by name, against build/smolos.img:
@@ -36,7 +37,7 @@ SMP=${SMP:-1}
 export SMOLOS_SMP=$SMP
 MAXVMS=4
 [ "$SMP" -gt 2 ] && MAXVMS=2
-ALL="server srvweb vm lan grow srvprog srvmem8g srvnet srvboot srvsmp srvmem srvswap"
+ALL="server srvweb vm lan grow srvprog srvmem8g srvnet srvboot srvsmp srvmem srvswap srvupgrade"
 SUITES=${*:-$ALL}
 IMG=$top/build/smolos.img
 ISO=$top/build/smolos.iso
@@ -329,6 +330,18 @@ suite_srvpart() {   # suite part
     cat "$OUT/$s"/*/serial.log > "$OUT/$s/serial.log" 2>/dev/null
     if [ $r != 0 ]; then result "$s" FAIL "$(grep -m1 '^FAIL' "$OUT/$s/checks.txt" 2>/dev/null | cut -c1-150)"; return; fi
     check "$s" 0 want "$s" "test_srv: [0-9]* passed, 0 failed" checks.txt
+}
+# the released server (SRV_OLD, server-v5.6 by default) updated to this build
+# with its update file, uploaded in its web admin: tools/test_srv_upgrade.py
+suite_srvupgrade() {
+    local old=${SRV_OLD:-$top/versions/server-v5.6/smolos-server-v5.6.img}
+    local sup; sup=$(ls "$top"/build-server/smolos-*-server.sup 2>/dev/null | head -1)
+    if [ ! -f "$old" ] || [ -z "$sup" ]; then result srvupgrade FAIL "$old or build-server/*.sup missing"; return; fi
+    mkdir -p "$OUT/srvupgrade"
+    python3 "$top/tools/test_srv_upgrade.py" "$old" "$sup" "$OUT/srvupgrade" > "$OUT/srvupgrade/driver.log" 2>&1; local r=$?
+    cat "$OUT"/srvupgrade/*/serial.log > "$OUT/srvupgrade/serial.log" 2>/dev/null
+    if [ $r != 0 ]; then result srvupgrade FAIL "$(grep -m1 '^FAIL' "$OUT/srvupgrade/checks.txt" 2>/dev/null | cut -c1-150)"; return; fi
+    check srvupgrade 0 want srvupgrade "test_srv_upgrade: [0-9]* passed, 0 failed" checks.txt
 }
 suite_srvprog()   { suite_srvpart srvprog programs; }
 suite_srvmem8g()  { suite_srvpart srvmem8g mem8g; }

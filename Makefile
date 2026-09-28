@@ -42,6 +42,8 @@ CFLAGS  := -ffreestanding -fno-stack-protector -fno-pic -mno-red-zone \
 # v5.6 Phase 6: defines for a test build only (in its own BUILD folder),
 # e.g. the negative control of `cpu selftest`'s TLB part (srv_smp.c):
 #   make ... BUILD=build-test SERVER=1 KDEFS=-DSMP_TEST_NO_SHOOTDOWN
+# (-DPAK_TEST_NO_RUN: pak.c acts as if no run of pages were free for the
+# programs, so each is unpacked into memory of its own)
 CFLAGS  += $(KDEFS)
 LDFLAGS := -nostdlib -static -T $(SRC)/kernel/linker.ld
 
@@ -205,6 +207,13 @@ PAK :=
 else
 PAK := $(BUILD)/apps.pak
 endif
+ifeq ($(SERVER),1)
+# the Server Edition's pack holds each program LZ4-compressed when that is
+# smaller (pak.c unpacks them at boot): room in its 2 MiB between LBA 2048
+# and 6144, which cannot move without changing the disk layout
+PAK_FLAGS := --lz4
+PAK_DEPS  := scripts/lz4k.py
+endif
 
 $(USER_BUILD)/crt0.o: $(USER_DIR)/lib/crt0.S | dirs
 	@mkdir -p $(USER_BUILD)
@@ -324,8 +333,8 @@ $(USER_BUILD)/browser.elf: $(BROWSER_OBJS) $(USER_BUILD)/libc_start.o $(USER_BUI
 USER_PROGRAMS_EXTRA := browser
 USER_ELFS += $(USER_BUILD)/browser.elf
 
-$(BUILD)/apps.pak: $(USER_ELFS) tools/mkpak.py
-	python3 tools/mkpak.py $@ $(foreach a,$(USER_APPS) $(USER_PROGS) $(USER_DAEMONS) $(USER_PROGRAMS_EXTRA),$(a)=$(USER_BUILD)/$(a).elf)
+$(BUILD)/apps.pak: $(USER_ELFS) tools/mkpak.py $(PAK_DEPS)
+	python3 tools/mkpak.py $(PAK_FLAGS) $@ $(foreach a,$(USER_APPS) $(USER_PROGS) $(USER_DAEMONS) $(USER_PROGRAMS_EXTRA),$(a)=$(USER_BUILD)/$(a).elf)
 
 .PHONY: all run run-img run-disk clean dirs apps
 
