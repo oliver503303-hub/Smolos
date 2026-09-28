@@ -1817,6 +1817,13 @@ void vm_cmd(cmd_ctx_t *c, int argc, char **argv) {
                   (unsigned long)V->n_inj, (unsigned long)V->n_pit, (unsigned long)V->n_gp, (unsigned long)V->n_blk, (unsigned long)V->n_blk_err,
                   (unsigned long)V->n_txf, (unsigned long)V->n_txdrop, (unsigned long)V->n_rxf, (unsigned long)V->n_rxdrop);
         cmd_out(c, b);
+        // v5.7: where an interrupt waits (the 8259 pair: requested, in service,
+        // masked) and COM1 (its interrupt enables, OUT2, its line, bytes to read)
+        vm_uart_t *u = &V->uart[0];
+        ksnprintf(b, sizeof(b), "8259: irr %02x %02x, isr %02x %02x, imr %02x %02x; COM1: ier %02x mcr %02x line %d, %d bytes to read, %u typed waiting",
+                  V->pic[0].irr, V->pic[1].irr, V->pic[0].isr, V->pic[1].isr, V->pic[0].imr, V->pic[1].imr, u->ier, u->mcr, u->line,
+                  (u->rxt - u->rxh + 64) % 64, (unsigned)(u->in_w - u->in_r));
+        cmd_out(c, b);
         int o = ksnprintf(b, sizeof(b), "ports nobody answers:");
         for (int i = 0; i < V->n_unk && o < 180; i++) o += ksnprintf(b + o, sizeof(b) - o, " %x", V->unk_ports[i]);
         cmd_out(c, b);

@@ -20,7 +20,8 @@ do nothing until an Administrator uses them.
   whole 2 MiB pieces; the server keeps its own reserve free. More than
   1 GiB in the server is needed (VM memory comes from above the first GiB).
 - **Disk space on C:.** A VM's disks are files in `C:\system\vms\NAME\`,
-  up to 4095 MiB each. A new disk is
+  up to 64 GiB each when C: is exFAT (v5.7), 4095 MiB on a FAT32 C:
+  (Storage Manager > Convert C: to exFAT). A new disk is
   written with zeros first, so a VM never sees what deleted files left.
   While a VM runs, its disk files cannot be changed, deleted or renamed
   from the server. A disk file outside the VM's own folder is read-only
@@ -166,8 +167,13 @@ limits on memory or CPU per container.
   [COMMAND ...]` starts the server there without a window (4 cores, 2 GiB,
   an Intel model by default), signs in on the serial console and runs
   Terminal commands; `--script tools/bochs_vmtiny.txt` runs the test
-  guests (on Intel; `--cpu ryzen` for Bochs's AMD-V, where a guest that
-  spins with interrupts off is never stopped: a gap in Bochs 2.7).
+  guests (on Intel; `--cpu ryzen` for Bochs's AMD-V) except the one that
+  spins with interrupts off: Bochs 2.7 never ends that one, on either
+  (at a VM entry it keeps the host's interrupt mask when the guest's IF
+  is clear too; processors and KVM do end it, and QEMU's AMD-V test
+  checks it). `tools/bochs_alpine.py SERVER-IMG OUT` boots Alpine Linux in
+  a VM there, types a line into its shell and stops it: interrupts put
+  into the guest, HLT, its MSRs, `vm stop` of a running guest.
   `--cpuinfo` prints what a model offers (its VMX or SVM capability MSRs,
   decoded). Bochs is slow: the server takes about a minute to its sign-in
   prompt. There is no network (Bochs has no virtio-net).

@@ -4,22 +4,19 @@
 # the same checks as tools/test_vmstation.py makes under QEMU (vm tiny, srv_vm_tiny.h).
 # Each guest prints letters on its COM1 (vm console tiny) and stops; `why` says why.
 # On Intel, VMMCALL (AMD's) is an invalid instruction: #UD, "KG" (AMD: "KY").
-# Bochs 2.7's AMD-V does not end a guest that spins with interrupts off when
-# the host's interrupt comes (QEMU and the processors do): on --cpu ryzen
-# `vm stop` of the spin guest never finishes.
+# Not here: `vm tiny spin` (a guest that spins with interrupts off, which
+# `vm stop` must still end; tools/test_vmstation.py checks it under QEMU on
+# AMD-V). Bochs 2.7 never ends it, on AMD-V or VT-x: at a VM entry it loads
+# the guest's RFLAGS before it enters guest mode and looks at the interrupt
+# mask again only when IF changes (cpu/vmx.cc, cpu/flag_ctrl_pro.cc), so with
+# IF clear in the host (cli before the entry, as KVM does too) and in the
+# guest the host's interrupts stay masked, although "external-interrupt
+# exiting" means IF must not matter (Intel SDM 25.2). Processors and KVM end it.
 cpu config
 vm probe
 expect ^probe=passed$
-vm tiny spin
-expect starting 'tiny' on core 3
-until 300 ^text=\\nS vm console tiny
-vm show tiny
-expect ^state=running$
-cpu
-vm stop tiny
-until 120 ^state=stopped$ vm show tiny
-expect ^why=.*pulling the plug
 vm tiny pgoff
+expect starting 'tiny' on core 3
 until 300 ^state=stopped$ vm show tiny
 expect ^why=.*turned paging off
 vm console tiny
