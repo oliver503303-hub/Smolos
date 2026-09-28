@@ -40,7 +40,7 @@ from test_vm import Tty, ssh  # noqa: E402
 from fat32 import format_fat32, Fat32  # noqa: E402
 
 MiB = 1 << 20
-SSH_PORT = 16322
+SSH_PORT = 16622                     # (not test_srv.py's 16322: the suites run side by side)
 
 
 def mbr(path, lba, count, ptype):
@@ -146,8 +146,8 @@ def main():
         ok('hello from exfatprogs' in got, 'a file exfatprogs and tools/exfat.py made reads back', got)
         got = sh.run(r'ls C:\Volumes\HOSTX')
         ok('a long name.txt' in got and '102400' in got, 'a long name with accents and its size', got)
-        got = sh.run(r'write C:\Volumes\HOSTX\from-smolos.txt SmolOS wrote this on an exFAT volume it did not make')
-        ok('denied' not in got and 'error' not in got, 'a file written on that volume', got)
+        got = sh.run(r'write C:\Volumes\HOSTX\from-smolos.txt "SmolOS wrote this on an exFAT volume it did not make"')
+        ok('wrote 52 bytes' in got, 'a file written on that volume (all 52 bytes)', got)
 
         # a new volume on the empty disk (FAT32 keeps its name in capitals)
         vn = 'data' if fs == 'exfat' else 'DATA'

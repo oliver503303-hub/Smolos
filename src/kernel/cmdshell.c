@@ -395,11 +395,16 @@ static void run_locked(cmd_ctx_t *c, char *line) {
     if (!*line) return;
 
     // v5.0: split on spaces; double quotes group words ("Long Folder Name").
-    char *argv[12];
+#ifdef SERVER_BUILD
+#define CMD_WORDS 32                    // v5.7: `write FILE TEXT` kept only 9 words of a longer text
+#else
+#define CMD_WORDS 11
+#endif
+    char *argv[CMD_WORDS + 1];
     int argc = 0;
     {
         char *p = line;
-        while (*p && argc < 11) {
+        while (*p && argc < CMD_WORDS) {
             while (*p == ' ' || *p == '\t') p++;
             if (!*p) break;
             if (*p == '"') {
@@ -411,6 +416,11 @@ static void run_locked(cmd_ctx_t *c, char *line) {
             }
             if (*p) *p++ = 0;
         }
+#ifdef SERVER_BUILD
+        // (words past the last one it keeps were dropped without a word)
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p) { cmd_out(c, "too many words: put a long text in quotes (\"...\")"); return; }
+#endif
     }
     argv[argc] = 0;
     if (argc == 0) return;
