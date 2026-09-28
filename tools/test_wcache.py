@@ -5,11 +5,13 @@
 
 A server on SATA with a second, empty disk: `volume create sata1 data`
 makes an exFAT volume on it (C:\\Volumes\\data). Then:
-  - speed: the same file (--mib, 48 MiB by default) uploaded through File
-    Station (HTTPS) into C:\\Volumes\\data with the write cache on, then off
-    (`cache write off`), then on again; the times seen on the host;
-  - held writes: right after an upload `cache config` shows bytes held;
-    8 s later none (the flush task writes what waited 5 s);
+  - a file (--mib, 48 MiB by default) uploaded through File Station
+    (HTTPS) into C:\\Volumes\\data: its speed (the network's as much as
+    the disk's);
+  - held writes: right after a copy on the volume `cache config` shows
+    bytes held; 8 s later none (the flush task writes what waited 5 s);
+  - the disk's speed: the same copy with the write cache on, off (`cache
+    write off`) and on again, timed on the host;
   - a power cut: a.bin uploaded and given time to reach the disk, then
     b.bin uploaded and QEMU killed at once (the RAM cache still holds some
     of it). At the next start the volume is found not put away cleanly,
@@ -82,21 +84,29 @@ def main():
         ok('made: C:\\Volumes\\data' in got, 'volume create sata1 data (exFAT)', got)
         w = Web(HTTPS)
         ok(w.login('Oliver', 'secret'), 'signed in to the web admin')
-        speeds = {}
+        # an upload (the network's speed as much as the disk's), then held writes
+        st, j, secs = upload(w, 'big.bin', big)
+        ok(st == 200 and j.get('size') == len(big), 'upload of %d MiB into the exFAT volume: %.1f s, %.2f MB/s' % (mib, secs, len(big) / secs / 1e6), j)
+        c = kv(sh.run('cache config'))
+        ok(c.get('write') == 'on', 'the write cache is on (the default)', c)
+        got = sh.run(r'copy C:\Volumes\data\big.bin C:\Volumes\data\held.bin', 600)
+        c = kv(sh.run('cache config'))
+        ok('copied' in got and int(c.get('held_bytes', '0')) > 0, 'right after a copy, writes are held in memory (%s bytes)' % c.get('held_bytes'), (got, c))
+        time.sleep(8)
+        c = kv(sh.run('cache config'))
+        ok(int(c.get('held_bytes', '1')) == 0, '8 s later everything is on the disk (the flush task)', c)
+        # the disk's work alone: a copy on the volume with the write cache on, off, on
+        took = {}
         for label, cmd in (('on', None), ('off', 'cache write off'), ('on again', 'cache write on')):
             if cmd:
                 got = sh.run(cmd)
                 ok(got.startswith('write cache:'), cmd, got)
-            st, j, secs = upload(w, 'big.bin', big)
-            speeds[label] = mib / secs if secs else 0
-            ok(st == 200 and j.get('size') == len(big), 'upload of %d MiB with the write cache %s: %.1f s, %.1f MB/s' % (mib, label, secs, speeds[label] * 1.048576), j)
-            if label == 'on':
-                c = kv(sh.run('cache config'))
-                ok(c.get('write') == 'on' and int(c.get('held_bytes', '0')) > 0, 'right after it, writes are held in memory (%s bytes)' % c.get('held_bytes'), c)
-                time.sleep(8)
-                c = kv(sh.run('cache config'))
-                ok(int(c.get('held_bytes', '1')) == 0, '8 s later everything is on the disk (the flush task)', c)
-        ok(speeds['on'] > speeds['off'], 'faster with the write cache (%.1f against %.1f MB/s)' % (speeds['on'] * 1.048576, speeds['off'] * 1.048576))
+            t0 = time.time()
+            got = sh.run(r'copy C:\Volumes\data\big.bin C:\Volumes\data\copy.bin', 900)
+            took[label] = time.time() - t0
+            ok('copied' in got, 'a %d MiB copy on the volume, write cache %s: %.1f s (%.2f MB/s)' % (mib, label, took[label], len(big) / took[label] / 1e6), got)
+            sh.run(r'del C:\Volumes\data\copy.bin')
+        ok(max(took['on'], took['on again']) < took['off'], 'the copy is faster with the write cache (%.1f / %.1f s against %.1f s)' % (took['on'], took['on again'], took['off']))
         # the power cut
         st, j, secs = upload(w, 'a.bin', a)
         ok(st == 200, 'a.bin uploaded', j)
