@@ -183,6 +183,11 @@ int plat_unlink(const char *path) { return sys_unlink(path); }
 int plat_rename(const char *from, const char *to) { return sys_rename(from, to); }
 uint64_t plat_disk_total(void) { uint32_t o[4] = { 0 }; sys_disk_info(o); return (uint64_t)o[3] << 10; }
 uint64_t plat_disk_free(void) { uint32_t o[4] = { 0 }; sys_disk_info(o); return o[3] > o[2] ? (uint64_t)(o[3] - o[2]) << 10 : 0; }
+void plat_vol_space(const char *path, uint64_t *total, uint64_t *free) {
+    uint64_t o[2];
+    if (sys_vol_space(path, o) == 0) { *total = o[0]; *free = o[1]; return; }
+    *total = plat_disk_total(); *free = plat_disk_free();
+}
 
 // v5.5: the web admin
 void plat_stats(plat_stats_t *s) {

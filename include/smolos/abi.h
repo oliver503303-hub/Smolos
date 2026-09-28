@@ -100,6 +100,7 @@ enum {
     SYS_STATS       = 70,  // (smol_stats_t *) counters for resource graphs
     SYS_KLOG        = 71,  // (uint64_t *pos, buf, cap) -> bytes of whole log lines from *pos on; *pos advances
     SYS_MDISCARD    = 72,  // v5.6 (Server Edition): (va, len) page-aligned heap pages back to the system (they read as zeros again) -> pages that had memory, or -1
+    SYS_VOL_SPACE   = 73,  // v5.7 (Server Edition): (path, uint64_t out[2]) -> 0: out = the bytes of the volume that path is on, and those free; or -1
     SYS_MAX
 };
 

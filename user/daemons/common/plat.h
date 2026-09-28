@@ -94,6 +94,9 @@ int      plat_unlink(const char *path);
 int      plat_rename(const char *from, const char *to);
 uint64_t plat_disk_total(void);
 uint64_t plat_disk_free(void);
+// v5.7 (Server Edition): the size and free space of the volume `path` is on
+// (C:, or a disk under C:\Volumes); C:'s when the kernel does not know it
+void plat_vol_space(const char *path, uint64_t *total, uint64_t *free);
 
 // v5.5: for the web admin (webadmind)
 typedef struct {

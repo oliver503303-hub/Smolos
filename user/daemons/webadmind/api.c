@@ -558,6 +558,10 @@ static void api_info(conn_t *c, session_t *s) {
     shell_as(s, "services config", out, sizeof(out));
     kv_lines_json(&b, out);
     bb_json_end(&b, '}');
+    bb_str(&b, ",\"volc\":{");                       // v5.7: C:'s file system (exFAT, FAT32) and disk (IDE, SATA)
+    shell_as(s, "volume c", out, sizeof(out));
+    kv_lines_json(&b, out);
+    bb_json_end(&b, '}');
     bb_json_end(&b, '}');
     resp_json(c, 200, &b);
 }

@@ -294,7 +294,8 @@ int api_files_plan(conn_t *c, session_t *s) {
     int exists = plat_stat(full, &st) == 0;
     if (exists && (st.is_dir || !overwrite)) { plat_become(old); resp_err(c, 409, st.is_dir ? "A folder with that name is already there." : "A file with that name is already there."); return -1; }
     // room for it?
-    uint64_t free_b = plat_disk_free();
+    uint64_t tot_b, free_b;
+    plat_vol_space(dir, &tot_b, &free_b);                 // v5.7: of the volume it goes to
     if (c->rq.clen > free_b) { plat_become(old); resp_err(c, 507, "There is not enough free space for this file."); return -1; }
     plat_unlink(tmp);
     int fd = plat_open(tmp, PLAT_O_WRONLY | PLAT_O_CREAT | PLAT_O_TRUNC);

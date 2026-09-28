@@ -95,5 +95,6 @@ static inline int64_t  sys_account(int op, const char *a, const char *b, const c
 static inline int      sys_stats(smol_stats_t *s)                { return (int)sys_call1(SYS_STATS, s); }
 static inline int64_t  sys_klog(uint64_t *pos, char *buf, uint64_t cap) { return sys_call3(SYS_KLOG, pos, buf, cap); }
 static inline int64_t  sys_mdiscard(uint64_t va, uint64_t len)   { return sys_call2(SYS_MDISCARD, va, len); }
+static inline int64_t  sys_vol_space(const char *path, uint64_t out[2]) { return sys_call2(SYS_VOL_SPACE, path, out); }
 
 #endif
