@@ -720,8 +720,26 @@ def iso_install_boot(img, out):
     with open(disk, 'rb') as f:
         mbr = f.read(512)
     start, count = struct.unpack_from('<II', mbr, 454)
-    ok(mbr[450] == 0x0C and start == 6144 and start + count == 96 * 2048,
-       'C: is FAT32 from LBA 6144 to the end of the disk', (hex(mbr[450]), start, count))
+    # v5.7: Setup formats C: exFAT (type 07h; FAT32, 0Ch, only when exFAT cannot be made)
+    ok(mbr[450] == 0x07 and start == 6144 and start + count == 96 * 2048,
+       'C: is exFAT from LBA 6144 to the end of the disk', (hex(mbr[450]), start, count))
+    with open(disk, 'rb') as f:
+        f.seek(6144 * 512)
+        bs = f.read(512)
+    ok(bs[3:11] == b'EXFAT   ', 'the partition holds an exFAT volume', bs[3:11])
+    part = os.path.join(out, 'iso-c.img')
+    with open(disk, 'rb') as f, open(part, 'wb') as g:
+        f.seek(6144 * 512)
+        g.write(f.read())
+    import subprocess
+    r = subprocess.run(['fsck.exfat', '-n', part], capture_output=True, text=True)
+    ok(r.returncode == 0, 'fsck.exfat finds the installed C: clean', (r.stdout + r.stderr)[-300:])
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import exfat
+    with open(part, 'rb') as f:
+        v = exfat.ExFat(f, 0)
+        ok(b'firstboot=1' in v.read_file('/system/setup.cfg') and not v.dirty, "Setup's files are on it, the volume marked clean", v.listdir('/'))
+    os.unlink(part)
     port = 15540
     vm = VM(disk, os.path.join(out, 'install2'), nic_spec='user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:%d-:5000' % port)
     vm.start()

@@ -330,6 +330,13 @@ static void ata_unlock(void) {
 // v4.0: atapi.c takes the same lock when its drive sits on the primary channel.
 void ata_lock_external(void)   { ata_lock(); }
 void ata_unlock_external(void) { ata_unlock(); }
+#ifdef SERVER_BUILD
+// atapi.c's probe resets the primary channel (SRST), the disk's lock held:
+// the disk may forget SET MULTIPLE at that reset as at ours (Bochs's disk
+// does, QEMU's keeps it) and would refuse the next READ MULTIPLE (the app
+// pack's read failed that way): it is sent again before the next command.
+void ata_reset_by_other(void) { g_mult_set = 0; }
+#endif
 
 static int range_ok(uint32_t lba, uint32_t count) {
 #ifdef SERVER_BUILD

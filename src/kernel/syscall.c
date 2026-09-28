@@ -570,6 +570,19 @@ static int64_t sys_sharehash(const char *name, uint8_t *hash) {
 // v5.4: would the rules let the caller (as the user it acts as) do this?
 // The file sharing server asks before it promises a delete that happens
 // only when the file is closed.
+#ifdef SERVER_BUILD
+// v5.7: the size and free space of the volume a path is on (C:, or one of
+// the disks under C:\Volumes): an upload's room is checked where it goes
+static int64_t sys_vol_space(const char *path, uint64_t *out) {
+    char canon[VFS_PATH_MAX];
+    if (!uok_out(out, 2 * sizeof(uint64_t)) || upath(path, canon) < 0) return -1;
+    extern int vfs_space_at(const char *canon, uint64_t *total, uint64_t *free);
+    uint64_t t, f;
+    if (vfs_space_at(canon, &t, &f) < 0) return -1;
+    out[0] = t; out[1] = f;
+    return 0;
+}
+#endif
 static int64_t sys_access(const char *path, int op) {
     char canon[VFS_PATH_MAX];
     int r = upath(path, canon);
@@ -820,6 +833,7 @@ void syscall_dispatch(isr_frame_t *f) {
         case SYS_KLOG:      ret = g_p ? sys_klog((uint64_t *)a0, (char *)a1, a2) : -1; break;
 #ifdef SERVER_BUILD
         case SYS_MDISCARD:  ret = g_p ? mm_discard(g_p, a0, a1) : -1; break;   // v5.6 Phase 6: free() gives memory back
+        case SYS_VOL_SPACE: ret = g_p ? sys_vol_space((const char *)a0, (uint64_t *)a1) : -1; break;   // v5.7
 #endif
         default:
             kprintf("[syscall] unknown nr=%lu from rip=%p (%s)\n",

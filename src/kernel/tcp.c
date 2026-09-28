@@ -24,6 +24,13 @@
 #include "tcp.h"
 
 #define TCP_BUF        8192
+#ifdef SERVER_BUILD
+// v5.7: a 32 KiB receive window (Server Edition): uploads (File Station,
+// SMB, SFTP) were held at about 0.2 MB/s by 8 KiB a round trip
+#define TCP_RBUF       32768
+#else
+#define TCP_RBUF       TCP_BUF
+#endif
 #define TCP_MSS        1380
 #define TCP_FLIGHT_MAX 4
 #define RTO_MIN_TICKS  30            // 300 ms (PIT ticks are 10 ms)
@@ -134,7 +141,7 @@ static void send_rst_for(uint32_t rip, const tcp_hdr_t *h, uint32_t dlen) {
     else emit(rip, tbs16(h->sport), tbs16(h->dport), 0, seq + dlen + ((fl & F_SYN) ? 1 : 0) + ((fl & F_FIN) ? 1 : 0), F_RST | F_ACK, 0, 0, 0, 0);
 }
 
-static uint16_t rwin(conn_t *c) { return (uint16_t)(TCP_BUF - c->rx_len); }
+static uint16_t rwin(conn_t *c) { return (uint16_t)(TCP_RBUF - c->rx_len); }
 
 static void send_ack(conn_t *c) {
     emit(c->rip, c->rport, c->lport, c->snd_nxt, c->rcv_nxt, F_ACK, rwin(c), 0, 0, 0);
@@ -210,7 +217,7 @@ static conn_t *alloc_conn(void) {
     for (int i = 0; i < TCP_MAX_CONNS; i++) if (!g_c[i].used) {
         conn_t *c = &g_c[i];
         memset(c, 0, sizeof(*c));
-        c->rx = (uint8_t *)kmalloc(TCP_BUF); c->tx = (uint8_t *)kmalloc(TCP_BUF);
+        c->rx = (uint8_t *)kmalloc(TCP_RBUF); c->tx = (uint8_t *)kmalloc(TCP_BUF);
         if (!c->rx || !c->tx) { if (c->rx) kfree(c->rx); if (c->tx) kfree(c->tx); memset(c, 0, sizeof(*c)); return 0; }
         c->used = 1; c->listener = -1; c->rto = RTO_MIN_TICKS; c->snd_wnd = TCP_BUF;
         return c;
@@ -331,7 +338,7 @@ int tcp_rx(uint32_t src_ip, const uint8_t *seg, uint32_t len) {
         // reset. A blind attacker must now guess the number exactly.
         if (c->state == TCPS_SYN_SENT) { if (ack == c->snd_nxt) finish(c, TCP_ECONNREFUSED); }
         else if (seq == c->rcv_nxt) finish(c, TCP_ECONNRESET);
-        else if (seq_lt(c->rcv_nxt, seq) && seq_lt(seq, c->rcv_nxt + TCP_BUF + 1) &&
+        else if (seq_lt(c->rcv_nxt, seq) && seq_lt(seq, c->rcv_nxt + TCP_RBUF + 1) &&
                  c->state != TCPS_SYN_RCVD && c->state != TCPS_CLOSED && pit_ticks() - c->last_challenge >= 10) {
             c->last_challenge = pit_ticks();
             send_ack(c);
@@ -398,7 +405,7 @@ int tcp_rx(uint32_t src_ip, const uint8_t *seg, uint32_t len) {
             if (skip >= dlen) { dlen = 0; } else { data += skip; dlen -= skip; seq = c->rcv_nxt; }
         }
         if (dlen && seq == c->rcv_nxt) {
-            uint32_t room = TCP_BUF - c->rx_len;
+            uint32_t room = TCP_RBUF - c->rx_len;
             uint32_t take = dlen < room ? dlen : room;
             memcpy(c->rx + c->rx_len, data, take);
             c->rx_len += take; c->rcv_nxt += take;
@@ -607,7 +614,7 @@ int tcp_recv(int cid, void *buf, uint32_t n, int block) {
             memmove(c->rx, c->rx + k, c->rx_len - k);
             c->rx_len -= k;
             // window opened: tell the peer if it was closed
-            if (c->state == TCPS_ESTABLISHED && c->rx_len + k >= TCP_BUF - 2 * TCP_MSS) send_ack(c);
+            if (c->state == TCPS_ESTABLISHED && c->rx_len + k >= TCP_RBUF - 2 * TCP_MSS) send_ack(c);
             irq_restore(irq);
             return (int)k;
         }
@@ -724,5 +731,9 @@ void tcp_init(void) {
     for (int i = 0; i < TCP_MAX_CONNS; i++) g_c[i].listener = -1;
     g_next_port = (uint16_t)(49152 + (rand32() % 8192));
     net_set_tcp_hook(tcp_rx);
+#ifdef SERVER_BUILD
+    kprintf("[tcp] ready: %d connections, %d listeners, MSS %d, buffers %d B (receive %d B)\n", TCP_MAX_CONNS, TCP_MAX_LISTEN, TCP_MSS, TCP_BUF, TCP_RBUF);
+#else
     kprintf("[tcp] ready: %d connections, %d listeners, MSS %d, buffers %d B\n", TCP_MAX_CONNS, TCP_MAX_LISTEN, TCP_MSS, TCP_BUF);
+#endif
 }

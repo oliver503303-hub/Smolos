@@ -293,7 +293,7 @@ CP_PAGES.info = async (m) => {
         ['Device interrupts', c.ioapic === '1' ? 'I/O APIC' : '8259 PIC (to core 0)']]),
         h('table.grid.cores', h('thead', h('tr', h('th', 'Core'), h('th', 'Mode'), h('th', 'What it does'))), h('tbody', rows)));
     },
-    Storage: () => kvTable([['Volume', 'C: (FAT32)'], ['Capacity', fmtBytes(i.vol_total)], ['Used', fmtBytes(i.vol_total - i.vol_free)], ['Free', fmtBytes(i.vol_free)], ['Status', 'Healthy']]),
+    Storage: () => kvTable([['Volume', `C: (${(i.volc || {}).fs || 'FAT32'})`], ['Capacity', fmtBytes(i.vol_total)], ['Used', fmtBytes(i.vol_total - i.vol_free)], ['Free', fmtBytes(i.vol_free)], ['Status', 'Healthy']]),
     Services: () => h('table.grid', h('thead', h('tr', h('th', 'Service'), h('th', 'State'), h('th', 'Details'))),
       h('tbody', [['webadmin', 'Web admin (this page)'], ['ssh', 'Terminal & SSH'], ['smb', 'File Services (SMB)'], ['http', 'Web Station (HTTP)'],
         ['https', 'Web Station (HTTPS)'], ['ntp', 'Time sync (NTP)'], ['icmp', 'Ping']].map(s => h('tr', h('td', s[1]), h('td', pill(svc[s[0]] === '1')), h('td', statusText(svc[s[0] + '_status'])))))),
@@ -1055,7 +1055,7 @@ APPS.vmstation = {
         } }, 'Remove'))) : null).filter(Boolean);
       const size = input('1024', { type: 'number', style: 'width:110px' });
       const r = await dialog(`Disks of ${vm.name}`, h('div', rows.length ? h('table.grid', h('tbody', rows)) : h('p', 'It has no disk.'),
-        h('div.field', h('label', 'Add a disk (MiB)'), size, h('div.hint', '16 to 4095. Written with zeros first.'))),
+        h('div.field', h('label', 'Add a disk (MiB)'), size, h('div.hint', '16 to 4095 (to 65536 when C: is exFAT). Written with zeros first.'))),
         [{ label: 'Close', value: false }, { label: 'Add disk', value: true, primary: true }]);
       if (r) await run(`vm disk ${vm.name} add ${+size.value || 0}`, /^making disk \d/m);
     };
@@ -1069,7 +1069,7 @@ APPS.vmstation = {
       if (kv.error) { main.appendChild(h('p.error', kv.error)); return; }
       const can = kv.svm === 'yes', cores = +kv.reserved_cores || 0;
       if (!can) main.appendChild(h('div.notice', h('b', 'Virtual machines cannot run on this server'), h('div.hint', kv.svm_text || ''),
-        h('div.hint', 'In Proxmox: an AMD host, CPU type "host" and nested virtualization on (kvm_amd nested=1).')));
+        h('div.hint', 'In Proxmox: CPU type "host" and nested virtualization on (kvm_amd nested=1 on AMD, kvm_intel nested=1 on Intel).')));
       else if (!cores) main.appendChild(h('div.notice', h('b', 'No core is kept free for virtual machines'),
         h('div.hint', 'A VM runs on a core of its own. Keep one or more free (Control Panel > Hardware & Power > Processor), then restart the server.'),
         h('div.bar-actions', h('button.btn', { type: 'button', onclick: () => openApp('controlpanel', 'power') }, 'Processor settings'))));
@@ -1348,10 +1348,10 @@ APPS.containers = {
       if (st.vm !== 'yes') {
         const mem = input('1024', { type: 'number', style: 'width:110px' }), disk = input('4000', { type: 'number', style: 'width:110px' });
         main.append(section('Install',
-          h('p', 'Container Manager runs Docker in a virtual machine of its own (VM Station): it needs a core kept free for virtual machines, an AMD processor with AMD-V, and the internet.'),
+          h('p', 'Container Manager runs Docker in a virtual machine of its own (VM Station): it needs a core kept free for virtual machines, a processor with AMD-V or Intel VT-x, and the internet.'),
           h('p.hint', 'Install downloads Alpine Linux 3.24.2\'s netboot kernel and initramfs (about 22 MB) and checks them against the SHA-256 SmolOS knows, then makes the VM and its data disk (written with zeros first: that takes a while). The VM downloads Alpine\'s kernel modules (about 22 MB) at every start, and Docker with what it needs (about 95 MB) at its first start; later starts take Docker from the data disk.'),
           setrow('Memory (MiB)', 'Docker and your containers share it.', mem),
-          setrow('Data disk (MiB)', 'Images and containers live here. At most 4095 (FAT32).', disk),
+          setrow('Data disk (MiB)', 'Images and containers live here. At most 4095 on a FAT32 C:, 65536 on exFAT.', disk),
           h('div.bar-actions', h('button.btn.primary', { type: 'button', disabled: !!busy || CT.installing, onclick: () => install(+mem.value || 1024, +disk.value || 4000) }, 'Install'))));
         return;
       }
@@ -1406,52 +1406,133 @@ APPS.containers = {
 
 // ------------------------------------------------------------ Storage Manager
 APPS.storage = {
-  title: 'Storage Manager', icon: 'storage', w: 820, h: 520, help: true, keywords: 'disk volume space',
+  title: 'Storage Manager', icon: 'storage', w: 860, h: 600, help: true, keywords: 'disk volume space exfat sata cache',
   open(w) {
     const main = h('div.main');
     w.body.appendChild(main);
-    let disk = null;
-    const load = async () => { try { disk = (await api('settings')).disk || {}; } catch (e) { disk = {}; } if (S.info) draw(S.info); };
+    let st = null, busy = false;
+    const load = async () => { try { st = await api('settings'); } catch (e) { st = {}; } if (S.info) draw(S.info); };
+    // one change through the server (the settings page's volume/disk/cache sections); the page again after
+    const act = async (fields, okMsg) => {
+      if (busy) return;
+      busy = true;
+      try { const r = await api('settings', fields); toast(okMsg || (r && r.message) || 'Done.'); }
+      catch (e) { toast(e.message, true); }
+      busy = false;
+      await load();
+    };
     // v5.5: "Expand C:" after the virtual disk was made bigger (done at the next start)
-    const expand = async () => {
-      const to = fmtBytes(+disk.grow_to);
+    const expand = async d => {
       const ok = await confirmBox('Expand volume C:?', h('div',
-        h('p', `At the next restart C: grows from ${fmtBytes(+disk.c_bytes)} to ${to}: every file is copied to the end of the disk, C: is made again over the whole disk and the files are written back and compared.`),
+        h('p', `At the next restart C: grows from ${fmtBytes(+d.c_bytes)} to ${fmtBytes(+d.grow_to)}: every file is copied to the end of the disk, C: is made again over the whole disk and the files are written back and compared.`),
         h('p.hint.warn', 'Take a snapshot of this virtual machine first (Proxmox: Snapshots > Take Snapshot). The restart takes a little longer: about a second for every 10 MB of files.'),
         h('p.hint', 'If the power fails meanwhile, the next start finishes the job from the copy.')), 'Expand at the next restart');
-      if (!ok) return;
-      try { await api('settings', { section: 'disk', op: 'grow' }); toast('C: grows at the next restart.'); await load(); }
-      catch (e) { toast(e.message, true); }
+      if (ok) act({ section: 'disk', op: 'grow' }, 'C: grows at the next restart.');
     };
-    const cancel = async () => { try { await api('settings', { section: 'disk', op: 'cancel' }); toast('C: will not be grown.'); await load(); } catch (e) { toast(e.message, true); } };
+    // v5.7: "Convert C: to exFAT" (the same way: a copy at the end of the disk)
+    const convert = async d => {
+      const ok = await confirmBox('Convert volume C: to exFAT?', h('div',
+        h('p', 'At the next restart every file on C: is copied to the end of the disk, C: is formatted again as exFAT (over the whole disk) and the files are written back and compared.'),
+        h('p', 'exFAT holds files bigger than 4 GiB and is what new servers use. Windows, macOS and Linux read it too.'),
+        h('p.hint.warn', 'Take a snapshot of this virtual machine first (Proxmox: Snapshots > Take Snapshot).'),
+        h('p.hint', 'If the power fails meanwhile, the next start finishes the job from the copy.')), 'Convert at the next restart');
+      if (ok) act({ section: 'disk', op: 'convert' }, 'C: becomes exFAT at the next restart.');
+    };
+    const makeVol = async disk => {
+      const v = await formDialog(`New volume on ${disk.name}`, [
+        { name: 'name', label: 'Name', value: 'Data', hint: '1 to 11 letters, digits, - or _. It appears as C:\\Volumes\\<name>.' },
+        { name: 'fs', label: 'File system', type: 'select', value: 'exfat', options: [['exfat', 'exFAT (recommended: big files; Windows, macOS and Linux read it)'], ['fat32', 'FAT32 (older systems; files under 4 GiB)']] },
+      ], 'Create', `Everything on ${disk.name} (${fmtBytes(+disk.bytes)}, ${disk.model || 'a disk'}) is erased: it gets one partition over the whole disk.`);
+      if (!v) return;
+      if (!/^[A-Za-z0-9_-]{1,11}$/.test(v.name)) { toast('A volume\'s name: 1 to 11 letters, digits, - or _.', true); return; }
+      act({ section: 'volume', op: 'create', disk: disk.name, name: v.name, fs: v.fs });
+    };
+    const eject = async vol => {
+      if (await confirmBox(`Eject ${vol.name}?`, `C:\\Volumes\\${vol.name} goes away until it is mounted again (or the server restarts). Its files stay on the disk; the disk can be taken off the virtual machine afterwards.`, 'Eject'))
+        act({ section: 'volume', op: 'eject', name: vol.name });
+    };
+    const rename = async vol => {
+      const v = await formDialog(`Rename ${vol.name}`, [{ name: 'new', label: 'New name', value: vol.name, hint: '1 to 11 letters, digits, - or _.' }], 'Rename');
+      if (v && v.new !== vol.name) act({ section: 'volume', op: 'rename', name: vol.name, new: v.new });
+    };
+    const check = async vol => {
+      let r;
+      try { r = await api('settings', { section: 'volume', op: 'check', name: vol.name === 'C:' ? 'C:' : vol.name }); }
+      catch (e) { toast(e.message, true); return; }
+      const text = (r && r.message) || '';
+      if (/^clean/.test(text)) { toast(`${vol.name}: no problems.`); return; }
+      const fix = await dialog(`Check ${vol.name}`, h('div', h('pre.mono', text)), [{ label: 'Close', value: false }, { label: 'Repair', value: true, primary: true }]);
+      if (fix) act({ section: 'volume', op: 'check', name: vol.name, repair: '1' });
+    };
+    const erase = async disk => {
+      if (await confirmBox(`Erase ${disk.name}?`, `The partition table and the start of ${disk.name} are cleared: the volume on it (${disk.found}) and every file in it are lost for good.`, 'Erase', true))
+        act({ section: 'volume', op: 'erase', disk: disk.name });
+    };
+    const btn = (label, fn, cls) => h('button.btn' + (cls || ''), { type: 'button', onclick: fn }, label);
     const draw = i => {
       const used = i.vol_total - i.vol_free, pct = i.vol_total ? Math.round(used * 100 / i.vol_total) : 0;
-      const d = disk || {};
+      const d = (st && st.disk) || {}, vols = ((st && st.vol) || {}).volumes || [], disks = ((st && st.vol) || {}).disks || [];
+      const cache = (st && st.cache) || {};
       main.innerHTML = '';
-      if (i.ramdisk) {             // v5.5: no IDE disk: C: is in memory
+      if (i.ramdisk) {             // no disk: C: is in memory
         main.append(h('h2', 'Storage Manager'), h('p.desc', 'The disks and volumes of this server.'),
           section('Volume C:', h('div.vol-big', svg(icon('storage', 'icon')), h('div', h('b', 'Volume C:  ·  in memory'),
               h('div.hint', h('span.pill.orange', 'Not kept'), '  Lost when the server restarts.'))),
             meter('Used', pct, `${fmtBytes(used)} of ${fmtBytes(i.vol_total)} (${pct} %)`), noDiskNotice()),
-          section('Disks', h('p', 'No IDE disk was found.'),
-            h('p.hint', 'SmolOS Server uses one IDE disk (primary master) on an i440fx (pc) machine. Disks on SCSI, VirtIO Block or SATA controllers, and every disk of a q35 machine, are not seen.')));
+          section('Disks', h('p', 'No disk was found.'),
+            h('p.hint', 'SmolOS Server uses IDE and SATA disks (the i440fx (pc) and q35 machines). Disks on SCSI or VirtIO Block controllers are not seen.')));
         return;
       }
-      let growBox = '';
+      const fs = d.fs || (i.volc || {}).fs || 'FAT32';
+      let growBox = '', convBox = '';
       if (d.grow_pending === '1') {
         growBox = h('div.notice', h('b', 'C: grows at the next restart'), h('div.hint', `It will use the whole disk (${fmtBytes(+d.grow_to)}).`),
-          h('div.bar-actions', h('button.btn', { type: 'button', onclick: cancel }, 'Cancel'), h('button.btn.primary', { type: 'button', onclick: () => power('restart') }, 'Restart now')));
-      } else if (d.grow_possible === '1') {
+          h('div.bar-actions', btn('Cancel', () => act({ section: 'disk', op: 'cancel' }, 'C: will not be grown.')), btn('Restart now', () => power('restart'), '.primary')));
+      } else if (d.grow_possible === '1' && d.convert_pending !== '1') {
         growBox = h('div.notice', h('b', `${fmtBytes(+d.after_c)} of the disk is not used`), h('div.hint', 'The virtual disk was made bigger. C: can be expanded to use all of it.'),
-          h('div.bar-actions', h('button.btn.primary', { type: 'button', onclick: expand }, 'Expand C:...')));
+          h('div.bar-actions', btn('Expand C:...', () => expand(d), '.primary')));
       }
+      if (d.convert_pending === '1') {
+        convBox = h('div.notice', h('b', 'C: becomes exFAT at the next restart'), h('div.hint', 'Its files are copied, C: is formatted as exFAT over the whole disk, and the files come back.'),
+          h('div.bar-actions', btn('Cancel', () => act({ section: 'disk', op: 'unconvert' }, 'C: stays FAT32.')), btn('Restart now', () => power('restart'), '.primary')));
+      } else if (fs === 'FAT32') {
+        convBox = d.convert_possible === '1'
+          ? h('div.notice', h('b', 'C: is FAT32'), h('div.hint', 'exFAT holds files bigger than 4 GiB and is what new servers use. C: can be converted at the next restart.'),
+            h('div.bar-actions', btn('Convert to exFAT...', () => convert(d), '.primary')))
+          : h('p.hint', 'C: is FAT32. To convert it to exFAT, make the virtual disk at least 64 MiB bigger first (Proxmox: Hardware > Hard Disk > Disk Action > Resize), restart, then convert here.');
+      }
+      const sysd = disks.find(x => x.system === '1') || {};
       main.append(h('h2', 'Storage Manager'), h('p.desc', 'The disks and volumes of this server.'),
-        section('Volume C:', h('div.vol-big', svg(icon('storage', 'icon')), h('div', h('b', 'Volume C:  ·  FAT32'), h('div.hint', h('span.pill.green', 'Healthy'), '  The system and all files.'))),
+        section('Volume C:', h('div.vol-big', svg(icon('storage', 'icon')), h('div', h('b', `Volume C:  ·  ${fs}`), h('div.hint', h('span.pill.green', 'Healthy'), `  The system and all files, on ${sysd.name || 'the disk'} (${d.bus || (i.volc || {}).bus || ''}).`))),
           meter('Used', pct, `${fmtBytes(used)} of ${fmtBytes(i.vol_total)} (${pct} %)`),
-          kvTable([['Capacity', fmtBytes(i.vol_total)], ['Used', fmtBytes(used)], ['Free', fmtBytes(i.vol_free)]]), growBox),
-        section('Disk 1', kvTable([['Type', 'IDE (primary master)'], ['Model', d.model || '-'], ['Size', d.disk_bytes ? fmtBytes(+d.disk_bytes) : '-'],
-            ['Holds', 'SmolOS Server and volume C:'], ['Not used', d.after_c !== undefined ? fmtBytes(+d.after_c) : '-']]),
-          h('p.hint', 'A second virtual disk is not used yet: SmolOS Server works on one IDE disk. To get more room, make this disk bigger in the hypervisor (Proxmox: Hardware > Hard Disk > Disk Action > Resize), then expand C: here.')));
+          kvTable([['Capacity', fmtBytes(i.vol_total)], ['Used', fmtBytes(used)], ['Free', fmtBytes(i.vol_free)], ['File system', fs]]), growBox, convBox,
+          fs === 'exFAT' ? h('div.bar-actions', { style: 'justify-content:flex-start' }, btn('Check C:...', () => check({ name: 'C:' }))) : ''));
+      // the other volumes
+      const others = vols.filter(v => v.name !== 'C:');
+      main.appendChild(section('Volumes', others.length
+        ? h('table.grid', h('thead', h('tr', ['Name', 'File system', 'Disk', 'Size', 'Free', ''].map(t => h('th', t)))),
+            h('tbody', others.map(v => h('tr', h('td', h('b', v.name), h('div.hint', v.path)), h('td', v.fs), h('td', v.disk + (v.part === '0' ? ' (whole disk)' : '')),
+              h('td', fmtBytes(+v.total)), h('td', fmtBytes(+v.free)),
+              h('td', h('div.pkg-btns', btn('Open', () => openApp('files', '/Volumes/' + v.name)), btn('Eject', () => eject(v)),
+                v.fs === 'exFAT' ? btn('Rename', () => rename(v)) : '', v.fs === 'exFAT' ? btn('Check', () => check(v)) : ''))))))
+        : h('p.hint', 'No other volume. Add a disk to the virtual machine (Proxmox: Hardware > Add > Hard Disk, bus SATA or IDE), restart the server, then create a volume on it below.')));
+      // every disk
+      main.appendChild(section('Disks', h('table.grid', h('thead', h('tr', ['Disk', 'Connected', 'Size', 'Model', 'Holds', ''].map(t => h('th', t)))),
+        h('tbody', disks.map(x => {
+          const holds = x.system === '1' ? 'SmolOS and volume C:' : x.volume !== '-' ? `Volume ${x.volume}` : x.found !== '-' ? `A ${x.found} volume (ejected)` : 'Nothing (empty)';
+          const acts = x.system === '1' || x.volume !== '-' ? '' : x.found !== '-'
+            ? h('div.pkg-btns', btn('Mount', () => act({ section: 'volume', op: 'mount', disk: x.name })), btn('Erase...', () => erase(x)))
+            : h('div.pkg-btns', btn('Create volume...', () => makeVol(x), '.primary'));
+          return h('tr', h('td', h('b', x.name)), h('td', `${x.bus} ${String(x.where || '').replace(/-/g, ' ')}`), h('td', fmtBytes(+x.bytes)), h('td', x.model || '-'), h('td', holds), h('td', acts));
+        })))));
+      // the memory cache
+      const wOn = cache.write === 'on';
+      main.appendChild(section('Memory cache',
+        kvTable([['Disk cache', cache.on === '1' ? `${fmtBytes(+cache.bytes)} of files read recently (at most ${fmtBytes(+cache.max_bytes)}; given back when programs need memory)` : 'Off'],
+          ['Read from the cache', `${cache.hit_percent || 0} %`],
+          ['Write cache', wOn ? `On: exFAT volumes' writes wait in memory for at most 5 seconds (${fmtBytes(+cache.held_bytes || 0)} waiting now)` : 'Off: every write goes to the disk at once']]),
+        h('div.bar-actions', { style: 'justify-content:flex-start' }, btn(wOn ? 'Turn the write cache off' : 'Turn the write cache on', () => act({ section: 'cache', write: wOn ? 'off' : 'on' }))),
+        h('p.hint', 'With the write cache on, files are written in order (their data, then the file system) and everything waiting is written before a shutdown, a restart or a backup. A power cut can lose the last few seconds of writes, never the volume. FAT32 volumes are always written at once.')));
     };
     w.onInfo = draw;
     main.appendChild(loading());
@@ -1468,8 +1549,8 @@ const HELP = {
   logs: ['Log Center', 'Everything the server reports: sign-ins, services starting and stopping, network changes, errors. The log is kept on the disk (C:\\system\\logs\\system.log) and shown here from earlier starts too. Filter by source or search.'],
   packages: ['Package Center', 'The built-in services. Run starts a service now and at every start; Stop ends it. Settings opens its page in Control Panel. Nothing answers the network unless you run it. VM Station (under Virtualization) opens from here.'],
   containers: ['Container Manager', 'Docker containers in a virtual machine of VM Station called containers (Alpine Linux 3.24.2). Install downloads Alpine\'s netboot kernel and initramfs, checks their SHA-256, makes the VM with a data disk and starts it; the VM downloads Docker at its first start. Run pulls an image when needed and starts a container with a port on the VM\'s own address (shown at the top) and one variable. Containers start again with the VM. Console shows the VM\'s screen (sign in as root). Needs what VM Station needs, and the internet.'],
-  vmstation: ['VM Station', 'Virtual machines that run a 64-bit Linux kernel (a bzImage and its initrd: no BIOS, no installer CD), each on a core kept free for virtual machines (Control Panel > Hardware & Power > Processor). Upload the kernel with File Station, then Create. Console shows the VM\'s serial port (COM1) and types into it. Stop turns it off at once: shut it down from its console first. The server needs an AMD processor with AMD-V (in Proxmox: CPU type "host" and nested virtualization on). Each VM\'s files are in C:\\system\\vms\\NAME\\.'],
-  storage: ['Storage Manager', 'The disk and volume C:, how full it is and its state. After the virtual disk was made bigger in the hypervisor, Expand C: makes C: use all of it (at the next restart; a new server does it by itself at its first start).'],
+  vmstation: ['VM Station', 'Virtual machines that run a 64-bit Linux kernel (a bzImage and its initrd: no BIOS, no installer CD), each on a core kept free for virtual machines (Control Panel > Hardware & Power > Processor). Upload the kernel with File Station, then Create. Console shows the VM\'s serial port (COM1) and types into it. Stop turns it off at once: shut it down from its console first. The server needs a processor with AMD-V or Intel VT-x (in Proxmox: CPU type "host" and nested virtualization on). Each VM\'s files are in C:\\system\\vms\\NAME\\.'],
+  storage: ['Storage Manager', 'The disks and volumes of the server. Volume C: holds SmolOS and all files; after the virtual disk was made bigger, Expand C: makes it use all of it, and Convert to exFAT turns a FAT32 C: into exFAT (both at the next restart; a new server does both by itself at its first start). Every other disk (IDE or SATA) can hold a volume, which appears as C:\\Volumes\\<name>: Create volume erases an empty disk and formats it exFAT (or FAT32); Eject takes a volume away so the disk can be removed; Mount brings it back; Check looks an exFAT volume over and repairs it. The memory cache keeps recently read files in memory, and with the write cache on, exFAT volumes\' writes wait there for a few seconds.'],
   security: ['Security', 'The web admin uses HTTPS with a certificate the server made for itself: your browser warns once. Compare the fingerprint (Control Panel > Security) with the one your browser shows. Only Administrators can sign in; after failed attempts the address waits.'],
 };
 APPS.help = {

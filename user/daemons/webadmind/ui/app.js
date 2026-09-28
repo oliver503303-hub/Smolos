@@ -205,11 +205,11 @@ function strengthBar(input) {
   return wrap;
 }
 
-// v5.5: no IDE disk (SCSI, VirtIO or SATA, or a q35 machine): C: is in memory
+// v5.5: no disk (v5.7: IDE and SATA work, on the pc and the q35 machine): C: is in memory
 function noDiskNotice() {
   return h('div.notice.bad', { role: 'alert' }, h('b', 'No disk found'),
     'This server runs from memory: everything set up here is lost when it restarts. ' +
-    'Shut it down, attach the virtual disk as IDE (not SCSI, VirtIO or SATA) on an i440fx (pc) machine, and start it again.');
+    'Shut it down, attach the virtual disk as IDE or SATA (not SCSI or VirtIO Block), and start it again.');
 }
 
 function showWizard() {
@@ -486,7 +486,7 @@ async function refreshInfo() {
     h('div.kv', h('span', 'Connections'), h('span', String(i.tcp_conns)), h('span', 'Programs'), h('span', String(i.procs))));
   sb.innerHTML = '';
   const used = i.vol_total - i.vol_free, sp = i.vol_total ? Math.round(used * 100 / i.vol_total) : 0;
-  sb.append(h('div.vol', svg(icon('storage', 'icon')), h('div', h('b', 'Volume C:'), h('div.hint' + (i.ramdisk ? '.warn' : ''), i.ramdisk ? 'In memory · lost at restart' : 'Healthy · FAT32'))),
+  sb.append(h('div.vol', svg(icon('storage', 'icon')), h('div', h('b', 'Volume C:'), h('div.hint' + (i.ramdisk ? '.warn' : ''), i.ramdisk ? 'In memory · lost at restart' : 'Healthy · ' + ((i.volc || {}).fs || 'FAT32')))),
     meter('Used', sp, `${fmtBytes(used)} of ${fmtBytes(i.vol_total)}`));
   // the Package Center / Control Panel pages that show live state
   WM.wins.forEach(w => { if (w.onInfo) try { w.onInfo(i); } catch (e) { /* a closed page */ } });

@@ -13,12 +13,17 @@ it, mount C: and start the web admin, without a kernel fault (files on
 SATA volumes: tools/test_volumes.py). Then (v5.7: 48-bit LBA on both buses) a
 new server on a 300 GiB disk, IDE and SATA: at its first start C: grows
 over the whole disk, past the 128 GiB that 28-bit addresses reach (its
-files parked at the disk's end and copied back). Writes OUTDIR/checks.txt.
+files parked at the disk's end and copied back). And Setup from the
+installer CD (build-server's .iso) onto an empty SATA disk: the CD on IDE
+and the disk on SATA on the pc machine, and both on q35's AHCI adapter;
+the installed server then starts from that disk with an exFAT C:.
+Writes OUTDIR/checks.txt.
 """
-import hashlib, os, re, shutil, subprocess, sys, time
+import glob, hashlib, os, re, shutil, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import qemu_drive  # noqa: E402
 from qemu_drive import VM  # noqa: E402
 
 lines = []
@@ -86,6 +91,46 @@ def big_disk(img, out, bus):
         os.unlink(mine)
 
 
+def install(iso, out, bus):
+    """Setup from the CD onto an empty disk on BUS (sata: the CD on IDE, the
+    disk on an AHCI adapter; q35: both on q35's AHCI adapter), then the
+    installed server starts from that disk"""
+    d = os.path.join(out, 'install-' + bus)
+    os.makedirs(d, exist_ok=True)
+    disk = os.path.join(d, 'disk.img')
+    with open(disk, 'wb') as f:
+        f.truncate(96 << 20)
+    vm = VM(disk, os.path.join(d, 'setup'), mem=1024, disk_bus=bus, extra=['-cdrom', iso, '-boot', 'd'])
+    vm.start()
+    try:
+        with open(os.path.join(HERE, 'qemu_install.txt')) as f:
+            qemu_drive.run_script(vm, f.read().splitlines())
+        ok('[setup] complete' in vm.serial(), f'{bus}: Setup from the CD installs onto an empty SATA disk', vm.serial()[-400:])
+    except Exception as e:
+        ok(False, f'{bus}: Setup from the CD', repr(e)[:300])
+    finally:
+        vm.stop()
+    with open(disk, 'rb') as f:
+        mbr = f.read(512)
+        f.seek(6144 * 512)
+        bs = f.read(512)
+    ok(mbr[450] == 0x07 and bs[3:11] == b'EXFAT   ', f'{bus}: the installed C: is exFAT', (hex(mbr[450]), bs[3:11]))
+    vm = VM(disk, os.path.join(d, 'start'), mem=1024, disk_bus=bus)
+    vm.start()
+    try:
+        vm.wait_serial('listening on port 5000', 180)
+        log = vm.serial()
+        ok('the system disk is sata0' in log and '[vfs] C: is exFAT on the SATA disk' in log,
+           f'{bus}: the installed server starts from the SATA disk, C: exFAT',
+           [l for l in log.splitlines() if 'system disk' in l or '[vfs]' in l])
+        ok('first start: set this server up in a web browser' in log, f'{bus}: it waits to be set up in a web browser', log[-400:])
+        ok(not any(k in log for k in ('KERNEL PANIC', 'panic:', '[fault] kernel', 'double fault')), f'{bus} install: no kernel fault')
+    except Exception as e:
+        ok(False, f'{bus}: the installed server', repr(e)[:300])
+    finally:
+        vm.stop()
+
+
 def main():
     img, out = sys.argv[1], sys.argv[2]
     os.makedirs(out, exist_ok=True)
@@ -103,6 +148,12 @@ def main():
     if '--quick' not in sys.argv:
         for bus in ('ide', 'sata'):
             big_disk(img, out, bus)
+    isos = sorted(glob.glob(os.path.join(os.path.dirname(os.path.abspath(img)), 'smolos-*-server.iso')))
+    if isos:
+        for bus in ('sata', 'q35'):
+            install(isos[-1], out, bus)
+    else:
+        ok(False, 'the installer CD next to the image (smolos-*-server.iso)', os.path.dirname(os.path.abspath(img)))
     open(os.path.join(out, 'checks.txt'), 'w').write('\n'.join(lines) + '\n')
     n = len(lines)
     print('test_sata: %d passed, %d failed' % (n - fails, fails))

@@ -23,7 +23,21 @@
 #define VM_CMDLINE  768
 #define VM_DIR      "/system/vms"           // C:\system\vms\NAME\ (Administrators only)
 
-typedef struct { uint64_t rbx, rcx, rdx, rsi, rdi, rbp, r8, r9, r10, r11, r12, r13, r14, r15; } vm_gregs_t;
+// (rax: Intel VT-x only; AMD-V keeps it in the VMCB)
+typedef struct { uint64_t rbx, rcx, rdx, rsi, rdi, rbp, r8, r9, r10, r11, r12, r13, r14, r15, rax; } vm_gregs_t;
+
+// v5.7: a VM on Intel VT-x (srv_vmx.c)
+typedef struct {
+    uint64_t vmcs, vmxon, msrbm, msrs;       // pages: the VMCS, the VMXON region, the MSR bitmap, the MSR areas
+    uint64_t hrsp;                           // HOST_RSP as last written
+    uint64_t cr0_shadow, cr4_shadow;         // CR0 and CR4 as the guest believes they are
+    uint64_t tsc_off;                        // its TSC offset (as written to the VMCS)
+    uint64_t rip0, idt_base;                 // where it starts; its IDT (a test guest's)
+    uint32_t idt_lim;
+    uint32_t proc;                           // the processor-based controls as written
+    uint32_t reinj, reinj_err, reinj_len;    // an event an exit cut short: delivered at the next entry
+    uint8_t  tpr, launched, evt;             // its CR8; VMLAUNCH done; an event is set for the next entry
+} vm_vmx_t;
 
 typedef struct {
     uint8_t irr, imr, isr, base, step, need4, read_isr, aeoi, elcr, lines;
@@ -118,6 +132,8 @@ typedef struct vm {
     vm_ring_t *rxq, *txq;                    // the wire -> the guest, the guest -> the wire
     int      tiny;                           // a built-in test guest (vm tiny), 1-based
     uint32_t starts;                         // vm start: COM2's output begins at 0 again each time
+    int      vmx;                            // v5.7: runs on Intel VT-x (srv_vmx.c), not AMD-V
+    vm_vmx_t x;
     char     ag_line[256];                   // a request typed for Container Manager's agent, for the log
     int      ag_n;
 } vm_t;
@@ -144,4 +160,15 @@ void     vm_uart_put(vm_uart_t *u, char c);
 void     vm_blk_io(vm_t *V, int disk, int write, uint64_t off, uint64_t gpa, uint32_t len, int *err);   // (the caller is on core 0)
 int      vm_blk_flush(vm_t *V, int disk);    // the guest's FLUSH: 0, or -1 (on core 0)
 void     vm_net_kick(vm_t *V);               // frames wait in V->txq
+// v5.7: shared with the Intel VT-x side (srv_vmx.c)
+int      vm_msr_other(vm_t *V, uint32_t m, int wr, uint64_t *v);   // kvmclock and the MSRs read as 0: 0, or -1 (#GP)
+int      vm_npt_map4k(vm_t *V, uint64_t gpa, uint64_t hpa, int rw); // a 4 KiB guest page outside its RAM (below 4 GiB)
+void     vm_idle(vm_t *V);                   // HLT: sleep until the guest has an interrupt (or the VM stops)
+int      vmx_check(char *why, int cap);      // srv_vmx.c: 1 VT-x with EPT, 0 no VT-x, -1 VT-x but not usable (why)
+const char *vmx_alloc(vm_t *V);
+void     vmx_free(vm_t *V);
+void     vmx_setup_cpu(vm_t *V, uint64_t rip, uint64_t idt_base, uint32_t idt_lim);
+void     vmx_run(vm_t *V);
+struct cmd_ctx;
+void     vmx_probe(struct cmd_ctx *c, const char *err);
 #endif

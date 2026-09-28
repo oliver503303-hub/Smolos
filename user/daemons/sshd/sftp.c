@@ -619,7 +619,8 @@ static void do_extended(sftp_t *s, uint32_t id, rd_t *r) {
         if (r->bad || bad) { status(s, id, FX_BAD_MESSAGE, 0); return; }
         int e = xfer_path(in, HOME(s), path, sizeof(path));
         if (e < 0) { status_err(s, id, e); return; }
-        uint64_t tot = plat_disk_total(), fr = plat_disk_free(), bs = 4096;
+        uint64_t tot, fr, bs = 4096;
+        plat_vol_space(path, &tot, &fr);          // v5.7: the volume that path is on (C:\Volumes)
         begin(s, FXP_EXTENDED_REPLY, id, 1);
         w_u64(s, bs); w_u64(s, bs);               // bsize, frsize
         w_u64(s, tot / bs); w_u64(s, fr / bs); w_u64(s, fr / bs);   // blocks, bfree, bavail

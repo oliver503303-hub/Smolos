@@ -34,6 +34,7 @@
 #include "net.h"
 #include "srv_vm.h"
 #include "bcache.h"
+#include "srv_vol.h"                          // v5.7: C:'s file system (the largest disk a VM gets)
 
 extern int      smp_cores(void);
 extern void     smp_kick(int core);
@@ -130,8 +131,9 @@ __asm__(
 static vm_t *g_vm[VM_MAX];
 static spinlock_t g_br_lock = SPINLOCK_INIT("vm-bridge");
 static volatile int g_nbridged;
-static int g_svm = -1;                      // -1 unknown, 0 no, 1 yes (vm probe)
+static int g_svm = -1;                      // -1 unknown, 0 no, 1 yes (vm probe); v5.7: AMD-V or Intel VT-x
 static char g_svm_why[120];
+static int g_vmx;                           // v5.7: 1 = the processor's is Intel VT-x (srv_vmx.c)
 
 static inline uint64_t rdtsc(void) { uint32_t lo, hi; __asm__ __volatile__("rdtsc" : "=a"(lo), "=d"(hi)); return ((uint64_t)hi << 32) | lo; }
 static inline uint8_t *VC(vm_t *V) { return (uint8_t *)(uintptr_t)V->vmcb; }
@@ -161,6 +163,7 @@ static void mem_free(vm_t *V) {
         kfree(V->chunk);
     }
     V->chunk = 0; V->nchunks = 0; V->ram_size = 0;
+    if (V->vmx) vmx_free(V);
     uint64_t *one[] = { &V->vmcb, &V->hostarea, &V->hsave, &V->ones, &V->junk,
                         &V->npt[0], &V->npt[1], &V->npt[2], &V->npt[3], &V->npt[4], &V->npt[5] };
     for (unsigned i = 0; i < sizeof(one) / sizeof(one[0]); i++) { if (*one[i]) pmm_free_frame(*one[i]); *one[i] = 0; }
@@ -183,33 +186,42 @@ static const char *mem_alloc(vm_t *V, uint32_t mib) {
         memset(pmm_p2v(pa), 0, VM_CHUNK);               // never hand the guest what was there before
         if (V->stop) return "stopped while it started";
     }
-    V->vmcb = pmm_alloc_frame(); V->hostarea = pmm_alloc_frame(); V->hsave = pmm_alloc_frame();
     V->ones = pmm_alloc_frame(); V->junk = pmm_alloc_frame();
     for (int i = 0; i < 6; i++) V->npt[i] = pmm_alloc_frame();
-    V->iopm = pmm_alloc_contig(3); V->msrpm = pmm_alloc_contig(2);
-    if (!V->vmcb || !V->hostarea || !V->hsave || !V->ones || !V->junk || !V->npt[0] || !V->npt[1] || !V->npt[2] ||
-        !V->npt[3] || !V->npt[4] || !V->npt[5] || !V->iopm || !V->msrpm) return "not enough memory in the kernel";
+    if (!V->ones || !V->junk || !V->npt[0] || !V->npt[1] || !V->npt[2] || !V->npt[3] || !V->npt[4] || !V->npt[5])
+        return "not enough memory in the kernel";
     memset((void *)(uintptr_t)V->ones, 0xFF, PAGE_SIZE);
-    memset((void *)(uintptr_t)V->iopm, 0xFF, 3 * PAGE_SIZE);          // every port traps
-    memset((void *)(uintptr_t)V->msrpm, 0xFF, 2 * PAGE_SIZE);         // every MSR traps...
-    uint8_t *pm = (uint8_t *)(uintptr_t)V->msrpm;                     // ...but those VMLOAD/VMSAVE switch
-    static const uint32_t lo[] = { 0x174, 0x175, 0x176 };
-    for (unsigned i = 0; i < 3; i++) pm[lo[i] / 4] &= (uint8_t)~(3 << ((lo[i] % 4) * 2));
-    static const uint32_t hi[] = { 0xC0000081, 0xC0000082, 0xC0000083, 0xC0000084, 0xC0000100, 0xC0000101, 0xC0000102 };
-    for (unsigned i = 0; i < 7; i++) { uint32_t o = (hi[i] - 0xC0000000) + 8192; pm[o / 4] &= (uint8_t)~(3 << ((o % 4) * 2)); }
+    if (V->vmx) {                                                    // v5.7: Intel VT-x (srv_vmx.c)
+        const char *err = vmx_alloc(V);
+        if (err) return err;
+    } else {
+        V->vmcb = pmm_alloc_frame(); V->hostarea = pmm_alloc_frame(); V->hsave = pmm_alloc_frame();
+        V->iopm = pmm_alloc_contig(3); V->msrpm = pmm_alloc_contig(2);
+        if (!V->vmcb || !V->hostarea || !V->hsave || !V->iopm || !V->msrpm) return "not enough memory in the kernel";
+        memset((void *)(uintptr_t)V->iopm, 0xFF, 3 * PAGE_SIZE);          // every port traps
+        memset((void *)(uintptr_t)V->msrpm, 0xFF, 2 * PAGE_SIZE);         // every MSR traps...
+        uint8_t *pm = (uint8_t *)(uintptr_t)V->msrpm;                     // ...but those VMLOAD/VMSAVE switch
+        static const uint32_t lo[] = { 0x174, 0x175, 0x176 };
+        for (unsigned i = 0; i < 3; i++) pm[lo[i] / 4] &= (uint8_t)~(3 << ((lo[i] % 4) * 2));
+        static const uint32_t hi[] = { 0xC0000081, 0xC0000082, 0xC0000083, 0xC0000084, 0xC0000100, 0xC0000101, 0xC0000102 };
+        for (unsigned i = 0; i < 7; i++) { uint32_t o = (hi[i] - 0xC0000000) + 8192; pm[o / 4] &= (uint8_t)~(3 << ((o % 4) * 2)); }
+    }
     // nested page tables: guest-physical [0, ram) -> the pieces, 2 MiB pages
+    // (AMD: present, writable, user; Intel's EPT: read, write, execute and
+    // write-back memory in bits 5:3 - the same tables otherwise)
     uint64_t *p4 = (uint64_t *)(uintptr_t)V->npt[0], *p3 = (uint64_t *)(uintptr_t)V->npt[1];
     p4[0] = V->npt[1] | 7;
     for (uint64_t g = 0; g < V->ram_size; g += VM_CHUNK) {
         uint64_t *pd = (uint64_t *)(uintptr_t)V->npt[2 + (g >> 30)];
         p3[g >> 30] = V->npt[2 + (g >> 30)] | 7;
-        pd[(g >> 21) & 511] = V->chunk[g / VM_CHUNK] | 0x87;          // present, writable, user, 2 MiB
+        pd[(g >> 21) & 511] = V->chunk[g / VM_CHUNK] | 0x87 | (V->vmx ? 0x30 : 0);   // 2 MiB
     }
     return 0;
 }
 
 // map one 4 KiB guest-physical page outside the guest's RAM (below 4 GiB)
-static int npt_map4k(vm_t *V, uint64_t gpa, uint64_t hpa, int rw) {
+// (EPT: read, and write when rw; never execute; write-back)
+int vm_npt_map4k(vm_t *V, uint64_t gpa, uint64_t hpa, int rw) {
     uint64_t *p3 = (uint64_t *)(uintptr_t)V->npt[1];
     int i3 = (int)(gpa >> 30);
     if (i3 > 3) return -1;
@@ -225,7 +237,7 @@ static int npt_map4k(vm_t *V, uint64_t gpa, uint64_t hpa, int rw) {
         *e = t | 7;
     }
     uint64_t *pt = (uint64_t *)(uintptr_t)(*e & ~0xFFFull);
-    pt[(gpa >> 12) & 511] = hpa | (rw ? 7 : 5);
+    pt[(gpa >> 12) & 511] = hpa | (V->vmx ? ((rw ? 3u : 1u) | 0x30u) : (rw ? 7u : 5u));
     return 0;
 }
 
@@ -418,6 +430,7 @@ static void setup_cpu(vm_t *V, uint64_t rip) {
         g3[i] = (0xB000 + i * 0x1000) | 3;
         for (int j = 0; j < 512; j++) pd[j] = (((uint64_t)i << 30) | ((uint64_t)j << 21)) | 0x83;
     }
+    if (V->vmx) { vmx_setup_cpu(V, rip, 0, 0); return; }   // v5.7: Intel VT-x (its VMCS is written on the VM's core)
     uint8_t *v = VC(V);
     memset(v, 0, PAGE_SIZE);
     // intercepts: INTR, NMI, CR0 writes (selective), CPUID, INVD, HLT, I/O, MSRs, SHUTDOWN
@@ -506,24 +519,18 @@ static void kvm_scale(uint64_t scaled_hz, uint64_t base_hz, int8_t *pshift, uint
     *pshift = (int8_t)shift;
     *pmul = (uint32_t)((scaled64 << 32) / tps32);
 }
-static int msr_read(vm_t *V, uint32_t m, uint64_t *v) {
-    switch (m) {
-    case 0x10: *v = rdtsc() + r64(V, C_TSCOFF); return 0;
-    case MSR_EFER: *v = r64(V, S_EFER) & ~EFER_SVME; return 0;
-    case 0x277: *v = r64(V, S_GPAT); return 0;
-    case 0x8B: case 0x1D9: case 0xC0010015: case 0xC0011029: case 0xC0011020: case 0xC0010010: case 0xC0000103: case 0xC001001F: *v = 0; return 0;
-    case 0x4b564d00: case 0x4b564d01: *v = 0; return 0;
+// v5.7: kvmclock, and the MSRs read as 0 and written to nothing, the same
+// on AMD-V and on Intel VT-x (srv_vmx.c): 0, or -1 (the caller's #GP)
+int vm_msr_other(vm_t *V, uint32_t m, int wr, uint64_t *vp) {
+    if (!wr) {
+        switch (m) {
+        case 0x8B: case 0x1D9: case 0xC0010015: case 0xC0011029: case 0xC0011020: case 0xC0010010: case 0xC0000103: case 0xC001001F: *vp = 0; return 0;
+        case 0x4b564d00: case 0x4b564d01: *vp = 0; return 0;
+        }
+        return -1;
     }
-    return -1;
-}
-static int msr_write(vm_t *V, uint32_t m, uint64_t v) {
+    uint64_t v = *vp;
     switch (m) {
-    case MSR_EFER:
-        if (v & ~((1ull << 0) | (1ull << 8) | (1ull << 10) | (1ull << 11) | (1ull << 14))) return -1;
-        w64(V, S_EFER, v | EFER_SVME | (r64(V, S_EFER) & (1ull << 10)));
-        return 0;
-    case 0x277: w64(V, S_GPAT, v); return 0;
-    case 0x10: w64(V, C_TSCOFF, v - rdtsc()); return 0;
     case 0x4b564d01: {                                  // kvmclock: the system time page
         if (!(v & 1)) return 0;
         uint8_t *p = vm_gp(V, v & ~1ull, 32);
@@ -544,6 +551,25 @@ static int msr_write(vm_t *V, uint32_t m, uint64_t v) {
     case 0x8B: case 0x1D9: case 0xC0010015: case 0xC0011029: case 0xC0011020: case 0xC0000103: case 0xC001001F: return 0;
     }
     return -1;
+}
+static int msr_read(vm_t *V, uint32_t m, uint64_t *v) {
+    switch (m) {
+    case 0x10: *v = rdtsc() + r64(V, C_TSCOFF); return 0;
+    case MSR_EFER: *v = r64(V, S_EFER) & ~EFER_SVME; return 0;
+    case 0x277: *v = r64(V, S_GPAT); return 0;
+    }
+    return vm_msr_other(V, m, 0, v);
+}
+static int msr_write(vm_t *V, uint32_t m, uint64_t v) {
+    switch (m) {
+    case MSR_EFER:
+        if (v & ~((1ull << 0) | (1ull << 8) | (1ull << 10) | (1ull << 11) | (1ull << 14))) return -1;
+        w64(V, S_EFER, v | EFER_SVME | (r64(V, S_EFER) & (1ull << 10)));
+        return 0;
+    case 0x277: w64(V, S_GPAT, v); return 0;
+    case 0x10: w64(V, C_TSCOFF, v - rdtsc()); return 0;
+    }
+    return vm_msr_other(V, m, 1, &v);
 }
 
 // MOV to CR0 / LMSW under the selective CR0 intercept: paging off is refused
@@ -574,6 +600,20 @@ static void do_cr0(vm_t *V) {
     w64(V, S_CR0, nv | 0x10);
     w64(V, S_RIP, rip + k);
     V->n_cr0++;
+}
+
+// HLT with interrupts on: the core sleeps until the guest has an interrupt
+// (or the VM is stopped); v5.7: the Intel VT-x side's too (srv_vmx.c)
+void vm_idle(vm_t *V) {
+    while (!V->stop) {
+        vmdev_work(V);                                   // (disk requests left waiting: interrupts on)
+        __asm__ __volatile__("cli");                     // (a wake-up between the check and hlt ends the hlt)
+        vmdev_tick(V);
+        if (vmdev_pending(V) || V->stop) { __asm__ __volatile__("sti"); break; }
+        if (vmdev_busy(V)) { __asm__ __volatile__("sti"); continue; }
+        V->n_waits++;
+        __asm__ __volatile__("sti; hlt" ::: "memory");
+    }
 }
 
 // the guest runs until stopped (on its own core, SVM on there)
@@ -665,15 +705,7 @@ static void run(vm_t *V) {
             w64(V, S_RIP, rip + 1);
             w32(V, C_INTSTATE, 0);
             if (!(r64(V, S_RFLAGS) & 0x200)) { vm_stop_why(V, "the guest turned itself off"); break; }
-            while (!V->stop) {
-                vmdev_work(V);                           // (disk requests left waiting: interrupts on)
-                __asm__ __volatile__("cli");             // (a wake-up between the check and hlt ends the hlt)
-                vmdev_tick(V);
-                if (vmdev_pending(V) || V->stop) { __asm__ __volatile__("sti"); break; }
-                if (vmdev_busy(V)) { __asm__ __volatile__("sti"); continue; }
-                V->n_waits++;
-                __asm__ __volatile__("sti; hlt" ::: "memory");
-            }
+            vm_idle(V);
             break;
         case 0x76: case 0x89: w64(V, S_RIP, rip + 2); break;               // INVD, WBINVD: nothing to do
         case 0x81: w64(V, S_RAX, (uint64_t)-1000); w64(V, S_RIP, rip + 3); break;   // VMMCALL: -KVM_ENOSYS
@@ -686,7 +718,7 @@ static void run(vm_t *V) {
             V->n_npf++;
             if (i2 >= V->ram_size && i2 < (4ull << 30) && !(i1 & 0x10) && (!(i1 & 1) || (i1 & 2))) {
                 if (V->n_mmio < 8) V->mmio[V->n_mmio++] = i2 | (i1 & 2 ? 1 : 0);
-                if (npt_map4k(V, i2 & ~0xFFFull, (i1 & 2) ? V->junk : V->ones, (i1 & 2) != 0) == 0) { VC(V)[C_TLBCTL] = 1; break; }
+                if (vm_npt_map4k(V, i2 & ~0xFFFull, (i1 & 2) ? V->junk : V->ones, (i1 & 2) != 0) == 0) { VC(V)[C_TLBCTL] = 1; break; }
             }
             ksnprintf(b, sizeof(b), "a nested page fault at guest address 0x%lx (error 0x%lx, RIP 0x%lx)",
                       (unsigned long)i2, (unsigned long)i1, (unsigned long)rip);
@@ -831,6 +863,7 @@ static void bridge(vm_t *V, int on) {
 // ---------------------------------------------------------------- the VM's task
 static const char *prepare(vm_t *V, char *m, int cap) {
     uint32_t mib = V->tiny ? 64 : V->cfg.mem;
+    V->vmx = g_vmx;                                     // v5.7: Intel VT-x rather than AMD-V
     uint64_t r, hi;
     if (!V->tiny) {                                     // (vm.cfg may have been edited by hand)
         const char *rd[3] = { V->cfg.kernel, V->cfg.initrd, V->cfg.initrd2 };
@@ -877,7 +910,7 @@ static const char *prepare(vm_t *V, char *m, int cap) {
         V->disk[k].path[VFS_PATH_MAX - 1] = 0;
         if (vfs_vm_disk(V->disk[k].path, 1, V->disk[k].run, VM_RUNS, &n) == 0) V->disk[k].nrun = n;
         kprintf("[vm] '%s': disk %d (%lu MiB%s): %s\n", V->name, k + 1, (unsigned long)(V->disk[k].size >> 20), ro ? ", read-only" : "",
-                V->disk[k].nrun ? "its sectors read and written directly" : "through the file system (the file is in too many pieces)");
+                V->disk[k].nrun ? "its sectors read and written directly" : "through the file system (the file is on another disk, or in too many pieces)");
     }
     V->net = !V->tiny && V->cfg.net;
     if (V->net) {
@@ -887,7 +920,10 @@ static const char *prepare(vm_t *V, char *m, int cap) {
     }
     vmdev_reset(V);
     setup_cpu(V, LOAD_ADDR + 0x200);
-    if (V->tiny && !g_tinies[V->tiny - 1].noidt) seg(V, S_IDTR, 0, 0, 32 * 16 - 1, 0x5000);
+    if (V->tiny && !g_tinies[V->tiny - 1].noidt) {
+        if (V->vmx) { V->x.idt_base = 0x5000; V->x.idt_lim = 32 * 16 - 1; }
+        else seg(V, S_IDTR, 0, 0, 32 * 16 - 1, 0x5000);
+    }
     if (V->net) bridge(V, 1);
     return 0;
 }
@@ -916,7 +952,7 @@ static void vm_task(void *arg) {
     if (!err && m[0]) kprintf("[vm] '%s': %s\n", V->name, m);
     if (!err && !V->stop) {
         task_hop(V->core);
-        if (cpu_id() == V->core) run(V);
+        if (cpu_id() == V->core) { if (V->vmx) vmx_run(V); else run(V); }
         else err = "could not move to its core";
     }
     if (err) vm_stop_why(V, err);
@@ -1066,6 +1102,8 @@ static void slot_free(vm_t *V) {
 }
 
 // ---------------------------------------------------------------- disk files
+// v5.7: the largest disk VM Station makes (MiB): FAT32 keeps files under 4 GiB
+static uint32_t vm_disk_max(void) { return vol_c_fs() == FS_EXFAT ? 65536 : 4095; }
 // A new disk file is written with zeros in the background (so a guest never
 // reads what a deleted file left on C:); the VM cannot start meanwhile.
 typedef struct { vm_t *V; char path[VFS_PATH_MAX]; uint64_t bytes; int k; } fill_t;
@@ -1105,7 +1143,8 @@ static void fill_task(void *arg) {
 }
 static const char *disk_new(vm_t *V, int k, uint32_t mib) {
     if (g_filling) return "another disk is being made: wait for it (vm list)";
-    if (mib < 16 || mib > 4095) return "a disk is 16 to 4095 MiB (FAT32 keeps files under 4 GiB)";
+    // v5.7: an exFAT C: holds bigger files than FAT32's 4 GiB
+    if (mib < 16 || mib > vm_disk_max()) return vol_c_fs() == FS_EXFAT ? "a disk is 16 to 65536 MiB" : "a disk is 16 to 4095 MiB (a FAT32 C: keeps files under 4 GiB; Storage Manager can convert it to exFAT)";
     if (((uint64_t)mib << 20) + (256ull << 20) > vfs_free_bytes()) return "not enough free space on C: (it keeps 256 MiB free)";
     fill_t *f = (fill_t *)kzalloc(sizeof(fill_t));
     if (!f) return "not enough memory in the kernel";
@@ -1126,7 +1165,10 @@ static int svm_check(char *why, int cap) {
     uint32_t maxext = a;
     __asm__ __volatile__("cpuid" : "=a"(a), "=b"(bx), "=c"(cx), "=d"(d) : "a"(0x80000001u), "c"(0));
     if (maxext < 0x8000000Au || !(cx & (1u << 2))) {
-        ksnprintf(why, cap, "the processor has no AMD-V (SVM): an AMD processor is needed (Intel VT-x is not supported)");
+        // v5.7: Intel VT-x with EPT does it too (srv_vmx.c)
+        int x = vmx_check(why, cap);
+        if (x > 0) { g_vmx = 1; return 1; }
+        if (x == 0) ksnprintf(why, cap, "the processor has neither AMD-V (SVM) nor Intel VT-x (VMX): in Proxmox, set the CPU type to host and turn nested virtualization on");
         return 0;
     }
     __asm__ __volatile__("cpuid" : "=a"(a), "=b"(bx), "=c"(cx), "=d"(d) : "a"(0x8000000Au), "c"(0));
@@ -1173,7 +1215,9 @@ static void probe(cmd_ctx_t *c) {
     ksnprintf(b, sizeof(b), "reserved_cores=%d", reserved_cores()); cmd_out(c, b);
     ksnprintf(b, sizeof(b), "free_core=%d", free_core()); cmd_out(c, b);
     ksnprintf(b, sizeof(b), "free_mib=%lu", (unsigned long)(mem_available_frames() / 256)); cmd_out(c, b);
+    ksnprintf(b, sizeof(b), "hv=%s", !ok ? "none" : g_vmx ? "VT-x" : "AMD-V"); cmd_out(c, b);
     if (!ok) { cmd_out(c, "probe=failed"); return; }
+    if (g_vmx) { vmx_probe(c, 0); return; }            // v5.7: Intel VT-x (srv_vmx.c)
     vm_t *V = (vm_t *)kzalloc(sizeof(vm_t));
     uint64_t guest = pmm_alloc_contig(8), pt = pmm_alloc_frame();
     const char *err = V && guest && pt ? 0 : "not enough memory";
@@ -1345,7 +1389,7 @@ static void containers(cmd_ctx_t *c, int argc, char **argv) {
         else if (!strncmp(argv[i], "disk=", 5)) disk = (uint32_t)num(argv[i] + 5);
     }
     if (mem < 512 || mem > VM_MEM_MAX) { ksnprintf(b, sizeof(b), "mem: 512 to %d MiB (Docker needs room)", VM_MEM_MAX); cmd_out(c, b); return; }
-    if (disk < 1024 || disk > 4095) { cmd_out(c, "disk: 1024 to 4095 MiB (FAT32 keeps files under 4 GiB)"); return; }
+    if (disk < 1024 || disk > vm_disk_max()) { cmd_out(c, vol_c_fs() == FS_EXFAT ? "disk: 1024 to 65536 MiB" : "disk: 1024 to 4095 MiB (a FAT32 C: keeps files under 4 GiB)"); return; }
     // without its data disk Docker would keep everything in memory, lost at
     // every stop: nothing is made unless the disk can be made too
     if (g_filling) { ksnprintf(b, sizeof(b), "cannot create it now: the disk of '%s' is being made (vm list); try again when that is done", g_fill_vm); cmd_out(c, b); return; }
@@ -1654,6 +1698,7 @@ void vm_cmd(cmd_ctx_t *c, int argc, char **argv) {
         ksnprintf(b, sizeof(b), "max=%d", VM_MAX); cmd_out(c, b);
         ksnprintf(b, sizeof(b), "svm=%s", svm_ok() ? "yes" : "no"); cmd_out(c, b);
         ksnprintf(b, sizeof(b), "svm_text=%s", g_svm_why); cmd_out(c, b);
+        ksnprintf(b, sizeof(b), "hv=%s", !svm_ok() ? "none" : g_vmx ? "VT-x" : "AMD-V"); cmd_out(c, b);
         ksnprintf(b, sizeof(b), "reserved_cores=%d", reserved_cores()); cmd_out(c, b);
         ksnprintf(b, sizeof(b), "free_core=%d", free_core()); cmd_out(c, b);
         ksnprintf(b, sizeof(b), "free_mib=%lu", (unsigned long)(mem_available_frames() / 256)); cmd_out(c, b);
@@ -1771,6 +1816,13 @@ void vm_cmd(cmd_ctx_t *c, int argc, char **argv) {
         ksnprintf(b, sizeof(b), "injected %lu, timer %lu, #GP %lu; disk requests %lu (%lu failed); frames out %lu (%lu dropped), in %lu (%lu dropped)",
                   (unsigned long)V->n_inj, (unsigned long)V->n_pit, (unsigned long)V->n_gp, (unsigned long)V->n_blk, (unsigned long)V->n_blk_err,
                   (unsigned long)V->n_txf, (unsigned long)V->n_txdrop, (unsigned long)V->n_rxf, (unsigned long)V->n_rxdrop);
+        cmd_out(c, b);
+        // v5.7: where an interrupt waits (the 8259 pair: requested, in service,
+        // masked) and COM1 (its interrupt enables, OUT2, its line, bytes to read)
+        vm_uart_t *u = &V->uart[0];
+        ksnprintf(b, sizeof(b), "8259: irr %02x %02x, isr %02x %02x, imr %02x %02x; COM1: ier %02x mcr %02x line %d, %d bytes to read, %u typed waiting",
+                  V->pic[0].irr, V->pic[1].irr, V->pic[0].isr, V->pic[1].isr, V->pic[0].imr, V->pic[1].imr, u->ier, u->mcr, u->line,
+                  (u->rxt - u->rxh + 64) % 64, (unsigned)(u->in_w - u->in_r));
         cmd_out(c, b);
         int o = ksnprintf(b, sizeof(b), "ports nobody answers:");
         for (int i = 0; i < V->n_unk && o < 180; i++) o += ksnprintf(b + o, sizeof(b) - o, " %x", V->unk_ports[i]);

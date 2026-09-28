@@ -38,6 +38,7 @@ import hashlib, os, shutil, struct, subprocess, sys, time
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
 from fat32 import Fat32  # noqa: E402
+import exfat  # noqa: E402
 from qemu_drive import VM  # noqa: E402
 
 LBA = 6144
@@ -58,9 +59,25 @@ def ok(cond, what, detail=''):
     print(lines[-1], flush=True)
 
 
+def is_exfat(img):
+    with open(img, 'rb') as f:
+        f.seek(LBA * 512)
+        return f.read(11)[3:11] == b'EXFAT   '
+
+
 def tree(img):
-    """{path: (is_dir, size, sha256, (mdate, mtime))} of C:"""
+    """{path: (is_dir, size, sha256, (mtime, mdate))} of C: (FAT32 or, v5.7, exFAT)"""
     out = {}
+    if is_exfat(img):
+        with open(img, 'rb') as f:
+            v = exfat.ExFat(f, LBA)
+            for p, s in v.walk('/'):
+                when = (s['mtime'] & 0xFFFF, s['mtime'] >> 16)   # (the same DOS time and date words as FAT's)
+                if s['attr'] & 0x10:
+                    out[p] = (True, 0, '', when)
+                else:
+                    out[p] = (False, s['size'], hashlib.sha256(v.read_entry(s)).hexdigest(), when)
+        return out
     with open(img, 'rb') as f:
         fs = Fat32(f, LBA)
 
@@ -92,9 +109,13 @@ def layout(img):
         total = f.tell() // 512
         f.seek((total - 1) * 512)
         last = f.read(512)
+    if bs[3:11] == b'EXFAT   ':                     # v5.7: VolumeLength, SectorsPerClusterShift
+        return {'start': start, 'len': length, 'total': total, 'cluster': 512 << bs[109],
+                'fat_sectors': struct.unpack_from('<Q', bs, 72)[0], 'last': last, 'fs': 'exFAT', 'type': mbr[446 + 4]}
     spc = bs[13]
     tot32 = struct.unpack_from('<I', bs, 32)[0]
-    return {'start': start, 'len': length, 'total': total, 'cluster': spc * 512, 'fat_sectors': tot32, 'last': last}
+    return {'start': start, 'len': length, 'total': total, 'cluster': spc * 512, 'fat_sectors': tot32, 'last': last,
+            'fs': 'FAT32', 'type': mbr[446 + 4]}
 
 
 def prepare(src, dst, users, flag, big=3):
@@ -155,12 +176,15 @@ def expect_same(before, after, what, flag_gone=False):
        'missing %s differ %s' % (missing[:5], [(p, b[p], after.get(p)) for p in diff[:3]]))
 
 
-def check_grown(img, mib, what):
+def check_grown(img, mib, what, fs='FAT32'):
     L = layout(img)
     want = L['total'] - 1 - L['start']
+    ok(L['fs'] == fs and L['type'] == (0x07 if fs == 'exFAT' else 0x0C), what + ': C: is %s (partition type %s)' % (fs, '07h' if fs == 'exFAT' else '0Ch'),
+       (L['fs'], hex(L['type'])))
     ok(L['start'] == LBA and L['len'] == want and L['fat_sectors'] == want,
-       what + ': C: runs to the last sector but one (MBR and FAT32 agree)', L)
-    ok(L['cluster'] == 4096, what + ': 4 KiB clusters on the bigger C:', L['cluster'])
+       what + ': C: runs to the last sector but one (MBR and %s agree)' % L['fs'], L)
+    # (FAT32: 4 KiB above 256 MiB; exFAT as Windows: 32 KiB from 256 MiB to 32 GiB)
+    ok(L['cluster'] == (32768 if fs == 'exFAT' else 4096), what + ': %d KiB clusters on the bigger C:' % (L['cluster'] // 1024), L['cluster'])
     ok(L['last'] == b'\0' * 512, what + ': the grow header is cleared')
 
 
@@ -319,6 +343,44 @@ def terminal_case(src, out):
     expect_same(before, tree(img), 'terminal')
 
 
+def convert_cases(src, out):
+    """v5.7: C: made exFAT on a set-up server (`disk convert`, Storage
+    Manager's Convert to exFAT): the flag C:\\system\\convert-c, then the
+    same steps as a grow; and a power cut in the middle of it"""
+    def flagged(name, big=3):
+        img = os.path.join(out, name + '.img')
+        prepare(src, img, users=True, flag=False, big=big)
+        with open(img, 'r+b') as f:
+            Fat32(f, LBA).write_file('/system/convert-c', b'make C: exFAT (and grow it over the disk) at the next start\n')
+        return img
+    img = flagged('convert')
+    before = tree(img)
+    before.pop('/system/convert-c', None)
+    enlarge(img, 1024)
+    log = boot(img, out, 'convert', READY)
+    ok('(an Administrator asked), as exFAT' in log and '[storage] C: is exFAT' in log and '[users] 2 account' in log,
+       'convert: C: becomes exFAT at the next start; the accounts load', log[-800:])
+    check_grown(img, 1024, 'convert', 'exFAT')
+    after = tree(img)
+    ok('/system/convert-c' not in after, 'convert: the request is gone')
+    expect_same(before, after, 'convert')
+    log = boot(img, out, 'convert-again', READY)
+    ok('[storage] growing' not in log and '[vfs] C: is exFAT' in log, 'convert: the next start mounts the exFAT C: and does nothing more', log[-400:])
+    # the power fails while C: is being made exFAT: the next start finishes it, as exFAT
+    img = flagged('convcut', big=7)
+    before = tree(img)
+    before.pop('/system/convert-c', None)
+    enlarge(img, 1024)
+    boot(img, out, 'convcut1', None, kill_at='[storage] formatting C: over')
+    L = layout(img)
+    ok(L['last'][:8] == b'SMOLGROW', 'convert, power cut: the header is on the disk', L['last'][:16])
+    log = boot(img, out, 'convcut2', READY)
+    ok('an interrupted grow of C: was found: finishing it' in log and '[storage] C: is exFAT' in log,
+       'convert, power cut: the next start finishes it as exFAT', log[-800:])
+    check_grown(img, 1024, 'convert after the power cut', 'exFAT')
+    expect_same(before, tree(img), 'convert after the power cut')
+
+
 def main():
     global DESKTOP, READY
     src, out = sys.argv[1], sys.argv[2]
@@ -340,9 +402,9 @@ def main():
             expect_same(before, tree(img), 'desktop without accounts')
             # (the rest runs on a grown disk: the "asked" case's)
         else:
-            ok('[storage] growing C: from' in log and '(a new server)' in log and 'C: now fills the disk' in log,
-               'new server: C: grows at the first start', log[-800:])
-            check_grown(img, 1024, 'new server')
+            ok('[storage] growing C: from' in log and '(a new server), as exFAT' in log and 'C: now fills the disk' in log and
+               '[storage] C: is exFAT' in log, 'new server: C: grows at the first start, as exFAT (v5.7)', log[-800:])
+            check_grown(img, 1024, 'new server', 'exFAT')
             expect_same(before, tree(img), 'new server')
             # again: nothing more to do
             log = boot(img, out, 'again', READY)
@@ -395,6 +457,8 @@ def main():
            'the next start finishes the grow from the copy', log[-800:])
         check_grown(img, 1536, 'after the power cut')
         expect_same(before, tree(img), 'after the power cut', flag_gone=True)
+        if not DESKTOP:
+            convert_cases(src, out)
     except Exception as e:
         import traceback
         traceback.print_exc()

@@ -91,10 +91,12 @@ static void list(conn_t *c, session_t *s) {
     plat_become(old);
     if (r < 0) { free(e); resp_err(c, r == -PLAT_ENOENT ? 404 : r == -PLAT_EACCES ? 403 : 400, err_text(r)); return; }
     qsort(e, (size_t)n, sizeof(ent_t), ent_cmp);
+    uint64_t tot_b, free_b;
+    plat_vol_space(path, &tot_b, &free_b);                // v5.7: of the volume the folder is on (C:\Volumes)
     bb_t b = { 0 };
     bb_str(&b, "{\"path\":");
     bb_json_str(&b, path);
-    bb_fmt(&b, ",\"more\":%d,\"free\":%lu,\"total\":%lu,\"entries\":[", more, (unsigned long)plat_disk_free(), (unsigned long)plat_disk_total());
+    bb_fmt(&b, ",\"more\":%d,\"free\":%lu,\"total\":%lu,\"entries\":[", more, (unsigned long)free_b, (unsigned long)tot_b);
     for (int i = 0; i < n; i++) {
         bb_str(&b, "[");
         bb_json_str(&b, e[i].name);
@@ -294,7 +296,8 @@ int api_files_plan(conn_t *c, session_t *s) {
     int exists = plat_stat(full, &st) == 0;
     if (exists && (st.is_dir || !overwrite)) { plat_become(old); resp_err(c, 409, st.is_dir ? "A folder with that name is already there." : "A file with that name is already there."); return -1; }
     // room for it?
-    uint64_t free_b = plat_disk_free();
+    uint64_t tot_b, free_b;
+    plat_vol_space(dir, &tot_b, &free_b);                 // v5.7: of the volume it goes to
     if (c->rq.clen > free_b) { plat_become(old); resp_err(c, 507, "There is not enough free space for this file."); return -1; }
     plat_unlink(tmp);
     int fd = plat_open(tmp, PLAT_O_WRONLY | PLAT_O_CREAT | PLAT_O_TRUNC);

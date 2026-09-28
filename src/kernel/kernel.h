@@ -538,6 +538,7 @@ void        ata_mode(char *out, int cap);      // how the disk is driven, in one
 void        ata_apply_config(void);            // C:\system\disk.cfg, once C: is up (Server Edition)
 void        ata_lock_external(void);
 void        ata_unlock_external(void);
+void        ata_reset_by_other(void);         // atapi.c reset the primary channel (Server Edition)
 // v5.6 Phase 6: what the disk did since the start (Server Edition; all
 // zero in the other editions), for `disk stats` and `disk bench`
 enum { ATA_ST_READ, ATA_ST_WRITE, ATA_ST_FLUSH, ATA_ST_KINDS };

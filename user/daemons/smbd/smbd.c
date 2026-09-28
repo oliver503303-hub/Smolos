@@ -1011,7 +1011,9 @@ static uint32_t do_query_info(rq_t *r) {
             default: return ST_INVALID_INFO_CLASS;
         }
     } else if (type == 2) {
-        uint64_t total = plat_disk_total() / 4096, avail = plat_disk_free() / 4096;
+        uint64_t total, avail;
+        plat_vol_space(f->is_pipe ? "/" : f->path, &total, &avail);   // v5.7: the volume the handle is on (C:\Volumes)
+        total /= 4096; avail /= 4096;
         switch (cls) {
             case 1: {                                                                                // Volume
                 put64(d, filetime((uint32_t)g_start)); put32(d + 8, 0x534D4F4C);

@@ -137,6 +137,11 @@ int acc_check(const acc_who_t *who, const acc_policy_t *pol, const char *path, i
     // ---- C:\system: Administrators only ----
     if (is(&c[0], "system")) {
         if (n == 1) return (admin && looking) ? 0 : DENY;
+#ifdef SERVER_BUILD
+        // v5.7: VM Station's folders hold a VM's own files: fetch downloads
+        // into NAME.part and renames it to NAME when all of it came
+        if (op == ACC_RENAME && n >= 4 && is(&c[1], "vms")) return admin ? 0 : DENY;
+#endif
         if (op == ACC_RENAME) return DENY;
         if (secret_all(c, n)) return DENY;
         if (secret_key(c, n)) return (admin && op != ACC_READ) ? 0 : DENY;

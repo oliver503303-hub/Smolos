@@ -248,6 +248,7 @@ static int under(const char *p, const char *dir) {          // p is dir or insid
     return !strncmp(p, dir, l) && (p[l] == 0 || p[l] == '/');
 }
 static void lower_copy(char *d, const char *s) { while (*s) *d++ = (char)tolower((unsigned char)*s++); *d = 0; }
+static int ncomp(const char *p) { int n = 0; for (; *p; p++) if (*p == '/' && p[1]) n++; return n; }   // "/a/b" -> 2
 
 static int oracle(const acc_who_t *w, const acc_policy_t *pol, const char *path, int op) {
     if (!w) return 0;
@@ -261,6 +262,9 @@ static int oracle(const acc_who_t *w, const acc_policy_t *pol, const char *path,
     if (!strcmp(p, "/")) return rd;
     if (under(p, "/system")) {
         if (!strcmp(p, "/system")) return adm && rd;
+#ifdef SERVER_BUILD
+        if (op == ACC_RENAME && under(p, "/system/vms") && ncomp(p) >= 4) return adm;   // v5.7: a VM's own files
+#endif
         if (op == ACC_RENAME) return 0;
         static const char *const sa[] = { "/system/users.cfg", "/system/users.new", "/system/users.bak", "/system/setup.cfg",
                                           "/system/smb/smbpasswd", "/system/smb/smbpasswd.new", "/system/smb/smbpasswd.bak", 0 };
@@ -295,6 +299,12 @@ static int oracle(const acc_who_t *w, const acc_policy_t *pol, const char *path,
         if (!strcmp(p, "/www/site.cfg")) return adm;
         return adm || (pol && pol->www_editors);
     }
+#ifdef SERVER_BUILD
+    if (under(p, "/volumes")) {                  // v5.7: the volumes (made by Storage Manager); inside one, C:'s top-level rule
+        if (ncomp(p) <= 2) return rd;
+        return rd || adm;
+    }
+#endif
     (void)starts;
     return rd || adm;
 }
@@ -313,6 +323,8 @@ static const char *const PARTS[] = {
     "https", "key.pem", "KEY.PEM.", "cert.pem", "certs", "CERTS", "certs.",
     "Docs", "Documents", "Downloads", "x", "a b", "a.b", "..", ".", "", "...", " ", "a\\b", "c:", "C:", "*", "?", "a\x01",
     "\xE9t\xE9", "\xFF", "very-long-name-very-long-name-very-long-name-very-long-name",
+    "vms", "VMS", "vms.", "containers", "vmlinuz-virt", "vmlinuz-virt.part",          // (v5.7, Server Edition: VM Station)
+    "Volumes", "volumes", "VOLUMES.", "data", "DATA",                                   //  and the volumes
 };
 #define NPARTS ((int)(sizeof(PARTS) / sizeof(PARTS[0])))
 
@@ -374,7 +386,11 @@ static void fuzz(long iters) {
             if (canon && op != ACC_READ && op != ACC_LOOK &&
                 (!strcmp(lc, "/") || !strcmp(lc, "/system") || !strcmp(lc, "/users") || !strcmp(lc, "/www") || !strcmp(lc, "/users/public") ||
                  !strcmp(lc, "/users/oliver") || !strcmp(lc, "/users/bob") || !strcmp(lc, "/users/alice") || !strcmp(lc, "/users/eve.test"))) bad = 6;
-            if (canon && op == ACC_RENAME && under(lc, "/system")) bad = 7;
+            if (canon && op == ACC_RENAME && under(lc, "/system")
+#ifdef SERVER_BUILD
+                && !(w->admin && under(lc, "/system/vms") && ncomp(lc) >= 4)
+#endif
+               ) bad = 7;
             if (canon && !w->admin && under(lc, "/users") && strcmp(lc, "/users") &&
                 !under(lc, "/users/public")) {
                 char me[64]; lower_copy(me, w->name ? w->name : "");

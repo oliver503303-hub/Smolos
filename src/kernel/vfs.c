@@ -291,6 +291,14 @@ const char *vfs_volume_name(void) { return g_uses_disk ? "FAT32 on IDE disk" : "
 #ifdef SERVER_BUILD
 uint64_t vfs_total_bytes(void) { vlock(); uint64_t n = g_uses_disk ? vol_total_bytes("/") : rfs_total_bytes(); vunlock(); return n; }
 uint64_t vfs_free_bytes(void)  { vlock(); uint64_t n = g_uses_disk ? vol_free_bytes("/")  : rfs_free_bytes(); vunlock(); return n; }
+// v5.7: of the volume a canonical path is on (C: or under C:\Volumes)
+int vfs_space_at(const char *canon, uint64_t *total, uint64_t *free) {
+    vlock();
+    if (g_uses_disk) { *total = vol_total_bytes(canon); *free = vol_free_bytes(canon); }
+    else { *total = rfs_total_bytes(); *free = rfs_free_bytes(); }
+    vunlock();
+    return *total ? 0 : -1;
+}
 #else
 uint64_t vfs_total_bytes(void) { vlock(); uint64_t n = g_uses_disk ? fat_total_bytes() : rfs_total_bytes(); vunlock(); return n; }
 uint64_t vfs_free_bytes(void)  { vlock(); uint64_t n = g_uses_disk ? fat_free_bytes()  : rfs_free_bytes(); vunlock(); return n; }
@@ -787,7 +795,7 @@ int vfs_swap_prepare(uint64_t bytes, fat_extent_t *ext, int max, int *n) {
 // disk may be bigger than 4 GiB; the caller still asks for less.)
 int vfs_prealloc_new(const char *canon, uint64_t bytes, fat_extent_t *ext, int max, int *n) {
     if (!g_uses_disk) return -VFS_EINVAL;
-    if (bytes > 0xFFFFF000ull || strncmp(canon, "/system/vms/", 12)) return -VFS_EINVAL;   // (canonical: no "..")
+    if (bytes > (vol_c_fs() == FS_EXFAT ? (64ull << 30) : 0xFFFFF000ull) || strncmp(canon, "/system/vms/", 12)) return -VFS_EINVAL;   // (canonical: no ".."; v5.7: exFAT)
     vlock();
     fsent_t e;
     int rc = 0, k = -1;

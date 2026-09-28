@@ -6,10 +6,12 @@ do nothing until an Administrator uses them.
 
 ## What you need
 
-- **An AMD processor with AMD-V (SVM) and nested paging.** In Proxmox: an
-  AMD host, CPU type `host`, and nested virtualization on the host
-  (`kvm_amd nested=1`). Intel VT-x is not supported. `vm probe` in the
-  Terminal says whether this server can run virtual machines.
+- **A processor with AMD-V (SVM) and nested paging, or Intel VT-x with
+  EPT** (v5.7: Intel too). In Proxmox: CPU type `host`, and nested
+  virtualization on the host: `kvm_amd nested=1` on AMD, `kvm_intel
+  nested=1` on Intel (`cat /sys/module/kvm_intel/parameters/nested` says
+  `Y` when it is on). `vm probe` in the Terminal says which one this
+  server has (`hv=AMD-V` or `hv=VT-x`) and runs a test guest once.
 - **A core kept free for virtual machines.** Each VM runs on a core of its
   own that runs nothing else. Control Panel > Hardware & Power > Processor
   (or `cpu set reserve=1` in the Terminal), then restart. The server needs
@@ -18,7 +20,8 @@ do nothing until an Administrator uses them.
   whole 2 MiB pieces; the server keeps its own reserve free. More than
   1 GiB in the server is needed (VM memory comes from above the first GiB).
 - **Disk space on C:.** A VM's disks are files in `C:\system\vms\NAME\`,
-  up to 4095 MiB each (FAT32 keeps files under 4 GiB). A new disk is
+  up to 64 GiB each when C: is exFAT (v5.7), 4095 MiB on a FAT32 C:
+  (Storage Manager > Convert C: to exFAT). A new disk is
   written with zeros first, so a VM never sees what deleted files left.
   While a VM runs, its disk files cannot be changed, deleted or renamed
   from the server. A disk file outside the VM's own folder is read-only
@@ -75,8 +78,10 @@ never its variable).
 What does not work: other operating systems than 64-bit Linux started
 this way (no BIOS or UEFI, no Windows, no ISO boot); more than one CPU per
 VM; graphics (serial console only); USB; snapshots; moving a VM while it
-runs; Intel processors. A guest that turns paging off is stopped (QEMU's
-emulation without KVM skips nested paging then).
+runs. A guest that turns paging off is stopped (QEMU's emulation without
+KVM skips nested paging then; on Intel it is refused the same way). On
+Intel, AMD's VMMCALL instruction is an invalid instruction for the guest
+(Linux uses VMCALL there by itself).
 
 ## Container Manager
 
@@ -120,6 +125,14 @@ limits on memory or CPU per container.
   `srv_vm_tiny.h`: the test guests of `vm tiny`. `srv_ct_ovl.h` (made by
   `tools/mk_ct_ovl.py`): Container Manager's settings for its Alpine VM
   and the agent on COM2. `srv_sha256.c`: SHA-256 in pieces.
+- Intel VT-x (v5.7): `src/kernel/srv_vmx.c`, the same small PC: VMXON on
+  the VM's core while it runs, a VMCS per VM (written on that core),
+  extended page tables built by the same code as AMD's nested ones (with
+  EPT's memory-type bits), the MSRs AMD's VMLOAD/VMSAVE switched go
+  through the VMCS's MSR areas, CR0/CR4 bits VMX fixes are hidden behind
+  read shadows, an NMI that arrives while the guest runs is handed to the
+  kernel's own handler. `srv_vm.c` picks it when the processor has VT-x
+  and no AMD-V; `vm_msr_other`, `vm_npt_map4k` and `vm_idle` are shared.
 - The guest's memory is 2 MiB pieces of the high zone (`pmm_alloc_2m`),
   zeroed, mapped with 2 MiB nested pages. The server touches it only
   through `vm_gp` / `vm_copy`, which check every address against it.
@@ -149,3 +162,18 @@ limits on memory or CPU per container.
   disk and the network), `tools/test_containers.py` (Container Manager
   from the download to a container answering on its port). Both need QEMU
   with `-cpu EPYC`.
+- Under Bochs, which emulates Intel VT-x (EPT, unrestricted guest, VPID)
+  where QEMU's emulation cannot: `tools/bochs_drive.py SERVER-IMG OUT
+  [COMMAND ...]` starts the server there without a window (4 cores, 2 GiB,
+  an Intel model by default), signs in on the serial console and runs
+  Terminal commands; `--script tools/bochs_vmtiny.txt` runs the test
+  guests (on Intel; `--cpu ryzen` for Bochs's AMD-V) except the one that
+  spins with interrupts off: Bochs 2.7 never ends that one, on either
+  (at a VM entry it keeps the host's interrupt mask when the guest's IF
+  is clear too; processors and KVM do end it, and QEMU's AMD-V test
+  checks it). `tools/bochs_alpine.py SERVER-IMG OUT` boots Alpine Linux in
+  a VM there, types a line into its shell and stops it: interrupts put
+  into the guest, HLT, its MSRs, `vm stop` of a running guest.
+  `--cpuinfo` prints what a model offers (its VMX or SVM capability MSRs,
+  decoded). Bochs is slow: the server takes about a minute to its sign-in
+  prompt. There is no network (Bochs has no virtio-net).

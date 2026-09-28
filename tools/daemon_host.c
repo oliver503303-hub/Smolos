@@ -515,6 +515,7 @@ int plat_rename(const char *from, const char *to) {
 }
 uint64_t plat_disk_total(void) { struct statvfs v; if (statvfs(root(), &v) < 0) return 0; return (uint64_t)v.f_blocks * v.f_frsize; }
 uint64_t plat_disk_free(void) { struct statvfs v; if (statvfs(root(), &v) < 0) return 0; return (uint64_t)v.f_bavail * v.f_frsize; }
+void plat_vol_space(const char *path, uint64_t *total, uint64_t *free) { (void)path; *total = plat_disk_total(); *free = plat_disk_free(); }
 
 // OpenBSD freezero() for the vendored cipher-chachapoly.c (SmolOS: user/libc/random.c)
 void explicit_bzero(void *p, size_t n);
