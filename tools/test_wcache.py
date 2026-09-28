@@ -84,6 +84,10 @@ def main():
         ok('made: C:\\Volumes\\data' in got, 'volume create sata1 data (exFAT)', got)
         w = Web(HTTPS)
         ok(w.login('Oliver', 'secret'), 'signed in to the web admin')
+        # File Station shows the volume's own size and free space, not C:'s
+        st, j = w.req('GET', '/webapi/files?' + urllib.parse.urlencode({'path': '/Volumes/data'}))
+        ok(st == 200 and 400 * MiB < j.get('total', 0) <= 512 * MiB and j.get('free', 0) > 400 * MiB,
+           'File Station in C:\\Volumes\\data: the volume\'s size and free space (%s of %s MiB free)' % (j.get('free', 0) >> 20, j.get('total', 0) >> 20), (st, j))
         # an upload (the network's speed as much as the disk's), then held writes
         st, j, secs = upload(w, 'big.bin', big)
         ok(st == 200 and j.get('size') == len(big), 'upload of %d MiB into the exFAT volume: %.1f s, %.2f MB/s' % (mib, secs, len(big) / secs / 1e6), j)

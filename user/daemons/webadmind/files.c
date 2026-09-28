@@ -91,10 +91,12 @@ static void list(conn_t *c, session_t *s) {
     plat_become(old);
     if (r < 0) { free(e); resp_err(c, r == -PLAT_ENOENT ? 404 : r == -PLAT_EACCES ? 403 : 400, err_text(r)); return; }
     qsort(e, (size_t)n, sizeof(ent_t), ent_cmp);
+    uint64_t tot_b, free_b;
+    plat_vol_space(path, &tot_b, &free_b);                // v5.7: of the volume the folder is on (C:\Volumes)
     bb_t b = { 0 };
     bb_str(&b, "{\"path\":");
     bb_json_str(&b, path);
-    bb_fmt(&b, ",\"more\":%d,\"free\":%lu,\"total\":%lu,\"entries\":[", more, (unsigned long)plat_disk_free(), (unsigned long)plat_disk_total());
+    bb_fmt(&b, ",\"more\":%d,\"free\":%lu,\"total\":%lu,\"entries\":[", more, (unsigned long)free_b, (unsigned long)tot_b);
     for (int i = 0; i < n; i++) {
         bb_str(&b, "[");
         bb_json_str(&b, e[i].name);
