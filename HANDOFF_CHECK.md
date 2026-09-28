@@ -70,6 +70,13 @@ On branch `claude/modest-turing-masnrh` (see the pull request):
    16 MiB in 2 s), Docker never started at boot (OpenRC was still in its
    runlevel) and gave up on a slow containerd on a second start (now
    retried), and a length check in the network card that could wrap.
+4. **After that: the app pack compressed** (Server Edition only;
+   `NOTES_FROM_LAST_AI.md`, "The app pack compressed"). Its 2 MiB region
+   had 27 KiB left and cannot move, so `apps.pak` now holds the programs
+   LZ4-compressed (1 202 176 bytes instead of 2 069 760), unpacked at
+   boot (`pak.c`, `srv_lz4.c`). server-v5.6 installs it with a normal
+   update file. Tests: `tools/test_lz4.c` (ASan, UBSan) and
+   `tools/test_srv_upgrade.py` (the `srvupgrade` suite).
 
 What the last session measured (all under QEMU without KVM on a 4-core
 host):
@@ -113,7 +120,10 @@ TCG); they download Alpine Linux 3.24.2's netboot files once into
 
 1. **The build.** From clean. Expect no warnings except one `RWX LOAD
    segment` from `ld`; `kernel.bin` at most 587 776 bytes (the last
-   session's: 465 231); `apps.pak` at most 2 097 152 bytes (2 069 760).
+   session's: 465 231; 466 673 with the pack's unpacker); `apps.pak` at
+   most 2 097 152 bytes (2 069 760; 1 202 176 with its programs
+   compressed). `build-server/test_lz4 build-server` (`tools/test_lz4.c`,
+   build line at its top): 0 failed.
 2. **Nothing but the Server Edition changed.** `git diff origin/main --stat`
    and read every change to a shared file (`src/kernel/*.c` without the
    `srv_` prefix, `user/`, `lib/`): it must be under `#ifdef SERVER_BUILD`
@@ -186,8 +196,8 @@ TCG); they download Alpine Linux 3.24.2's netboot files once into
 | cores, the hop, the scheduler | `src/kernel/srv_smp.c`, `ap_boot.asm`, `task.c`, `isr.c`, `syscall.c`, `spinlock.h` |
 | core modes, roles, pins, `cpu.cfg` | `src/kernel/srv_cpu.c` |
 | the network on its own core | `src/kernel/net_own.h`, `srv_ioapic.c` |
-| memory | `srv_mm.c`, `mm.h`, `srv_swap.c`, `srv_bcache.c`, `srv_mem.c`, `pak.c`, `mem.c` |
+| memory | `srv_mm.c`, `mm.h`, `srv_swap.c`, `srv_bcache.c`, `srv_mem.c`, `pak.c` (with `srv_lz4.c`), `mem.c` |
 | VM Station, Container Manager | `srv_vm.c`, `srv_vm_dev.c`, `srv_vm_tiny.h`, `srv_ct_ovl.h` (from `tools/mk_ct_ovl.py`), `srv_sha256.c` |
 | the web admin | `user/daemons/webadmind/` (`ui/apps.js`: VM Station, the VM console, Container Manager) |
-| tests | `tools/run_regression.sh`, `tools/test_srv.py`, `tools/bench_srv.py`, `tools/soak_srv.py`, `tools/test_vmstation.py`, `tools/test_containers.py`, `tools/server_ui_check.js`, `tools/vm_ui_check.js` |
+| tests | `tools/run_regression.sh`, `tools/test_srv.py`, `tools/bench_srv.py`, `tools/soak_srv.py`, `tools/test_vmstation.py`, `tools/test_containers.py`, `tools/server_ui_check.js`, `tools/vm_ui_check.js`, `tools/test_srv_upgrade.py`, `tools/test_lz4.c` |
 | the release | `versions/server-v5.6/` |

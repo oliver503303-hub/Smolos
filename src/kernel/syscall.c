@@ -187,8 +187,8 @@ static int64_t sys_puts_gfx(const char *s) {
 
 static int64_t sys_disk_info(uint32_t *out) {
     if (!uok_out(out, 4 * sizeof(uint32_t))) return -1;
-    out[0] = ata_present();
-    out[1] = ata_total_sectors();
+    out[0] = sysdisk_present();
+    out[1] = sysdisk_total_sectors();
     out[2] = (uint32_t)((vfs_total_bytes() - vfs_free_bytes()) >> 10);   // KiB used
     out[3] = (uint32_t)(vfs_total_bytes() >> 10);                        // KiB total
     return 0;

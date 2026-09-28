@@ -21,7 +21,14 @@ an Administrator:
     and on the host from the disk file after the server stopped), DHCP from
     the network, a ping to the gateway and one to the server itself; the
     server's own web admin still answering; the VM stopped and deleted;
-    the server's heap and log clean.
+    the server's heap and log clean;
+  - two more disks, files outside the VM's folder: read-only by default
+    (Linux cannot write it, the file is the same after), read-write with
+    ",rw"; the VM's MAC is random and kept in its vm.cfg; C1 control
+    characters the guest writes (UTF-8 CSI, OSC) do not reach the console;
+  - the web admin (tools/vm_ui_check.js): VM Station's Create..., the More
+    menu's Settings..., Disks... and Delete..., a VM called "containers"
+    refused; the log says who made, changed, started and deleted VMs.
 --quick leaves Linux out. Writes OUTDIR/checks.txt (PASS / FAIL lines).
 """
 import hashlib, os, re, shutil, subprocess, sys, tempfile, time, urllib.request
@@ -83,6 +90,14 @@ def alpine_files(d):
 
 def kv(text):
     return dict(l.strip().split('=', 1) for l in text.splitlines() if '=' in l)
+
+
+def name_mac(name):
+    """the MAC VM Station gave a VM from its name alone (VMs made before vm.cfg's mac=)"""
+    h = 2166136261
+    for ch in name.encode():
+        h = ((h ^ ch) * 16777619) & 0xFFFFFFFF
+    return '02:53:4d:%02x:%02x:%02x' % ((h >> 16) & 255, (h >> 8) & 255, h & 255)
 
 
 def start_vm(img, out, name):
@@ -191,11 +206,11 @@ def main():
     shutil.copy(img, simg)
     T.fatput(simg, '--users', 'Oliver:secret:admin', 'system/services.cfg:"icmp=1\\nwebadmin=1\\n"',
              'system/cpu.cfg:"reserve=1\\n"', 'system/grow-c:"yes\\n"')
-    os.truncate(simg, 1 << 30)          # C: grows over the 1 GiB disk at the start
+    os.truncate(simg, 2 << 30)          # C: grows over the 2 GiB disk at the start (room for Create...'s 1 GiB disk)
     srv = serve(adir) if files else None
     vm, t = start_vm(simg, out, 'vms')
     try:
-        T.ok('C: now fills' in vm.serial(), 'the first start grew C: over the 1 GiB disk',
+        T.ok('C: now fills' in vm.serial(), 'the first start grew C: over the 2 GiB disk',
              [l for l in vm.serial().splitlines() if 'C:' in l][-3:])
         sh = T.Shell(t, 'Oliver', 'secret')
         for name in files:              # the Alpine files onto C: with the server's own fetch
@@ -251,6 +266,16 @@ def main():
             T.lines.append('INFO disk: 64 MiB of zeros in %.0f s' % (time.time() - t0))
             got = sh.run(r'vm set alp kernel=C:\Users\Public\vmlinuz-virt initrd=C:\Users\Public\initramfs-virt "cmdline=console=ttyS0 rdinit=/bin/sh"', 60)
             T.ok(got.strip() == 'saved', 'vm set alp kernel= initrd= cmdline=', got)
+            # files outside the VM's folder as disks: read-only unless ",rw"
+            for f in ('ro.img', 'rw.img'):
+                sh.run(r'copy C:\Users\Public\initramfs-virt C:\Users\Public\%s' % f, 120)
+            got = sh.run(r'vm set alp disk2=C:\Users\Public\ro.img "disk3=C:\Users\Public\rw.img,rw"', 60)
+            s = kv(sh.run('vm show alp'))
+            T.ok(got.strip() == 'saved' and (s.get('disk1_ro'), s.get('disk2_ro'), s.get('disk3_ro')) == ('0', '1', '0'),
+                 'a disk file outside the VM\'s folder is read-only (disk 2) unless ",rw" (disk 3); its own disk is read-write', (got, s))
+            mac, cfg = s.get('mac', ''), sh.run(r'type C:\system\vms\alp\vm.cfg', 60)
+            T.ok(re.search(r'^mac=%s$' % re.escape(mac), cfg, re.M) is not None and mac != name_mac('alp'),
+                 'a new VM has a random MAC (%s, not the one of its name), kept in its vm.cfg' % mac, cfg)
             got = sh.run('vm start alp', 60)
             T.ok("starting 'alp' on core 3" in got, 'vm start alp', got)
             con = Console(sh, 'alp')
@@ -263,6 +288,15 @@ def main():
                 con.cmd('modprobe virtio_blk; modprobe virtio_net; sleep 2; echo MODS-DONE', r'MODS-DONE\n', 120)
                 m = con.cmd('echo SUM-$((6*7))', r'SUM-(\d+)', 60)
                 T.ok(m is not None and m.group(1) == '42', 'a line typed into the VM is answered (SUM-42)', con.text[-300:])
+                # UTF-8's CSI and OSC (C2 9B, C2 9D) could work a terminal: left out; a euro sign stays
+                m = con.cmd(r"printf 'C%s-\302\233-\302\235-\342\202\254-%s\n' 1 END", r'C1-([^\n]*?)-([^\n]*?)-([^\n]*?)-END', 60)
+                T.ok(m is not None and m.group(1) == '' and m.group(2) == '' and m.group(3) != '',
+                     'C1 control characters from the guest do not reach the console; other UTF-8 does', m and m.groups())
+                m = con.cmd("cat /sys/block/vdb/ro /sys/block/vdc/ro | tr '\\n' ' ' | sed 's/^/RO-/'", r'RO-(\d) (\d)', 60)
+                w1 = con.cmd('dd if=/dev/zero of=/dev/vdb bs=512 count=1 conv=fsync 2>/dev/null; echo WR-$?', r'WR-(\d+)', 60)
+                w2 = con.cmd('printf SMOLOS-RW-OK | dd of=/dev/vdc bs=512 count=1 conv=sync,fsync 2>/dev/null; echo WW-$?', r'WW-(\d+)', 60)
+                T.ok(m is not None and m.groups() == ('1', '0') and w1 is not None and w1.group(1) != '0' and w2 is not None and w2.group(1) == '0',
+                     'Linux sees disk 2 read-only (a write fails) and disk 3 read-write', con.text[-400:])
                 m = con.cmd('cat /sys/block/vda/size', r'\n(\d+)\s', 60)
                 T.ok(m is not None and m.group(1) == '131072', 'Linux sees the 64 MiB disk (vda, 131072 sectors)', con.text[-300:])
                 m = con.cmd('head -c 1048576 /dev/vda | md5sum', r'([0-9a-f]{32})', 120)
@@ -305,11 +339,18 @@ def main():
                 if node:
                     root = subprocess.run(['npm', 'root', '-g'], stdout=subprocess.PIPE, text=True).stdout.strip()
                     r = subprocess.run([node, os.path.join(HERE, 'vm_ui_check.js'), out, 'https://127.0.0.1:%d' % P_HTTPS, 'Oliver', 'secret', 'alp'],
-                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=600, env=dict(os.environ, NODE_PATH=root))
+                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=1800, env=dict(os.environ, NODE_PATH=root))
                     open(os.path.join(out, 'ui.txt'), 'w').write(r.stdout)
                     last = r.stdout.strip().splitlines()[-1:] or ['']
-                    T.ok(r.returncode == 0, 'the web admin: VM Station, a VM\'s console, Container Manager (%s)' % last[0],
+                    T.ok(r.returncode == 0, 'the web admin: VM Station (Create..., Settings..., Disks..., Delete...), a VM\'s console, Container Manager (%s)' % last[0],
                          [l for l in r.stdout.splitlines() if 'FAIL' in l][:5])
+                    lg = sh.log(1500)
+                    want = ["'Oliver' created 'alp' (384 MiB)", "'Oliver' changed 'alp': kernel initrd cmdline", "'Oliver' changed 'alp': disk2 disk3",
+                            "'Oliver' started 'alp'", "'Oliver' stopped 'alp'", "'Oliver' created 'uivm' (256 MiB)", "'Oliver' changed 'uivm': mem",
+                            "'Oliver' started 'uivm'", "'Oliver' stopped 'uivm'", "'Oliver' added disk 2 (16 MiB) to 'uivm'",
+                            "'Oliver' removed disk 2 of 'uivm' (its file deleted)", "'Oliver' deleted 'uivm' and its folder"]
+                    T.ok(all(w in lg for w in want), 'the log says who made, changed, started, stopped and deleted which VM',
+                         [w for w in want if w not in lg])
                 con.cmd('poweroff -f', r'$^', 5)
                 s = wait_state(sh, 'alp', ('stopped',), 60)
                 if s.get('state') != 'stopped':
@@ -337,9 +378,13 @@ def main():
     if files and written:
         # the disk file on C:, read on the host: the 1 MiB at 4 MiB is what the guest wrote
         with open(simg, 'rb') as fh:
-            data = Fat32(fh, 6144).read_file('system/vms/alp/disk1.img')     # (C: starts at LBA 6144)
+            fs = Fat32(fh, 6144)                                              # (C: starts at LBA 6144)
+            data = fs.read_file('system/vms/alp/disk1.img')
+            ro, rw = fs.read_file('Users/Public/ro.img'), fs.read_file('Users/Public/rw.img')
         T.ok(len(data) == 64 << 20 and hashlib.md5(data[4 << 20:5 << 20]).hexdigest() == written,
              'on the host: the disk file holds what the guest wrote, at the place it wrote it', (len(data), written))
+        T.ok(ro == open(files['initramfs-virt'], 'rb').read() and rw.startswith(b'SMOLOS-RW-OK'),
+             'on the host: the read-only disk\'s file is unchanged, the read-write one has what the guest wrote', (len(ro), rw[:16]))
     with open(os.path.join(out, 'checks.txt'), 'w') as f:
         f.write('\n'.join(T.lines) + '\n')
     print('%d passed, %d failed' % (T.passed, T.failed))

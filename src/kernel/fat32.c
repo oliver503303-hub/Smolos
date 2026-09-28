@@ -24,13 +24,19 @@
 #if defined(SERVER_BUILD) && !defined(HOST_FUZZ) && !defined(HOST_TEST)
 // v5.6 Phase 6: the Server Edition reads and writes through the disk cache
 // (srv_bcache.c: write-through, so the disk gets the same writes in the
-// same order, each flushed); fat_mkfs writes the disk directly
+// same order, each flushed); fat_mkfs writes the disk directly.
+// v5.7: several volumes, each on its disk (FAT_DEV: the current volume's;
+// C:'s is the system disk)
 #include "bcache.h"
-#define DISK_READ  bcache_read
-#define DISK_WRITE bcache_write
+#include "srv_bdev.h"
+#define FAT_DEV    ((bdev_t *)(g_ctx->dev ? g_ctx->dev : bdev_system()))
+#define DISK_READ(l, n, b)      bcache_read_dev(FAT_DEV, (l), (n), (b))
+#define DISK_WRITE(l, n, b)     bcache_write_dev(FAT_DEV, (l), (n), (b))
+#define DISK_WRITE_RAW(l, n, b) bdev_write(FAT_DEV, (l), (n), (b), 1)
 #else
 #define DISK_READ  ata_read_sectors
 #define DISK_WRITE ata_write_sectors
+#define DISK_WRITE_RAW ata_write_sectors
 #endif
 
 #define SEC 512
@@ -46,25 +52,47 @@ static inline int k_toupper(int c) { return c >= 'a' && c <= 'z' ? c - 32 : c; }
 #define EOC       0x0FFFFFF8u
 #define BAD       0x0FFFFFF7u
 
-static struct {
-    int      mounted;
-    uint32_t base;          // partition LBA
-    uint32_t sectors;
-    uint32_t spc, reserved, nfats, fatsz, root, cs;
-    uint32_t fat_lba, data_lba, nclusters;
-    uint32_t next_free;
-    uint32_t free_count;    // -1 = unknown
-    char     label[12];
-} V;
-
-// ---------------------------------------------------------------- cache
+// v5.7: everything that belongs to one volume, in one context. The other
+// editions have one volume and use only the first context; the Server
+// Edition makes one a volume (fat_vol_new) and vfs.c picks the one each
+// call is on (fat_use, under its lock). The names below (V, C, g_rd, ...)
+// are the current context's.
+#define CACHE_N 128
+struct fat_ctx {
+    struct {
+        int      mounted;
+        uint32_t base;          // partition LBA
+        uint32_t sectors;
+        uint32_t spc, reserved, nfats, fatsz, root, cs;
+        uint32_t fat_lba, data_lba, nclusters;
+        uint32_t next_free;
+        uint32_t free_count;    // -1 = unknown
+        char     label[12];
+    } v;
+    uint8_t (*data)[SEC];                                   // the cache's lines
+    struct { uint32_t lba; int valid; uint8_t *d; } c[CACHE_N];
+    uint32_t hits, misses;
+    struct { int valid; uint32_t dir_first, index, slot, gen; } rd;   // fat_readdir()'s resume point
+    uint32_t dir_gen;                                       // bumped by every folder change
+    uint32_t fsinfo;                                        // the FSInfo sector in the partition, 0 = none
+    void    *dev;                                           // (Server Edition) its disk; 0 = the system disk
+    void    *mem;                                           // (a context of fat_vol_new: its allocation)
+};
 // Cache lines are 512-byte aligned so a pointer into one can be turned
 // back into its sector base with p - (p % SEC) (dir_slot_ptr callers).
-#define CACHE_N 128
 static uint8_t g_cache_data[CACHE_N][SEC] __attribute__((aligned(512)));
-static struct { uint32_t lba; int valid; uint8_t *d; } C[CACHE_N];
-static void cache_setup(void) { for (int i = 0; i < CACHE_N; i++) { C[i].d = g_cache_data[i]; C[i].valid = 0; } }
-static uint32_t g_cache_hits, g_cache_misses;
+static struct fat_ctx g_ctx0 = { .data = g_cache_data };
+static struct fat_ctx *g_ctx = &g_ctx0;
+#define V              (g_ctx->v)
+#define C              (g_ctx->c)
+#define g_cache_hits   (g_ctx->hits)
+#define g_cache_misses (g_ctx->misses)
+#define g_rd           (g_ctx->rd)
+#define g_dir_gen      (g_ctx->dir_gen)
+#define g_fsinfo       (g_ctx->fsinfo)
+
+// ---------------------------------------------------------------- cache
+static void cache_setup(void) { for (int i = 0; i < CACHE_N; i++) { C[i].d = g_ctx->data[i]; C[i].valid = 0; } }
 
 static void cache_invalidate_all(void) { cache_setup(); }
 static void cache_drop(uint32_t lba, uint32_t n) {
@@ -138,6 +166,58 @@ static uint32_t alloc_cluster(uint32_t prev) {
     }
     return 0;
 }
+#ifdef SERVER_BUILD
+// v5.6 (Server): a chain is freed in runs of FAT sectors, FAT by FAT, as
+// fat_prealloc takes one: freed an entry at a time, each a flushed sector
+// write in both FATs, a 1 GiB file (262,144 clusters) took 524,288 writes,
+// many minutes under the file system's lock (deleting a VM with its disk
+// held every shell). The same entries end up 0, in the same FATs. The
+// chain is walked FREE_BATCH clusters at a time (static: vfs.c serialises).
+#define FREE_BATCH 4096
+#define FREE_RUN   16                               // FAT sectors a write
+static void free_chain(uint32_t c) {
+    static uint32_t cl[FREE_BATCH];
+    static uint8_t buf[FREE_RUN * SEC];
+    int guard = 0;
+    while (c >= 2 && !is_eoc(c) && c != BAD) {
+        uint32_t n = 0;
+        while (n < FREE_BATCH && c >= 2 && !is_eoc(c) && c != BAD && guard++ < (int)V.nclusters + 2) {
+            uint32_t nx;
+            if (fat_get(c, &nx) < 0) { c = 0; break; }
+            cl[n++] = c;
+            c = nx;
+        }
+        if (!n) return;
+        for (uint32_t k = 0; k < V.nfats; k++) {
+            uint32_t base = V.fat_lba + k * V.fatsz;
+            for (uint32_t i = 0; i < n; ) {
+                // the entries of this run: while the next one's sector is within FREE_RUN of s0 and not before it
+                uint32_t s0 = cl[i] * 4 / SEC, m = 1, j = i;
+                while (j < n && cl[j] * 4 / SEC >= s0 && cl[j] * 4 / SEC < s0 + FREE_RUN) {
+                    if (cl[j] * 4 / SEC + 1 - s0 > m) m = cl[j] * 4 / SEC + 1 - s0;
+                    j++;
+                }
+                if (DISK_READ(base + s0, m, buf) < 0) return;
+                for (uint32_t q = i; q < j; q++) {
+                    uint8_t *at = buf + (cl[q] * 4 - s0 * SEC);
+                    uint32_t v;
+                    memcpy(&v, at, 4);
+                    if (k == 0 && (v & 0x0FFFFFFF)) {       // (counted once, even in a chain that loops)
+                        if (V.free_count != 0xFFFFFFFFu) V.free_count++;
+                        if (cl[q] < V.next_free) V.next_free = cl[q];
+                    }
+                    v &= 0xF0000000u;
+                    memcpy(at, &v, 4);
+                }
+                if (DISK_WRITE(base + s0, m, buf) < 0) return;
+                cache_drop(base + s0, m);
+                i = j;
+            }
+        }
+        if (guard > (int)V.nclusters + 2) return;
+    }
+}
+#else
 static void free_chain(uint32_t c) {
     int guard = 0;
     while (c >= 2 && !is_eoc(c) && c != BAD && guard++ < (int)V.nclusters + 2) {
@@ -149,6 +229,7 @@ static void free_chain(uint32_t c) {
         c = nx;
     }
 }
+#endif
 
 // Cluster number `idx` clusters into the chain starting at first (0 if
 // the chain is shorter). Uses/updates the cursor in e.
@@ -217,8 +298,6 @@ static void now_dos(uint16_t *t, uint16_t *d) {
 
 // ---------------------------------------------------------------- dir entries
 #define DIR_MAX_SLOTS 65536u          // 32-byte entries in one folder (FAT's own limit: 2 MiB)
-static struct { int valid; uint32_t dir_first, index, slot, gen; } g_rd;   // fat_readdir()'s resume point
-static uint32_t g_dir_gen;                                                   // bumped by every folder change
 typedef struct __attribute__((packed)) {
     uint8_t  name[11];
     uint8_t  attr, ntres, ctime_tenth;
@@ -559,7 +638,6 @@ int fat_mounted(void) { return V.mounted; }
 // mount clears.
 #define FAT1_CLEAN 0x08000000u
 #define FSI_MARK   "SMOLFREE"
-static uint32_t g_fsinfo;                 // the FSInfo sector in the partition, 0 = none
 static int set_clean(int clean) {
     for (uint32_t k = 0; k < V.nfats; k++) {
         uint8_t *s; uint32_t lba = V.fat_lba + k * V.fatsz;
@@ -608,7 +686,7 @@ int fat_mount(uint32_t part_lba, uint32_t part_sectors) {
     memset(&V, 0, sizeof(V));
     cache_invalidate_all();
 #if defined(SERVER_BUILD) && !defined(HOST_FUZZ) && !defined(HOST_TEST)
-    bcache_drop_all();                    // (C: may have been made again under it: grow)
+    bcache_drop_dev(FAT_DEV ? FAT_DEV->id : -1);   // (C: may have been made again under it: grow)
 #endif
     uint8_t *bs;
     if (rd_sec(part_lba, &bs) < 0) return -1;
@@ -1051,14 +1129,55 @@ int fat_mkfs(uint32_t lba, uint32_t sectors, const char *label) {
 #endif
     fsi[510] = 0x55; fsi[511] = 0xAA;
     uint8_t z[SEC]; memset(z, 0, SEC);
+#if defined(SERVER_BUILD) && !defined(HOST_FUZZ) && !defined(HOST_TEST)
+    // v5.7: a big drive's FATs are many MiB: zeros in 64 KiB writes, one
+    // flush at the end (a flushed write a sector took hours on a big disk)
+    {
+        uint8_t *zz = (uint8_t *)kmalloc(128 * SEC);
+        if (!zz) return -1;
+        memset(zz, 0, 128 * SEC);
+        uint32_t total = reserved + nfats * fatsz + spc;
+        for (uint32_t s = 0; s < total; s += 128) {
+            uint32_t k = total - s < 128 ? total - s : 128;
+            if (bdev_write(FAT_DEV, lba + s, k, zz, 0) != (int)k) { kfree(zz); return -1; }
+        }
+        kfree(zz);
+        if (bdev_flush(FAT_DEV) < 0) return -1;
+    }
+#else
     for (uint32_t s = 0; s < reserved + nfats * fatsz + spc; s++)
-        if (ata_write_sectors(lba + s, 1, z) < 0) return -1;
-    if (ata_write_sectors(lba, 1, bs) < 0 || ata_write_sectors(lba + 1, 1, fsi) < 0) return -1;
-    if (ata_write_sectors(lba + 6, 1, bs) < 0 || ata_write_sectors(lba + 7, 1, fsi) < 0) return -1;
+        if (DISK_WRITE_RAW(lba + s, 1, z) < 0) return -1;
+#endif
+    if (DISK_WRITE_RAW(lba, 1, bs) < 0 || DISK_WRITE_RAW(lba + 1, 1, fsi) < 0) return -1;
+    if (DISK_WRITE_RAW(lba + 6, 1, bs) < 0 || DISK_WRITE_RAW(lba + 7, 1, fsi) < 0) return -1;
     uint8_t f0[SEC]; memset(f0, 0, SEC);
     v32 = 0x0FFFFFF8; memcpy(f0, &v32, 4); v32 = 0x0FFFFFFF; memcpy(f0 + 4, &v32, 4); memcpy(f0 + 8, &v32, 4);
-    for (uint32_t k = 0; k < nfats; k++) if (ata_write_sectors(lba + reserved + k * fatsz, 1, f0) < 0) return -1;
+    for (uint32_t k = 0; k < nfats; k++) if (DISK_WRITE_RAW(lba + reserved + k * fatsz, 1, f0) < 0) return -1;
     cache_invalidate_all();
     kprintf("[fat32] mkfs: LBA %u, %u sectors, %u clusters of %u B\n", lba, sectors, clusters, cb);
     return 0;
 }
+
+#if defined(SERVER_BUILD) && !defined(HOST_FUZZ) && !defined(HOST_TEST)
+// ---------------------------------------------------------------- v5.7: several volumes
+// A context for one more FAT32 volume, on disk dev, with a sector cache of
+// its own (its lines 512-byte aligned, like the first context's).
+fat_vol_t *fat_vol_new(void *dev) {
+    uint8_t *m = (uint8_t *)kmalloc(sizeof(struct fat_ctx) + (CACHE_N + 1) * SEC);
+    if (!m) return 0;
+    struct fat_ctx *x = (struct fat_ctx *)m;
+    memset(x, 0, sizeof(*x));
+    uintptr_t d = ((uintptr_t)(m + sizeof(*x)) + SEC - 1) & ~(uintptr_t)(SEC - 1);
+    x->data = (uint8_t (*)[SEC])d;
+    x->dev = dev;
+    x->mem = m;
+    return x;
+}
+void fat_vol_free(fat_vol_t *v) {
+    if (!v || v == &g_ctx0) return;
+    if (g_ctx == v) g_ctx = &g_ctx0;
+    kfree(v->mem);
+}
+void fat_use(fat_vol_t *v) { g_ctx = v ? v : &g_ctx0; }
+fat_vol_t *fat_vol0(void) { return &g_ctx0; }
+#endif

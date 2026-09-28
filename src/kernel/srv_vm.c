@@ -260,16 +260,74 @@ static int vm_path_ok(const char *p, int write) {
 }
 #define VM_PATH_DENIED "a file of this VM is one an Administrator may not read or write: it is not for virtual machines"
 
+// a value for vm.cfg: no control characters (a line break would add a line
+// to vm.cfg, and `vm show` puts it on terminals), nor UTF-8's C1 ones
+static int text_ok(const char *s) {
+    for (const uint8_t *p = (const uint8_t *)s; *p; p++)
+        if (*p < 0x20 || *p == 0x7F || (*p == 0xC2 && p[1] >= 0x80 && p[1] <= 0x9F)) return 0;
+    return 1;
+}
+// is the canonical path a file in the VM's own folder (C: ignores case)?
+static int own_file(const char *name, const char *p) {
+    char d[VFS_PATH_MAX];
+    ksnprintf(d, sizeof(d), VM_DIR "/%s/", name);
+    for (int i = 0; d[i]; i++) {
+        char a = p[i], b = d[i];
+        if (a >= 'A' && a <= 'Z') a += 32;
+        if (a != b) return 0;
+    }
+    return !strchr(p + strlen(d), '/');
+}
+// a disk is read-only when asked (,ro), or when its file is not in the
+// VM's own folder and read-write was not asked (,rw)
+static int disk_ro(const char *name, const vm_cfg_t *c, int k) {
+    return c->disk_opt[k] == DISK_RO || (c->disk_opt[k] != DISK_RW && !own_file(name, c->disk[k]));
+}
+// who ran the command, for the log
+static const char *who(char *b, int cap) {
+    user_info_t u;
+    if (users_get(cred_current(), &u) == 0) ksnprintf(b, cap, "'%s'", u.name);
+    else ksnprintf(b, cap, "the server");
+    return b;
+}
+
+void ksha256_init(void *ctx);
+void ksha256_add(void *ctx, const void *p, size_t n);
+void ksha256_end(void *ctx, uint8_t out[32]);
+#define SHA_CTX 256                                     // (srv_sha256.c's KSHA_CTX)
+static const char *ct_pin(const char *path);
+// the SHA-256 of what was added to ctx is `hex`?
+static int sha_is(void *ctx, const char *hex) {
+    uint8_t d[32];
+    char x[65];
+    ksha256_end(ctx, d);
+    for (int i = 0; i < 32; i++) ksnprintf(x + 2 * i, 3, "%02x", d[i]);
+    return !strcmp(x, hex);
+}
+// guest memory [gpa, gpa+len) into a SHA-256 (the range is guest RAM)
+static void sha_guest(vm_t *V, void *ctx, uint64_t gpa, uint64_t len) {
+    while (len) {
+        uint64_t o = gpa & (VM_CHUNK - 1), k = VM_CHUNK - o < len ? VM_CHUNK - o : len;
+        ksha256_add(ctx, (uint8_t *)pmm_p2v(V->chunk[gpa / VM_CHUNK]) + o, k);
+        gpa += k; len -= k;
+    }
+}
+
 // ---------------------------------------------------------------- loading Linux
 // The Linux x86 boot protocol (Documentation/arch/x86/boot.rst): the
 // setup header at 0x1F1 of the bzImage goes into the zero page; the
 // protected-mode part is loaded at LOAD_ADDR and entered at +0x200 (the
 // 64-bit entry) in long mode, RSI = the zero page.
+// Container Manager's Alpine files came over plain HTTP: when a VM boots
+// them, what was read into it must have the SHA-256 SmolOS pinned (at every
+// start: `vm containers create` checked the files as they were then)
+#define PIN_BAD "Container Manager's Alpine files are not the ones SmolOS knows (SHA-256): download them again"
 static const char *load_linux(vm_t *V, char *m, int cap) {
     uint8_t *hdr = (uint8_t *)kzalloc(1024);
-    const char *err = 0;
+    const char *err = 0, *kpin = ct_pin(V->cfg.kernel), *ipin = V->cfg.initrd[0] ? ct_pin(V->cfg.initrd) : 0;
     int h = -1, h1 = -1, h2 = -1;
-    if (!hdr) return "not enough memory in the kernel";
+    uint8_t *sha = kpin || ipin ? (uint8_t *)kmalloc(SHA_CTX + 4096) : 0;
+    if (!hdr || ((kpin || ipin) && !sha)) { kfree(hdr); kfree(sha); return "not enough memory in the kernel"; }
     if (!V->cfg.kernel[0]) { err = "no kernel set (vm set NAME kernel=PATH)"; goto out; }
     h = vfs_open(V->cfg.kernel, VFS_O_RDONLY);
     int64_t ks = h >= 0 ? file_size(h) : -1;
@@ -282,7 +340,18 @@ static const char *load_linux(vm_t *V, char *m, int cap) {
     uint64_t pm_len = (uint64_t)ks - pm_off, init_size = rd32(hdr + 0x260);
     uint64_t need = init_size > pm_len ? init_size : pm_len;
     if (LOAD_ADDR + need > V->ram_size) { err = "not enough memory for the kernel: give the VM more"; goto out; }
+    if (kpin) {                                         // the whole file: its first KiB, the setup sectors, then (below) what is loaded
+        ksha256_init(sha);
+        ksha256_add(sha, hdr, 1024);
+        for (uint64_t o = 1024; o < pm_off; ) {
+            uint64_t k = pm_off - o < 4096 ? pm_off - o : 4096;
+            if (vfs_read(h, sha + SHA_CTX, k) != (int64_t)k) { err = "cannot read the kernel file"; goto out; }
+            ksha256_add(sha, sha + SHA_CTX, k);
+            o += k;
+        }
+    }
     if (file_to_guest(V, h, pm_off, LOAD_ADDR, pm_len) < 0) { err = "cannot read the kernel file"; goto out; }
+    if (kpin) { sha_guest(V, sha, LOAD_ADDR, pm_len); if (!sha_is(sha, kpin)) { err = PIN_BAD; goto out; } }
     // the zero page at 0x7000
     uint8_t *bp = vm_gp(V, 0x7000, 4096);
     uint32_t hl = 0x202 + hdr[0x201] - 0x1F1;
@@ -303,6 +372,7 @@ static const char *load_linux(vm_t *V, char *m, int cap) {
             err = "cannot read the initrd file"; goto out;
         }
     }
+    if (ipin) { ksha256_init(sha); sha_guest(V, sha, iaddr, s1); if (!sha_is(sha, ipin)) { err = PIN_BAD; goto out; } }
     bp[0x210] = 0xFF;                                   // type_of_loader: other
     bp[0x211] |= 0x01;                                  // LOADED_HIGH
     wr16(bp + 0x1FA, 0xFFFF);                           // vid_mode: normal
@@ -331,6 +401,7 @@ out:
     if (h1 >= 0) vfs_close(h1);
     if (h2 >= 0) vfs_close(h2);
     kfree(hdr);
+    kfree(sha);
     return err;
 }
 
@@ -655,9 +726,9 @@ static int blk_direct(vm_t *V, vm_disk_t *d, int write, uint64_t off, uint64_t g
         uint32_t lba = d->run[i].lba + in_run;
         void *p = (uint8_t *)pmm_p2v(V->chunk[gpa / VM_CHUNK]) + o;
         if (write) {
-            if (ata_write_sectors_noflush(lba, k, p) < 0) return -1;
+            if (sysdisk_write_sectors_noflush(lba, k, p) < 0) return -1;
             bcache_forget(lba, k);
-        } else if (ata_read_sectors(lba, k, p) < 0) return -1;
+        } else if (sysdisk_read_sectors(lba, k, p) < 0) return -1;
         s += k; gpa += (uint64_t)k * 512; len -= k * 512;
     }
     return 0;
@@ -665,7 +736,7 @@ static int blk_direct(vm_t *V, vm_disk_t *d, int write, uint64_t off, uint64_t g
 // the guest's FLUSH (on core 0): the direct way's writes on the disk for good
 int vm_blk_flush(vm_t *V, int disk) {
     if (cpu_id() != 0) return -1;
-    return V->disk[disk].nrun && ata_flush() < 0 ? -1 : 0;
+    return V->disk[disk].nrun && sysdisk_flush() < 0 ? -1 : 0;
 }
 
 void vm_blk_io(vm_t *V, int disk, int write, uint64_t off, uint64_t gpa, uint32_t len, int *err) {
@@ -764,7 +835,8 @@ static const char *prepare(vm_t *V, char *m, int cap) {
     if (!V->tiny) {                                     // (vm.cfg may have been edited by hand)
         const char *rd[3] = { V->cfg.kernel, V->cfg.initrd, V->cfg.initrd2 };
         for (int i = 0; i < 3; i++) if (rd[i][0] && !vm_path_ok(rd[i], 0)) return VM_PATH_DENIED;
-        for (int k = 0; k < VM_DISKS; k++) if (V->cfg.disk[k][0] && !vm_path_ok(V->cfg.disk[k], 1)) return VM_PATH_DENIED;
+        for (int k = 0; k < VM_DISKS; k++)
+            if (V->cfg.disk[k][0] && !vm_path_ok(V->cfg.disk[k], !disk_ro(V->name, &V->cfg, k))) return VM_PATH_DENIED;
     }
     pmm_marks(&r, 0, &hi, 0);
     // room: the guest's memory, and after it the server's own reserve (the
@@ -789,10 +861,12 @@ static const char *prepare(vm_t *V, char *m, int cap) {
     for (int k = 0; k < VM_DISKS; k++) {
         V->disk[k].h = -1; V->disk[k].size = 0; V->disk[k].ro = 0; V->disk[k].nrun = 0;
         if (V->tiny || !V->cfg.disk[k][0]) continue;
-        int h = vfs_open(V->cfg.disk[k], VFS_O_RDWR);
+        int ro = disk_ro(V->name, &V->cfg, k);
+        int h = vfs_open(V->cfg.disk[k], ro ? VFS_O_RDONLY : VFS_O_RDWR);
         int64_t sz = h >= 0 ? file_size(h) : -1;
         if (sz < 512) { if (h >= 0) vfs_close(h); return k == 0 ? "cannot open disk 1" : k == 1 ? "cannot open disk 2" : "cannot open disk 3"; }
         V->disk[k].h = h;
+        V->disk[k].ro = ro;                             // (the guest sees VIRTIO_BLK_F_RO; its writes fail)
         V->disk[k].size = (uint64_t)sz & ~511ull;
         // its sectors read and written directly when the file lies in at
         // most VM_RUNS runs: through the file system every write was
@@ -802,7 +876,7 @@ static const char *prepare(vm_t *V, char *m, int cap) {
         strncpy(V->disk[k].path, V->cfg.disk[k], VFS_PATH_MAX - 1);
         V->disk[k].path[VFS_PATH_MAX - 1] = 0;
         if (vfs_vm_disk(V->disk[k].path, 1, V->disk[k].run, VM_RUNS, &n) == 0) V->disk[k].nrun = n;
-        kprintf("[vm] '%s': disk %d (%lu MiB): %s\n", V->name, k + 1, (unsigned long)(V->disk[k].size >> 20),
+        kprintf("[vm] '%s': disk %d (%lu MiB%s): %s\n", V->name, k + 1, (unsigned long)(V->disk[k].size >> 20), ro ? ", read-only" : "",
                 V->disk[k].nrun ? "its sectors read and written directly" : "through the file system (the file is in too many pieces)");
     }
     V->net = !V->tiny && V->cfg.net;
@@ -822,7 +896,7 @@ static void release(vm_t *V) {
     bridge(V, 0);                                       // the network core leaves its rings alone from here
     for (int k = 0; k < VM_DISKS; k++) {
         if (V->disk[k].nrun) {                          // (on core 0) what it wrote directly, on the disk for good
-            if (ata_flush() < 0) kprintf("[vm] '%s': disk %d: the flush failed\n", V->name, k + 1);
+            if (sysdisk_flush() < 0) kprintf("[vm] '%s': disk %d: the flush failed\n", V->name, k + 1);
             vfs_vm_disk(V->disk[k].path, 0, V->disk[k].run, VM_RUNS, &V->disk[k].nrun);
             V->disk[k].nrun = 0;
         }
@@ -880,8 +954,11 @@ static int cfg_save(const vm_t *V) {
     const vm_cfg_t *c = &V->cfg;
     int o = ksnprintf(b, 8192, "# VM Station (vm set %s ...)\nmem=%u\nkernel=%s\ninitrd=%s\ninitrd2=%s\ncmdline=%s\n",
                       V->name, c->mem, c->kernel, c->initrd, c->initrd2, c->cmdline);
-    for (int k = 0; k < VM_DISKS; k++) o += ksnprintf(b + o, 8192 - o, "disk%d=%s\n", k + 1, c->disk[k]);
-    o += ksnprintf(b + o, 8192 - o, "net=%d\nautostart=%d\n", c->net, c->autostart);
+    for (int k = 0; k < VM_DISKS; k++)
+        o += ksnprintf(b + o, 8192 - o, "disk%d=%s%s\n", k + 1, c->disk[k],
+                       !c->disk[k][0] ? "" : c->disk_opt[k] == DISK_RO ? ",ro" : c->disk_opt[k] == DISK_RW ? ",rw" : "");
+    o += ksnprintf(b + o, 8192 - o, "net=%d\nautostart=%d\nmac=%02x:%02x:%02x:%02x:%02x:%02x\n", c->net, c->autostart,
+                   V->mac[0], V->mac[1], V->mac[2], V->mac[3], V->mac[4], V->mac[5]);
     vm_dir(V->name, "vm.cfg", p, sizeof(p));
     uint32_t old = cred_enter_system();
     int r = vfs_write_file(p, b, (uint64_t)o);
@@ -890,15 +967,41 @@ static int cfg_save(const vm_t *V) {
     return r;
 }
 static void set_str(char *dst, int cap, const char *v) { strncpy(dst, v, cap - 1); dst[cap - 1] = 0; }
+// "PATH,ro" / "PATH,rw" -> PATH and DISK_RO / DISK_RW (0 without)
+static int disk_split(const char *v, char *path, int cap) {
+    size_t n = strlen(v);
+    int opt = n > 3 && (!strcmp(v + n - 3, ",ro") || !strcmp(v + n - 3, ",rw")) ? (v[n - 1] == 'o' ? DISK_RO : DISK_RW) : 0;
+    if (opt) n -= 3;
+    if (n >= (size_t)cap) n = (size_t)cap - 1;
+    memcpy(path, v, n); path[n] = 0;
+    return opt;
+}
+static int hexv(char ch) { return ch >= '0' && ch <= '9' ? ch - '0' : (ch | 32) >= 'a' && (ch | 32) <= 'f' ? (ch | 32) - 'a' + 10 : -1; }
 static int cfg_line(vm_cfg_t *c, const char *k, const char *v) {
+    if (!text_ok(v)) return -1;                         // (vm.cfg edited by hand)
     if (!strcmp(k, "mem")) { uint32_t n = 0; for (const char *q = v; *q >= '0' && *q <= '9' && n < 100000; q++) n = n * 10 + (uint32_t)(*q - '0'); c->mem = n; }
     else if (!strcmp(k, "kernel")) set_str(c->kernel, sizeof(c->kernel), v);
     else if (!strcmp(k, "initrd")) set_str(c->initrd, sizeof(c->initrd), v);
     else if (!strcmp(k, "initrd2")) set_str(c->initrd2, sizeof(c->initrd2), v);
     else if (!strcmp(k, "cmdline")) set_str(c->cmdline, sizeof(c->cmdline), v);
-    else if (!strncmp(k, "disk", 4) && k[4] >= '1' && k[4] <= '0' + VM_DISKS && !k[5]) set_str(c->disk[k[4] - '1'], VFS_PATH_MAX, v);
+    else if (!strncmp(k, "disk", 4) && k[4] >= '1' && k[4] <= '0' + VM_DISKS && !k[5]) {
+        int i = k[4] - '1';
+        c->disk_opt[i] = (uint8_t)disk_split(v, c->disk[i], VFS_PATH_MAX);
+        if (!c->disk[i][0]) c->disk_opt[i] = 0;
+    }
     else if (!strcmp(k, "net")) c->net = v[0] == '1';
     else if (!strcmp(k, "autostart")) c->autostart = v[0] == '1';
+    else if (!strcmp(k, "mac")) {                       // xx:xx:xx:xx:xx:xx, one address (not a group)
+        uint8_t a[6];
+        for (int i = 0; i < 6; i++) {
+            int hi = hexv(v[3 * i]), lo = hi < 0 ? -1 : hexv(v[3 * i + 1]);
+            if (lo < 0 || v[3 * i + 2] != (i < 5 ? ':' : 0)) return -1;
+            a[i] = (uint8_t)(hi * 16 + lo);
+        }
+        if ((a[0] & 1) || !(a[0] | a[1] | a[2] | a[3] | a[4] | a[5])) return -1;
+        memcpy(c->mac, a, 6);
+        c->has_mac = 1;
+    }
     else return -1;
     return 0;
 }
@@ -936,7 +1039,7 @@ static vm_t *slot_new(const char *name) {
     V->used = 1; V->slot = s;
     set_str(V->name, sizeof(V->name), name);
     for (int k = 0; k < VM_DISKS; k++) V->disk[k].h = -1;
-    uint32_t hsh = 2166136261u;                          // a MAC of its own, the same at every start: 02:53:4d:xx:xx:xx
+    uint32_t hsh = 2166136261u;                          // (a VM whose vm.cfg has no mac=: 02:53:4d and its name's hash)
     for (const char *q = name; *q; q++) { hsh ^= (uint8_t)*q; hsh *= 16777619u; }
     V->mac[0] = 0x02; V->mac[1] = 0x53; V->mac[2] = 0x4D;
     V->mac[3] = (uint8_t)(hsh >> 16); V->mac[4] = (uint8_t)(hsh >> 8); V->mac[5] = (uint8_t)hsh;
@@ -944,6 +1047,16 @@ static vm_t *slot_new(const char *name) {
     g_vm[s] = V;
     spin_unlock_irqrestore(&g_br_lock, fl);
     return V;
+}
+// a new VM's MAC: 02:53:4d and three random bytes, kept in its vm.cfg (the
+// same at every start; the name alone gave every server's "containers" one
+// MAC, and two of them on one network got in each other's way)
+static void new_mac(vm_t *V) {
+    for (int t = 0, dup = 1; dup && t < 16; t++) {
+        rand_bytes(V->mac + 3, 3);
+        dup = 0;
+        for (int i = 0; i < VM_MAX; i++) if (g_vm[i] && g_vm[i] != V && !memcmp(g_vm[i]->mac, V->mac, 6)) dup = 1;
+    }
 }
 static void slot_free(vm_t *V) {
     uint64_t fl = spin_lock_irqsave(&g_br_lock);
@@ -974,12 +1087,12 @@ static void fill_task(void *arg) {
     for (int i = 0; ok && i < n; i++)
         for (uint32_t s = 0; ok && s < ext[i].sectors; ) {
             uint32_t k = ext[i].sectors - s < ATA_MAX_SECTORS ? ext[i].sectors - s : ATA_MAX_SECTORS;
-            if (ata_write_sectors_noflush(ext[i].lba + s, k, z) < 0) ok = 0;
+            if (sysdisk_write_sectors_noflush(ext[i].lba + s, k, z) < 0) ok = 0;
             s += k;
             done += (uint64_t)k * 512;
             g_fill_done = done < f->bytes ? done : f->bytes;
         }
-    if (ok && ata_flush() < 0) ok = 0;
+    if (ok && sysdisk_flush() < 0) ok = 0;
     if (!ok && n) { uint32_t old = cred_enter_system(); vfs_unlink(f->path); cred_leave(old); }
     kfree(ext);
     kprintf("[vm] '%s': disk %d (%lu MiB) %s in %lu s (%d runs of sectors, taken in %lu ms)\n", f->V->name, f->k + 1,
@@ -1149,15 +1262,23 @@ static void probe(cmd_ctx_t *c) {
 #define CT_URL  "http://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/netboot-3.24.2/"
 #define CT_CMDLINE "console=ttyS0 ip=dhcp alpine_repo=http://dl-cdn.alpinelinux.org/alpine/v3.24/main " \
                    "modloop=" CT_URL "modloop-virt apkovl=/smolos/containers.apkovl.tar.gz"
-static const struct { const char *key, *file, *sha; } g_ct_files[2] = {
-    { "kernel", "vmlinuz-virt", "40f620bc8c93d952e57dd8dfc0f94fca1759d192a4fc4a260705d50ca378559c" },
-    { "initrd", "initramfs-virt", "c990c63e4602aa84b92d7df54fd180cb0e56590d61b71221ba6d60e913d26357" },
+static const struct { const char *key, *file, *sha; uint64_t size; } g_ct_files[2] = {
+    { "kernel", "vmlinuz-virt", "40f620bc8c93d952e57dd8dfc0f94fca1759d192a4fc4a260705d50ca378559c", 12608512 },
+    { "initrd", "initramfs-virt", "c990c63e4602aa84b92d7df54fd180cb0e56590d61b71221ba6d60e913d26357", 9654237 },
 };
-void ksha256_init(void *ctx);
-void ksha256_add(void *ctx, const void *p, size_t n);
-void ksha256_end(void *ctx, uint8_t out[32]);
 static uint64_t num(const char *s);
 static int ct_poweroff(vm_t *V);
+static const char *ct_pin(const char *path) {
+    if (!own_file(CT_NAME, path)) return 0;
+    const char *f = path + strlen(VM_DIR "/" CT_NAME "/");
+    for (int i = 0; i < 2; i++) {
+        const char *q = g_ct_files[i].file;
+        int k = 0;
+        while (q[k] && (f[k] | (f[k] >= 'A' && f[k] <= 'Z' ? 32 : 0)) == q[k]) k++;
+        if (!q[k] && !f[k]) return g_ct_files[i].sha;
+    }
+    return 0;
+}
 
 // a file's SHA-256 in hex; 0, or -1 when it cannot be read
 static int file_sha256(const char *path, char hex[65]) {
@@ -1187,19 +1308,21 @@ static void containers(cmd_ctx_t *c, int argc, char **argv) {
     cred_leave(old);
     int good = 0;
     // (the web admin asks every few seconds: a file is hashed again only
-    // when its size or time changed)
-    static struct { uint64_t size; uint32_t mtime; int ok; } seen[2];
+    // when its time changed; one of another size is not hashed at all, it
+    // could be anything up to 4 GiB and this runs under the shell's lock)
+    static struct { uint32_t mtime; int ok; } seen[2];
     for (int i = 0; i < 2; i++) {
         char hex[65];
         vfs_stat_t fst;
         vm_dir(CT_NAME, g_ct_files[i].file, p, sizeof(p));
         old = cred_enter_system();
-        int r = vfs_stat(p, &fst);
-        if (r == 0 && seen[i].ok && seen[i].size == fst.size && seen[i].mtime == fst.mtime) r = 1;   // known good
-        else if (r == 0) {
+        int r = vfs_stat(p, &fst);                      // -> <0 missing, 0 bad, 1 ok
+        if (r < 0 || fst.size != g_ct_files[i].size) seen[i].ok = 0;
+        else if (seen[i].ok && seen[i].mtime == fst.mtime) r = 1;   // known good
+        else {
             r = file_sha256(p, hex);
             seen[i].ok = r == 0 && !strcmp(hex, g_ct_files[i].sha);
-            seen[i].size = fst.size; seen[i].mtime = fst.mtime;
+            seen[i].mtime = fst.mtime;
             if (seen[i].ok) r = 1;
         }
         cred_leave(old);
@@ -1208,6 +1331,7 @@ static void containers(cmd_ctx_t *c, int argc, char **argv) {
         ksnprintf(b, sizeof(b), "%s=%s", g_ct_files[i].key, st); cmd_out(c, b);
         ksnprintf(b, sizeof(b), "%s_url=" CT_URL "%s", g_ct_files[i].key, g_ct_files[i].file); cmd_out(c, b);
         ksnprintf(b, sizeof(b), "%s_path=C:\\system\\vms\\" CT_NAME "\\%s", g_ct_files[i].key, g_ct_files[i].file); cmd_out(c, b);
+        ksnprintf(b, sizeof(b), "%s_size=%lu", g_ct_files[i].key, (unsigned long)g_ct_files[i].size); cmd_out(c, b);
     }
     vm_t *V = find(CT_NAME);
     ksnprintf(b, sizeof(b), "vm=%s", V ? "yes" : "no"); cmd_out(c, b);
@@ -1222,6 +1346,10 @@ static void containers(cmd_ctx_t *c, int argc, char **argv) {
     }
     if (mem < 512 || mem > VM_MEM_MAX) { ksnprintf(b, sizeof(b), "mem: 512 to %d MiB (Docker needs room)", VM_MEM_MAX); cmd_out(c, b); return; }
     if (disk < 1024 || disk > 4095) { cmd_out(c, "disk: 1024 to 4095 MiB (FAT32 keeps files under 4 GiB)"); return; }
+    // without its data disk Docker would keep everything in memory, lost at
+    // every stop: nothing is made unless the disk can be made too
+    if (g_filling) { ksnprintf(b, sizeof(b), "cannot create it now: the disk of '%s' is being made (vm list); try again when that is done", g_fill_vm); cmd_out(c, b); return; }
+    if (((uint64_t)disk << 20) + (256ull << 20) > vfs_free_bytes()) { cmd_out(c, "cannot create it: not enough free space on C: for its data disk (C: keeps 256 MiB free)"); return; }
     vm_dir(CT_NAME, "smolos-ovl.cpio", p, sizeof(p));
     old = cred_enter_system();
     int r = vfs_write_file(p, g_ct_ovl, sizeof(g_ct_ovl));
@@ -1230,6 +1358,7 @@ static void containers(cmd_ctx_t *c, int argc, char **argv) {
     V = slot_new(CT_NAME);
     if (!V) { ksnprintf(b, sizeof(b), "at most %d virtual machines", VM_MAX); cmd_out(c, b); return; }
     cfg_defaults(&V->cfg);
+    new_mac(V);
     V->cfg.mem = mem;
     vm_dir(CT_NAME, "vmlinuz-virt", V->cfg.kernel, sizeof(V->cfg.kernel));
     vm_dir(CT_NAME, "initramfs-virt", V->cfg.initrd, sizeof(V->cfg.initrd));
@@ -1239,8 +1368,16 @@ static void containers(cmd_ctx_t *c, int argc, char **argv) {
     V->cfg.autostart = 1;
     if (cfg_save(V) < 0) { cmd_out(c, "cannot write its folder on C:"); slot_free(V); return; }
     const char *e = disk_new(V, 0, disk);
-    if (e) ksnprintf(b, sizeof(b), "created 'containers' but its disk: %s", e);
-    else ksnprintf(b, sizeof(b), "created 'containers' (%u MiB); making its data disk (%u MiB) in the background", mem, disk);
+    if (e) {                                             // (the Alpine files in its folder stay)
+        vm_dir(CT_NAME, "vm.cfg", p, sizeof(p));
+        old = cred_enter_system(); vfs_unlink(p); cred_leave(old);
+        slot_free(V);
+        ksnprintf(b, sizeof(b), "cannot create it: its data disk: %s", e); cmd_out(c, b);
+        return;
+    }
+    char w[USER_NAME_MAX + 16];
+    kprintf("[vm] %s made Container Manager's VM 'containers' (%u MiB, a %u MiB data disk)\n", who(w, sizeof(w)), mem, disk);
+    ksnprintf(b, sizeof(b), "created 'containers' (%u MiB); making its data disk (%u MiB) in the background", mem, disk);
     cmd_out(c, b);
 }
 
@@ -1252,10 +1389,13 @@ static const char *state_of(const vm_t *V) {
 static uint64_t uptime_s(const vm_t *V) {
     return V->running && V->tsc_hz && V->t_start ? (rdtsc() - V->t_start) / V->tsc_hz : 0;
 }
+// a line whole: cmd_out cuts at 255 characters (a long command line came
+// back in two pieces); no value holds a line break (text_ok)
+static void out_whole(cmd_ctx_t *c, const char *s) { if (c->line) c->line(c, s); }
 static void show(cmd_ctx_t *c, const vm_t *V, const char *pre) {
-    char b[VFS_PATH_MAX + 64], d[VFS_PATH_MAX];
+    char b[VM_CMDLINE + 64], d[VFS_PATH_MAX];
     const vm_cfg_t *f = &V->cfg;
-#define KV(fmt, ...) do { ksnprintf(b, sizeof(b), "%s" fmt, pre, __VA_ARGS__); cmd_out(c, b); } while (0)
+#define KV(fmt, ...) do { ksnprintf(b, sizeof(b), "%s" fmt, pre, __VA_ARGS__); out_whole(c, b); } while (0)
     KV("name=%s", V->name);
     KV("state=%s", state_of(V));
     KV("mem=%u", f->mem);
@@ -1271,8 +1411,9 @@ static void show(cmd_ctx_t *c, const vm_t *V, const char *pre) {
         int ok = f->disk[k][0] && vfs_stat(f->disk[k], &st) == 0;
         cred_leave(old);
         vfs_display(f->disk[k], d, sizeof(d));
-        ksnprintf(b, sizeof(b), "%sdisk%d=%s", pre, k + 1, f->disk[k][0] ? d : ""); cmd_out(c, b);
-        ksnprintf(b, sizeof(b), "%sdisk%d_mib=%lu", pre, k + 1, ok ? (unsigned long)(st.size >> 20) : 0ul); cmd_out(c, b);
+        KV("disk%d=%s", k + 1, f->disk[k][0] ? d : "");
+        KV("disk%d_mib=%lu", k + 1, ok ? (unsigned long)(st.size >> 20) : 0ul);
+        KV("disk%d_ro=%d", k + 1, f->disk[k][0] ? disk_ro(V->name, f, k) : 0);
     }
     KV("net=%d", f->net);
     KV("mac=%02x:%02x:%02x:%02x:%02x:%02x", V->mac[0], V->mac[1], V->mac[2], V->mac[3], V->mac[4], V->mac[5]);
@@ -1284,30 +1425,52 @@ static void show(cmd_ctx_t *c, const vm_t *V, const char *pre) {
 }
 
 // console / agent output from byte `pos` on, at most 16 KiB: "pos=N" (where
-// to go on from) and the text in "text=..." lines of at most 240 characters
-// (a shell's line is 255 at most: the reader joins them), with \n for a new
-// line, \\ for \, escape sequences and other control characters left out
-static void read_out(cmd_ctx_t *c, vm_uart_t *u, uint64_t pos) {
-    uint64_t n = __atomic_load_n(&u->out_n, __ATOMIC_ACQUIRE);
-    uint64_t from = pos > n ? n : pos;
-    if (n - from > VM_CON) from = n - VM_CON;
+// to go on from), "start=N" (the VM's starts: the agent's channel is new at
+// each), "lost=N" (bytes after pos the 64 KiB kept no longer hold) and the
+// text in "text=..." lines of at most 240 characters (a shell's line is 255
+// at most: the reader joins them), with \n for a new line, \\ for \. Left
+// out, as the text reaches terminals (vm console over SSH, the serial
+// console): escape sequences, control characters, UTF-8's C1 ones (its CSI
+// works a terminal like ESC [), bytes that are not UTF-8. A character or an
+// escape sequence the guest has not finished is read again next time.
+static void read_out(cmd_ctx_t *c, const vm_t *V, vm_uart_t *u, uint64_t pos) {
+    uint64_t n = __atomic_load_n(&u->out_n, __ATOMIC_ACQUIRE), lost = 0;
+    uint64_t from = pos > n ? 0 : pos;                  // (past its end: it began again at a start)
+    if (n - from > VM_CON) { if (pos <= n) lost = n - VM_CON - from; from = n - VM_CON; }
     if (n - from > 16384) n = from + 16384;
-    char b[48];
-    ksnprintf(b, sizeof(b), "pos=%lu", (unsigned long)n);
-    cmd_out(c, b);
     char *t = (char *)kmalloc(2 * 16384 + 8);
     if (!t) return;
-    int o = 0, esc = 0;
+    int o = 0, esc = 0, need = 0, len = 0;
+    uint32_t cp = 0;
+    uint64_t at = from;                                 // where the character or sequence being read began
     for (uint64_t i = from; i < n; i++) {
         unsigned char ch = (unsigned char)u->out[i % VM_CON];
         if (esc == 1) { esc = ch == '[' ? 2 : 0; continue; }       // ESC x
         if (esc == 2) { if (ch >= 0x40 && ch <= 0x7E) esc = 0; continue; }   // ESC [ ... final
-        if (ch == 0x1B) { esc = 1; continue; }
-        if (ch == '\n') { t[o++] = '\\'; t[o++] = 'n'; }
+        if (need) {                                     // the next byte of a UTF-8 character
+            if ((ch & 0xC0) == 0x80) {
+                cp = cp << 6 | (ch & 0x3F);
+                if (--need) continue;
+                // whole: kept unless overlong, C1 (U+0080-U+009F), a surrogate or past U+10FFFF
+                if (cp >= (len == 2 ? 0xA0u : len == 3 ? 0x800u : 0x10000u) && cp <= 0x10FFFF && (cp < 0xD800 || cp > 0xDFFF))
+                    for (uint64_t j = at; j <= i; j++) t[o++] = u->out[j % VM_CON];
+                continue;
+            }
+            need = 0;                                   // (cut short: dropped; this byte counts on its own)
+        }
+        at = i;
+        if (ch == 0x1B) esc = 1;
+        else if (ch >= 0xC2 && ch <= 0xF4) { len = ch >= 0xF0 ? 4 : ch >= 0xE0 ? 3 : 2; need = len - 1; cp = ch & (0x7Fu >> len); }
+        else if (ch == '\n') { t[o++] = '\\'; t[o++] = 'n'; }
         else if (ch == '\\') { t[o++] = '\\'; t[o++] = '\\'; }
         else if (ch == '\t') t[o++] = ' ';
-        else if (ch >= 0x20 && ch != 0x7F) t[o++] = (char)ch;
+        else if (ch >= 0x20 && ch < 0x7F) t[o++] = (char)ch;
     }
+    if ((need || esc) && n - at < 64) n = at;          // unfinished: from its start again next time
+    char b[48];
+    ksnprintf(b, sizeof(b), "pos=%lu", (unsigned long)n); cmd_out(c, b);
+    ksnprintf(b, sizeof(b), "start=%u", V->starts); cmd_out(c, b);
+    if (lost) { ksnprintf(b, sizeof(b), "lost=%lu", (unsigned long)lost); cmd_out(c, b); }
     char line[248];
     for (int k = 0; k < o; k += 240) {
         int m = o - k < 240 ? o - k : 240;
@@ -1318,22 +1481,64 @@ static void read_out(cmd_ctx_t *c, vm_uart_t *u, uint64_t pos) {
     }
     kfree(t);
 }
-static void type_in(vm_t *V, vm_uart_t *u, int argc, char **argv, int from) {
+// a byte for the guest to read: 0, or -1 when VM_IN bytes wait already
+static int in_put(vm_uart_t *u, char ch) {
+    if (u->in_w - __atomic_load_n(&u->in_r, __ATOMIC_ACQUIRE) >= VM_IN) return -1;
+    u->in[u->in_w % VM_IN] = ch;
+    __atomic_add_fetch(&u->in_w, 1, __ATOMIC_RELEASE);
+    return 0;
+}
+// an argument of the agent's protocol (base64; "-" is empty) as text for
+// the log: printable ASCII, anything else as ?
+static void b64_text(const char *s, char *out, int cap) {
+    static const char al[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    uint32_t acc = 0;
+    int bits = 0, o = 0;
+    for (const char *q; *s && (q = strchr(al, *s)) && o < cap - 1; s++) {
+        acc = acc << 6 | (uint32_t)(q - al);
+        if ((bits += 6) >= 8) { uint8_t ch = (uint8_t)(acc >> (bits -= 8)); out[o++] = ch >= 0x20 && ch < 0x7F ? (char)ch : '?'; }
+    }
+    out[o] = 0;
+}
+// Container Manager's requests, as they are typed for its agent: who asked
+// for what in the log (the container's name, the image, the port; never
+// the variable, it may hold a password). Reading needs no line there.
+static void ag_note(vm_t *V, char ch) {
+    if (ch != '\n') { if (V->ag_n < (int)sizeof(V->ag_line) - 1) V->ag_line[V->ag_n++] = ch; return; }
+    V->ag_line[V->ag_n] = 0;
+    V->ag_n = 0;
+    char *tok[5] = { 0 }, a[3][64], w[USER_NAME_MAX + 16];
+    int nt = 0;
+    for (char *s = V->ag_line; *s && nt < 5; ) {
+        while (*s == ' ') s++;
+        if (!*s) break;
+        tok[nt++] = s;
+        while (*s && *s != ' ') s++;
+        if (*s) *s++ = 0;
+    }
+    static const char *const act[] = { "pull", "run", "start", "stop", "restart", "rm", "rmi" };
+    int k = -1;
+    for (int i = 0; nt >= 3 && i < 7; i++) if (!strcmp(tok[1], act[i])) k = i;
+    if (k < 0) return;
+    for (int i = 0; i < 3; i++) b64_text(tok[2 + i] ? tok[2 + i] : "", a[i], sizeof(a[i]));
+    if (k == 1) kprintf("[vm] %s asked Container Manager: run '%s' from %s%s%s\n", who(w, sizeof(w)), a[0], a[1], a[2][0] ? ", port " : "", a[2]);
+    else kprintf("[vm] %s asked Container Manager: %s %s\n", who(w, sizeof(w)), act[k], a[0]);
+}
+// typed for the guest on its COM1 (ch 0) or COM2 (1): 0, or -1 (no room)
+static int typed(vm_t *V, int ch, char x) {
+    if (in_put(&V->uart[ch], x) < 0) return -1;
+    if (ch == 1 && !strcmp(V->name, CT_NAME)) ag_note(V, x);
+    return 0;
+}
+static void type_in(vm_t *V, int ch, int argc, char **argv, int from) {
     int ctl = argc == from + 1 && argv[from][0] == '^' && argv[from][1] >= '@' && argv[from][1] <= '_' && !argv[from][2];
-    if (ctl) {                                           // ^C, ^D, ...: that control character alone
-        u->in[u->in_w % VM_IN] = (char)(argv[from][1] - '@');
-        __atomic_add_fetch(&u->in_w, 1, __ATOMIC_RELEASE);
-    } else {
+    if (ctl) typed(V, ch, (char)(argv[from][1] - '@'));  // ^C, ^D, ...: that control character alone
+    else {
         for (int i = from; i < argc; i++) {
-            for (const char *q = argv[i]; *q; q++) {
-                if (u->in_w - u->in_r >= VM_IN - 2) break;
-                u->in[u->in_w % VM_IN] = *q;
-                __atomic_add_fetch(&u->in_w, 1, __ATOMIC_RELEASE);
-            }
-            if (i + 1 < argc) { u->in[u->in_w % VM_IN] = ' '; __atomic_add_fetch(&u->in_w, 1, __ATOMIC_RELEASE); }
+            for (const char *q = argv[i]; *q; q++) typed(V, ch, *q);
+            if (i + 1 < argc) typed(V, ch, ' ');
         }
-        u->in[u->in_w % VM_IN] = '\n';
-        __atomic_add_fetch(&u->in_w, 1, __ATOMIC_RELEASE);
+        typed(V, ch, '\n');
     }
     if (V->running) smp_kick(V->core);
 }
@@ -1347,6 +1552,7 @@ static const char *apply(cmd_ctx_t *c, vm_t *V, const char *arg, uint32_t *disk_
     char k[16];
     memcpy(k, arg, (size_t)(eq - arg)); k[eq - arg] = 0;
     const char *v = eq + 1;
+    if (!text_ok(v)) { ksnprintf(e, sizeof(e), "%s: no control characters (a line break, a tab...)", k); return e; }
     if (!strcmp(k, "mem")) {
         uint64_t m = num(v);
         if (m < VM_MEM_MIN || m > VM_MEM_MAX || !*v) { ksnprintf(e, sizeof(e), "mem: %d to %d MiB", VM_MEM_MIN, VM_MEM_MAX); return e; }
@@ -1355,18 +1561,24 @@ static const char *apply(cmd_ctx_t *c, vm_t *V, const char *arg, uint32_t *disk_
         *disk_mib = (uint32_t)num(v);
     } else if (!strcmp(k, "kernel") || !strcmp(k, "initrd") || !strcmp(k, "initrd2") ||
                (!strncmp(k, "disk", 4) && k[4] >= '1' && k[4] <= '0' + VM_DISKS && !k[5])) {
-        char p[VFS_PATH_MAX];
-        if (!*v) p[0] = 0;
+        char p[VFS_PATH_MAX], val[VFS_PATH_MAX + 4];
+        int d = k[0] == 'd', opt = 0;
+        if (strlen(v) >= sizeof(val)) return "that is not a path";
+        if (d) opt = disk_split(v, val, sizeof(val));    // diskN=PATH,ro / PATH,rw
+        else set_str(val, sizeof(val), v);
+        if (!val[0]) p[0] = 0;
         else {
             vfs_stat_t st;
-            if (vfs_normalize(c->cwd, v, p, sizeof(p)) < 0) return "that is not a path";
+            if (vfs_normalize(c->cwd, val, p, sizeof(p)) < 0) return "that is not a path";
             uint32_t old = cred_enter_system();
             int r = vfs_stat(p, &st);
             cred_leave(old);
             if (r < 0 || st.is_dir) { ksnprintf(e, sizeof(e), "%s: no such file", k); return e; }
-            if (!vm_path_ok(p, k[0] == 'd')) { ksnprintf(e, sizeof(e), "%s: an Administrator may not %s that file", k, k[0] == 'd' ? "read and write" : "read"); return e; }
+            int w = d && (opt == DISK_RW || (!opt && own_file(V->name, p)));
+            if (!vm_path_ok(p, w)) { ksnprintf(e, sizeof(e), "%s: an Administrator may not %s that file", k, w ? "read and write" : "read"); return e; }
         }
-        cfg_line(&V->cfg, k, p);
+        if (d) { set_str(V->cfg.disk[k[4] - '1'], VFS_PATH_MAX, p); V->cfg.disk_opt[k[4] - '1'] = p[0] ? (uint8_t)opt : 0; }
+        else cfg_line(&V->cfg, k, p);
     } else if (!strcmp(k, "cmdline")) {
         if (strlen(v) >= VM_CMDLINE) return "cmdline: too long";
         set_str(V->cfg.cmdline, sizeof(V->cfg.cmdline), v);
@@ -1378,33 +1590,36 @@ static const char *apply(cmd_ctx_t *c, vm_t *V, const char *arg, uint32_t *disk_
     return 0;
 }
 
-static void start(cmd_ctx_t *c, vm_t *V) {
+static int start(cmd_ctx_t *c, vm_t *V) {
     char b[160];
-    if (V->running || V->starting) { cmd_out(c, "it runs already"); return; }
-    if (g_filling && !strcmp(g_fill_vm, V->name)) { cmd_out(c, "its disk is still being made: wait (vm list)"); return; }
-    if (!svm_ok()) { ksnprintf(b, sizeof(b), "virtual machines cannot run here: %s", g_svm_why); cmd_out(c, b); return; }
+    if (V->running || V->starting) { cmd_out(c, "it runs already"); return -1; }
+    if (g_filling && !strcmp(g_fill_vm, V->name)) { cmd_out(c, "its disk is still being made: wait (vm list)"); return -1; }
+    if (!svm_ok()) { ksnprintf(b, sizeof(b), "virtual machines cannot run here: %s", g_svm_why); cmd_out(c, b); return -1; }
     int core = free_core();
     if (core < 0) {
         cmd_out(c, reserved_cores() ? "every core kept free for virtual machines runs one already: stop one first"
                                     : "no core is kept free for virtual machines: Control Panel > Hardware & Power > Processor (cpu set reserve=1), then restart");
-        return;
+        return -1;
     }
-    if (!V->tiny && !V->cfg.kernel[0]) { cmd_out(c, "no kernel set: vm set NAME kernel=PATH [initrd=PATH] [cmdline=...]"); return; }
+    if (!V->tiny && !V->cfg.kernel[0]) { cmd_out(c, "no kernel set: vm set NAME kernel=PATH [initrd=PATH] [cmdline=...]"); return -1; }
     V->stop = 0; V->why[0] = 0; V->core = core;
     V->exits = V->n_io = V->n_msr = V->n_cpuid = V->n_hlt = V->n_intr = V->n_vintr = V->n_cr0 = V->n_inj = V->n_gp = V->n_pit = V->n_waits = V->n_npf = 0;
     V->n_blk = V->n_blk_err = V->n_txf = V->n_rxf = V->n_rxdrop = V->n_txdrop = 0;
     V->n_unk = V->n_unkmsr = V->n_mmio = 0;
     V->t_start = 0;
     for (int i = 0; i < 2; i++) { V->uart[i].in_r = V->uart[i].in_w = 0; }
+    V->ag_n = 0;
     vm_uart_put(&V->uart[0], '\n');                      // (a fresh line in the console for the new start)
     V->uart[1].out_n = 0;                                // the agent's channel starts empty (no answer of a start before)
+    V->starts++;                                         // (so its readers know: `start=` of vm agent)
     V->starting = 1;
     char tn[TASK_NAME_MAX];
     ksnprintf(tn, sizeof(tn), "vm-%s", V->name);
     V->task = task_spawn_kernel(tn, vm_task, V);
-    if (!V->task) { V->starting = 0; cmd_out(c, "cannot start its task"); return; }
+    if (!V->task) { V->starting = 0; cmd_out(c, "cannot start its task"); return -1; }
     ksnprintf(b, sizeof(b), "starting '%s' on core %d", V->name, core);
     cmd_out(c, b);
+    return 0;
 }
 
 // the VM's folder and the files in it (its disks, vm.cfg, what was put there)
@@ -1425,7 +1640,7 @@ static void remove_files(const vm_t *V) {
 }
 
 void vm_cmd(cmd_ctx_t *c, int argc, char **argv) {
-    char b[200];
+    char b[200], w[USER_NAME_MAX + 16];                  // (w: who, for the log lines of the changes)
     if (!users_caller_is_admin()) { cmd_out(c, DENIED); return; }
     const char *sub = argc > 1 ? argv[1] : "list";
     if (!strcmp(sub, "probe")) { probe(c); return; }
@@ -1459,8 +1674,9 @@ void vm_cmd(cmd_ctx_t *c, int argc, char **argv) {
         vm_t *V = slot_new(argv[2]);
         if (!V) { ksnprintf(b, sizeof(b), "at most %d virtual machines", VM_MAX); cmd_out(c, b); return; }
         cfg_defaults(&V->cfg);
+        new_mac(V);
         uint32_t dmib = 0;
-        for (int i = 3; i < argc; i++) {
+        for (int i = 3; i < argc; i++) {                 // (every setting, before anything is made)
             const char *e = apply(c, V, argv[i], &dmib);
             if (e) { cmd_out(c, e); slot_free(V); return; }
         }
@@ -1470,6 +1686,7 @@ void vm_cmd(cmd_ctx_t *c, int argc, char **argv) {
         int r = vfs_mkdir_p(dir);
         cred_leave(old);
         if (r < 0 || cfg_save(V) < 0) { cmd_out(c, "cannot write its folder on C:"); slot_free(V); return; }
+        kprintf("[vm] %s created '%s' (%u MiB)\n", who(w, sizeof(w)), V->name, V->cfg.mem);
         ksnprintf(b, sizeof(b), "created '%s': C:\\system\\vms\\%s\\vm.cfg", V->name, V->name);
         cmd_out(c, b);
         if (dmib) {
@@ -1502,32 +1719,35 @@ void vm_cmd(cmd_ctx_t *c, int argc, char **argv) {
     vm_t *V = find(argv[2]);
     if (!V) { ksnprintf(b, sizeof(b), "no virtual machine called '%s' (vm list)", argv[2]); cmd_out(c, b); return; }
     if (!strcmp(sub, "show")) { show(c, V, ""); return; }
-    if (!strcmp(sub, "start")) { start(c, V); return; }
+    if (!strcmp(sub, "start")) {
+        if (start(c, V) == 0 && !V->tiny) kprintf("[vm] %s started '%s'\n", who(w, sizeof(w)), V->name);
+        return;
+    }
     if (!strcmp(sub, "shutdown")) {                      // Container Manager's VM: a clean power-off by its agent
         if (!V->running) { cmd_out(c, "it is not running"); return; }
-        cmd_out(c, ct_poweroff(V) ? "shutting down: it stops by itself within a minute"
-                                  : "only Container Manager's VM can be shut down this way: stop it (vm stop NAME) or shut it down from its console");
+        int ok = ct_poweroff(V);
+        if (ok) kprintf("[vm] %s asked '%s' to shut down\n", who(w, sizeof(w)), V->name);
+        cmd_out(c, ok ? "shutting down: it stops by itself within a minute"
+                      : "only Container Manager's VM can be shut down this way: stop it (vm stop NAME) or shut it down from its console");
         return;
     }
     if (!strcmp(sub, "stop")) {
         if (!V->running && !V->starting) { cmd_out(c, "it is not running"); return; }
+        if (!V->tiny) kprintf("[vm] %s stopped '%s' (like pulling the plug)\n", who(w, sizeof(w)), V->name);
         vm_stop_why(V, "stopped by an Administrator (like pulling the plug)");
         smp_kick(V->core);
         for (int t = 0; t < 300 && (V->running || V->starting); t++) task_sleep_ms(10);
         cmd_out(c, V->running || V->starting ? "stopping" : "stopped");
         return;
     }
-    if (!strcmp(sub, "console") || !strcmp(sub, "agent")) { read_out(c, &V->uart[sub[0] == 'a'], argc > 3 ? num(argv[3]) : 0); return; }
+    if (!strcmp(sub, "console") || !strcmp(sub, "agent")) { read_out(c, V, &V->uart[sub[0] == 'a'], argc > 3 ? num(argv[3]) : 0); return; }
     if (!strcmp(sub, "type") || !strcmp(sub, "agenttype")) {       // exact bytes, as hex (the web admin's console)
         if (argc < 4) { cmd_out(c, "usage: vm type NAME HEX"); return; }
         if (!V->running) { cmd_out(c, "it is not running"); return; }
-        vm_uart_t *u = &V->uart[sub[0] == 'a'];
         int n = 0;
         for (const char *x = argv[3]; x[0] && x[1]; x += 2) {
-            int hi = x[0] <= '9' ? x[0] - '0' : (x[0] | 32) - 'a' + 10, lo = x[1] <= '9' ? x[1] - '0' : (x[1] | 32) - 'a' + 10;
-            if (hi < 0 || hi > 15 || lo < 0 || lo > 15 || u->in_w - u->in_r >= VM_IN - 1) break;
-            u->in[u->in_w % VM_IN] = (char)(hi * 16 + lo);
-            __atomic_add_fetch(&u->in_w, 1, __ATOMIC_RELEASE);
+            int hi = hexv(x[0]), lo = hexv(x[1]);
+            if (hi < 0 || lo < 0 || typed(V, sub[0] == 'a', (char)(hi * 16 + lo)) < 0) break;
             n++;
         }
         smp_kick(V->core);
@@ -1538,7 +1758,7 @@ void vm_cmd(cmd_ctx_t *c, int argc, char **argv) {
     if (!strcmp(sub, "send") || !strcmp(sub, "agentsend")) {
         if (argc < 4) { cmd_out(c, "usage: vm send NAME TEXT"); return; }
         if (!V->running) { cmd_out(c, "it is not running"); return; }
-        type_in(V, &V->uart[sub[0] == 'a'], argc, argv, 3);
+        type_in(V, sub[0] == 'a', argc, argv, 3);
         cmd_out(c, "sent");
         return;
     }
@@ -1566,15 +1786,20 @@ void vm_cmd(cmd_ctx_t *c, int argc, char **argv) {
     }
     // what follows changes a stopped VM
     if (V->running || V->starting) { cmd_out(c, "stop it first (vm stop NAME)"); return; }
-    if (g_filling && !strcmp(g_fill_vm, V->name)) { cmd_out(c, "its disk is being made: wait (vm list)"); return; }
+    if (g_filling && !strcmp(g_fill_vm, V->name)) { cmd_out(c, "its disk is being made: wait until that is done (vm list)"); return; }
     if (!strcmp(sub, "set")) {
         if (V->tiny) { cmd_out(c, "the test guest has no settings"); return; }
         vm_cfg_t keep = V->cfg;
+        int o = 0;
         for (int i = 3; i < argc; i++) {
             const char *e = apply(c, V, argv[i], 0);
             if (e) { V->cfg = keep; cmd_out(c, e); return; }
+            int kl = (int)(strchr(argv[i], '=') - argv[i]);   // (the names of the settings for the log, not their values)
+            if (o + kl + 2 < (int)sizeof(b)) { b[o++] = ' '; memcpy(b + o, argv[i], (size_t)kl); o += kl; b[o] = 0; }
         }
-        cmd_out(c, cfg_save(V) < 0 ? "could not save C:\\system\\vms\\...\\vm.cfg" : "saved");
+        if (cfg_save(V) < 0) { cmd_out(c, "could not save C:\\system\\vms\\...\\vm.cfg"); return; }
+        kprintf("[vm] %s changed '%s':%s\n", who(w, sizeof(w)), V->name, o ? b : " nothing");
+        cmd_out(c, "saved");
         return;
     }
     if (!strcmp(sub, "disk")) {
@@ -1582,22 +1807,23 @@ void vm_cmd(cmd_ctx_t *c, int argc, char **argv) {
             int k = -1;
             for (int i = 0; i < VM_DISKS && k < 0; i++) if (!V->cfg.disk[i][0]) k = i;
             if (k < 0) { cmd_out(c, "it has 3 disks already"); return; }
-            const char *e = disk_new(V, k, (uint32_t)num(argv[4]));
-            if (e) cmd_out(c, e);
-            else { ksnprintf(b, sizeof(b), "making disk %d (%s MiB) in the background", k + 1, argv[4]); cmd_out(c, b); }
+            uint32_t mib = (uint32_t)num(argv[4]);
+            const char *e = disk_new(V, k, mib);
+            if (e) { cmd_out(c, e); return; }
+            kprintf("[vm] %s added disk %d (%u MiB) to '%s'\n", who(w, sizeof(w)), k + 1, mib, V->name);
+            ksnprintf(b, sizeof(b), "making disk %d (%u MiB) in the background", k + 1, mib); cmd_out(c, b);
             return;
         }
         if (argc >= 5 && !strcmp(argv[3], "remove")) {
             int k = (int)num(argv[4]) - 1;
             if (k < 0 || k >= VM_DISKS || !V->cfg.disk[k][0]) { cmd_out(c, "no such disk"); return; }
-            char dir[VFS_PATH_MAX];
-            vm_dir(V->name, 0, dir, sizeof(dir));
-            size_t dl = strlen(dir);
             // a disk file of its own folder goes; one elsewhere is only let go
-            int own = !strncmp(V->cfg.disk[k], dir, dl) && V->cfg.disk[k][dl] == '/';
+            int own = own_file(V->name, V->cfg.disk[k]);
             if (own) { uint32_t old = cred_enter_system(); vfs_unlink(V->cfg.disk[k]); cred_leave(old); }
             V->cfg.disk[k][0] = 0;
+            V->cfg.disk_opt[k] = 0;
             cfg_save(V);
+            kprintf("[vm] %s removed disk %d of '%s' (%s)\n", who(w, sizeof(w)), k + 1, V->name, own ? "its file deleted" : "its file kept");
             cmd_out(c, own ? "disk removed and its file deleted" : "disk removed (its file stays where it is)");
             return;
         }
@@ -1605,7 +1831,7 @@ void vm_cmd(cmd_ctx_t *c, int argc, char **argv) {
         return;
     }
     if (!strcmp(sub, "delete")) {
-        if (!V->tiny) remove_files(V);
+        if (!V->tiny) { remove_files(V); kprintf("[vm] %s deleted '%s' and its folder\n", who(w, sizeof(w)), V->name); }
         ksnprintf(b, sizeof(b), "deleted '%s'%s", V->name, V->tiny ? "" : " and its folder C:\\system\\vms\\NAME");
         slot_free(V);
         cmd_out(c, b);
@@ -1629,6 +1855,7 @@ static void boot_task(void *arg) {
         vm_t *V = slot_new(de->name);
         if (!V) { kprintf("[vm] more than %d virtual machines in C:\\system\\vms: '%s' left out\n", VM_MAX, de->name); continue; }
         V->cfg = cf;
+        if (cf.has_mac) memcpy(V->mac, cf.mac, 6);
     }
     cred_leave(old);
     kfree(de);
@@ -1662,8 +1889,7 @@ uint64_t vm_ram_frames(void) {
 static int ct_poweroff(vm_t *V) {
     if (!V->running || strcmp(V->name, CT_NAME)) return 0;
     static const char req[] = "1 poweroff\n";
-    vm_uart_t *u = &V->uart[1];
-    for (const char *q = req; *q; q++) { u->in[u->in_w % VM_IN] = *q; __atomic_add_fetch(&u->in_w, 1, __ATOMIC_RELEASE); }
+    for (const char *q = req; *q; q++) in_put(&V->uart[1], *q);
     smp_kick(V->core);
     return 1;
 }

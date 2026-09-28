@@ -115,11 +115,11 @@ static int si_event(window_t *w, wm_msg_t *m) {
                 case 5: {
                     fs_file_t *files[FS_MAX_FILES];
                     int n = fs_list(files, FS_MAX_FILES);
-                    if (ata_present()) {
-                        ksnprintf(buf, sizeof(buf), "Drive 0:   %s", ata_model());
+                    if (sysdisk_present()) {
+                        ksnprintf(buf, sizeof(buf), "Drive 0:   %s", sysdisk_model());
                         gfx_text(cx + 24, yy, buf, COL_BLACK, COL_LIGHT_GRAY, 1); yy += 14;
                         ksnprintf(buf, sizeof(buf), "Geometry:  %u sectors (%u MiB)",
-                                  ata_total_sectors(), ata_total_sectors() / 2048);
+                                  sysdisk_total_sectors(), sysdisk_total_sectors() / 2048);
                         gfx_text(cx + 24, yy, buf, COL_BLACK, COL_LIGHT_GRAY, 1); yy += 14;
                     } else {
                         gfx_text(cx + 24, yy, "Drive 0:   <none>", COL_BLACK, COL_LIGHT_GRAY, 1); yy += 14;

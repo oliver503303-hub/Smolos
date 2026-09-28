@@ -88,6 +88,44 @@ static void cmd_json(session_t *s, bb_t *b, const char *cmd) {
     }
 }
 
+// v5.7: one line of `volume list` as an object: its key=value pairs after
+// the first word; label= and model= (names with spaces) run to the line's end
+static void line_obj(bb_t *b, const char *p, size_t len) {
+    const char *e = p + len, *q = memchr(p, ' ', len);
+    bb_str(b, "{");
+    while (q && ++q < e) {
+        const char *eq = memchr(q, '=', (size_t)(e - q));
+        if (!eq || eq - q >= 32) break;
+        char k[32], v[200];
+        memcpy(k, q, (size_t)(eq - q)); k[eq - q] = 0;
+        const char *vs = eq + 1, *ve = (!strcmp(k, "label") || !strcmp(k, "model")) ? e : memchr(vs, ' ', (size_t)(e - vs));
+        if (!ve) ve = e;
+        size_t vl = (size_t)(ve - vs) < sizeof(v) ? (size_t)(ve - vs) : sizeof(v) - 1;
+        memcpy(v, vs, vl); v[vl] = 0;
+        bb_json_kv(b, k, v);
+        q = ve < e ? ve : 0;
+    }
+    bb_json_end(b, '}');
+}
+// v5.7: Storage Manager's volumes and disks: {"volumes":[...],"disks":[...]}
+static void vol_json(session_t *s, bb_t *b) {
+    static char out[8192];
+    sh(s, "volume list", out, sizeof(out));
+    for (int pass = 0; pass < 2; pass++) {
+        bb_str(b, pass ? ",\"disks\":[" : "{\"volumes\":[");
+        for (const char *p = out; *p; ) {
+            const char *nl = strchr(p, '\n');
+            size_t len = nl ? (size_t)(nl - p) : strlen(p);
+            if (len && p[len - 1] == '\r') len--;
+            if (pass ? !strncmp(p, "disk ", 5) : (!strncmp(p, "vol", 3) && p[3] >= '0' && p[3] <= '9')) { line_obj(b, p, len); bb_str(b, ","); }
+            if (!nl) break;
+            p = nl + 1;
+        }
+        bb_json_end(b, ']');
+    }
+    bb_str(b, "}");
+}
+
 // ---------------------------------------------------------------- GET /webapi/settings
 void api_settings_get(conn_t *c, session_t *s) {
     static const char *const ssh_keys[] = { "port", "password_login", "max_sessions", 0 };
@@ -104,6 +142,8 @@ void api_settings_get(conn_t *c, session_t *s) {
     bb_str(&b, "\"net\":{"); cmd_json(s, &b, "net config"); bb_json_end(&b, '}'); bb_str(&b, ",");
     bb_str(&b, "\"services\":{"); cmd_json(s, &b, "services config"); bb_json_end(&b, '}'); bb_str(&b, ",");
     bb_str(&b, "\"disk\":{"); cmd_json(s, &b, "disk"); bb_json_end(&b, '}'); bb_str(&b, ",");   // v5.5: Storage Manager
+    bb_str(&b, "\"vol\":"); vol_json(s, &b); bb_str(&b, ",");                                   // v5.7: the volumes and disks
+    bb_str(&b, "\"cache\":{"); cmd_json(s, &b, "cache config"); bb_json_end(&b, '}'); bb_str(&b, ",");   // v5.7: the write cache
     bb_str(&b, "\"cpu\":{"); cmd_json(s, &b, "cpu config"); bb_json_end(&b, '}'); bb_str(&b, ",");   // v5.6 Phase 5: Processor
     bb_str(&b, "\"ssh\":{"); cfg_json(s, &b, SSH_CFG, ssh_keys); bb_json_end(&b, '}'); bb_str(&b, ",");
     bb_str(&b, "\"smb\":{"); cfg_json(s, &b, SMB_CFG, smb_keys); bb_json_end(&b, '}'); bb_str(&b, ",");
@@ -205,12 +245,60 @@ void api_settings_set(conn_t *c, session_t *s) {
         return;
     }
     if (!strcmp(sec, "disk")) {
-        // v5.5: Storage Manager's "Expand C:" (done at the next start: vfs_grow.c)
+        // v5.5: Storage Manager's "Expand C:" (done at the next start: vfs_grow.c);
+        // v5.7: "Convert C: to exFAT" (the same way)
         char op[16];
-        if (form_get(body, "op", op, sizeof(op)) != 1 || (strcmp(op, "grow") && strcmp(op, "cancel"))) { resp_err(c, 400, "op: grow or cancel"); return; }
-        sh(s, !strcmp(op, "grow") ? "disk grow" : "disk grow off", out, sizeof(out));
-        if (!strstr(out, "at the next restart") && !strstr(out, "will not be grown")) { resp_err(c, denied(out) ? 403 : 409, out); return; }
-        wa_log("'%s' %s", s->user, !strcmp(op, "grow") ? "asked to expand C: at the next restart" : "cancelled expanding C:");
+        if (form_get(body, "op", op, sizeof(op)) != 1 || (strcmp(op, "grow") && strcmp(op, "cancel") && strcmp(op, "convert") && strcmp(op, "unconvert"))) {
+            resp_err(c, 400, "op: grow, cancel, convert or unconvert"); return;
+        }
+        int conv = !strcmp(op, "convert") || !strcmp(op, "unconvert");
+        sh(s, !strcmp(op, "grow") ? "disk grow" : !strcmp(op, "cancel") ? "disk grow off" : !strcmp(op, "convert") ? "disk convert" : "disk convert off",
+           out, sizeof(out));
+        if (!strstr(out, "at the next restart") && !strstr(out, "will not be grown") && !strstr(out, "will not be converted")) {
+            resp_err(c, denied(out) ? 403 : 409, out); return;
+        }
+        wa_log("'%s' %s", s->user, !strcmp(op, "grow") ? "asked to expand C: at the next restart" : !strcmp(op, "cancel") ? "cancelled expanding C:"
+               : conv && op[0] == 'c' ? "asked to make C: exFAT at the next restart" : "cancelled making C: exFAT");
+        done(c, out);
+        return;
+    }
+    if (!strcmp(sec, "volume")) {
+        // v5.7: Storage Manager's other disks and volumes (the volume command, srv_vol.c)
+        char op[16], disk[16] = "", name[16] = "", nn[16] = "", fs[8] = "", rep[4] = "";
+        form_get(body, "op", op, sizeof(op));
+        form_get(body, "disk", disk, sizeof(disk));
+        form_get(body, "name", name, sizeof(name));
+        form_get(body, "new", nn, sizeof(nn));
+        form_get(body, "fs", fs, sizeof(fs));
+        form_get(body, "repair", rep, sizeof(rep));
+        const char *fields[3] = { disk, !strcmp(name, "C:") ? "C" : name, nn };
+        for (int i = 0; i < 3; i++)
+            for (const char *p = fields[i]; *p; p++)
+                if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '-' || *p == '_')) {
+                    resp_err(c, 400, "A volume's name: 1 to 11 letters, digits, - or _."); return;
+                }
+        const char *good;
+        if (!strcmp(op, "create") && disk[0] && name[0]) { snprintf(cmd, sizeof(cmd), "volume create %s %s %s", disk, name, strcmp(fs, "fat32") ? "exfat" : "fat32"); good = "made:"; }
+        else if (!strcmp(op, "eject") && name[0]) { snprintf(cmd, sizeof(cmd), "volume eject %s", name); good = "ejected"; }
+        else if (!strcmp(op, "mount") && disk[0]) { snprintf(cmd, sizeof(cmd), "volume mount %s", disk); good = "mounted"; }
+        else if (!strcmp(op, "rename") && name[0] && nn[0]) { snprintf(cmd, sizeof(cmd), "volume rename %s %s", name, nn); good = "renamed"; }
+        else if (!strcmp(op, "check") && name[0]) { snprintf(cmd, sizeof(cmd), "volume check %s%s", name, rep[0] == '1' ? " repair" : ""); good = ""; }
+        else if (!strcmp(op, "erase") && disk[0]) { snprintf(cmd, sizeof(cmd), "volume erase %s", disk); good = "erased"; }
+        else { resp_err(c, 400, "op: create (disk, name, fs), eject (name), mount (disk), rename (name, new), check (name), erase (disk)"); return; }
+        sh(s, cmd, out, sizeof(out));
+        if (strncmp(out, good, strlen(good)) || strstr(out, "access is denied")) { resp_err(c, strstr(out, "access is denied") ? 403 : 409, out); return; }
+        wa_log("'%s' in Storage Manager: %s", s->user, cmd);
+        done(c, out);
+        return;
+    }
+    if (!strcmp(sec, "cache")) {
+        // v5.7: the write cache on or off (the cache command, srv_mem.c)
+        form_get(body, "write", v, sizeof(v));
+        if (strcmp(v, "on") && strcmp(v, "off")) { resp_err(c, 400, "write: on or off"); return; }
+        snprintf(cmd, sizeof(cmd), "cache write %s", v);
+        sh(s, cmd, out, sizeof(out));
+        if (strncmp(out, "write cache:", 12)) { resp_err(c, denied(out) ? 403 : 409, out); return; }
+        wa_log("'%s' turned the write cache %s", s->user, v);
         done(c, out);
         return;
     }

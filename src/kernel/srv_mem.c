@@ -8,6 +8,8 @@
 //                   and C:'s free space (the default) ...
 //   swap=off        ... none ...
 //   swap=N          ... or N MiB
+//   wcache=on       v5.7: exFAT volumes' writes wait in the cache (the default) ...
+//   wcache=off      ... or go to the disk at once
 // Terminal: `mem` (where the memory is), `cache` (what the disk cache
 // holds and how often it helped), `cache drop` (Administrators: forget it
 // all), `swap` (the swap file), `swap tamper PID` (a test, Administrators).
@@ -77,6 +79,12 @@ void mem_apply_config(void) {
             kprintf("[cache] memory.cfg: cache=%s is not on, off or a number of MiB: left as it was\n", v);
         }
     }
+    // v5.7: the cache holds writes (exFAT volumes) unless wcache=off
+    if (cfg_value(buf, "wcache", v, sizeof(v))) {
+        if (!strcmp(v, "off")) { bcache_set_writeback(0); kprintf("[cache] memory.cfg: writes go to the disk at once (wcache=off)\n"); }
+        else if (!strcmp(v, "on")) bcache_set_writeback(1);
+        else kprintf("[cache] memory.cfg: wcache=%s is not on or off: left on\n", v);
+    }
     extern void swap_set_config(int mib);
     if (cfg_value(buf, "swap", v, sizeof(v))) {
         if (!strcmp(v, "off")) swap_set_config(0);
@@ -88,6 +96,34 @@ void mem_apply_config(void) {
 
 static unsigned long kib(uint64_t frames) { return (unsigned long)(frames * 4); }
 
+// v5.7: key=value into C:\system\memory.cfg (that line replaced, or added;
+// the others kept): 0, or -1
+static int mem_cfg_set(const char *key, const char *val) {
+    char *in = (char *)kmalloc(1024), *out = (char *)kmalloc(1100);
+    if (!in || !out) { kfree(in); kfree(out); return -1; }
+    uint32_t old = cred_enter_system();
+    int64_t n = vfs_read_file("/system/memory.cfg", in, 1023);
+    if (n < 0) n = 0;
+    in[n] = 0;
+    int kl = (int)strlen(key), o = 0, done = 0;
+    for (const char *p = in; *p; ) {
+        const char *e = p;
+        while (*e && *e != '\n') e++;
+        int len = (int)(e - p);
+        if (len > kl && !strncmp(p, key, kl) && p[kl] == '=') {
+            if (!done) o += ksnprintf(out + o, 1100 - o, "%s=%s\n", key, val);
+            done = 1;
+        } else if (len && o + len + 1 < 1100) { memcpy(out + o, p, len); o += len; out[o++] = '\n'; }
+        p = *e ? e + 1 : e;
+    }
+    if (!done && o < 1100) o += ksnprintf(out + o, 1100 - o, "%s=%s\n", key, val);
+    int r = vfs_write_file("/system/memory.cfg", out, (uint64_t)o) < 0 ? -1 : 0;
+    cred_leave(old);
+    kfree(in);
+    kfree(out);
+    return r;
+}
+
 void mem_cache_cmd(cmd_ctx_t *c, int argc, char **argv) {
     char b[200];
     if (argc >= 2 && !strcmp(argv[1], "drop")) {
@@ -98,10 +134,35 @@ void mem_cache_cmd(cmd_ctx_t *c, int argc, char **argv) {
         cmd_out(c, b);
         return;
     }
-    if (argc >= 2) { cmd_out(c, "usage: cache [drop]"); return; }
+    // v5.7: `cache write on|off`: exFAT volumes' writes wait in the cache or
+    // go to the disk at once, from now on and after restarts (memory.cfg)
+    if (argc >= 3 && !strcmp(argv[1], "write") && (!strcmp(argv[2], "on") || !strcmp(argv[2], "off"))) {
+        if (!users_caller_is_admin()) { cmd_out(c, DENIED); return; }
+        int on = !strcmp(argv[2], "on");
+        extern int vfs_vol_lock(void);
+        extern void vfs_vol_unlock(void);
+        vfs_vol_lock();                                   // (off: what is held goes to the disk first, under the file lock)
+        bcache_set_writeback(on);
+        vfs_vol_unlock();
+        if (mem_cfg_set("wcache", on ? "on" : "off") < 0) { cmd_out(c, "the setting is on now, but C:\\system\\memory.cfg could not be written"); return; }
+        kprintf("[cache] an Administrator turned the write cache %s\n", on ? "on" : "off");
+        cmd_out(c, on ? "write cache: on (exFAT volumes' writes wait in memory, at most 5 seconds)" : "write cache: off (writes go to the disk at once)");
+        return;
+    }
     bcache_stats_t s;
     bcache_stats(&s);
-    if (!s.on) { cmd_out(c, ata_present() ? "disk cache: off" : "disk cache: off (no IDE disk)"); return; }
+    if (argc >= 2 && !strcmp(argv[1], "config")) {        // v5.7: for Storage Manager (key=value)
+        ksnprintf(b, sizeof(b), "on=%d", s.on); cmd_out(c, b);
+        ksnprintf(b, sizeof(b), "write=%s", s.wb_on ? "on" : "off"); cmd_out(c, b);
+        ksnprintf(b, sizeof(b), "bytes=%lu", (unsigned long)(s.frames * 4096)); cmd_out(c, b);
+        ksnprintf(b, sizeof(b), "max_bytes=%lu", (unsigned long)(s.max_frames * 4096)); cmd_out(c, b);
+        ksnprintf(b, sizeof(b), "held_bytes=%lu", (unsigned long)(s.dirty_secs * 512)); cmd_out(c, b);
+        ksnprintf(b, sizeof(b), "hit_percent=%lu", (unsigned long)(s.hit_secs + s.miss_secs ? s.hit_secs * 100 / (s.hit_secs + s.miss_secs) : 0));
+        cmd_out(c, b);
+        return;
+    }
+    if (argc >= 2) { cmd_out(c, "usage: cache [drop | write on|off | config]"); return; }
+    if (!s.on) { cmd_out(c, sysdisk_present() ? "disk cache: off" : "disk cache: off (no disk)"); return; }
     ksnprintf(b, sizeof(b), "disk cache: %lu KiB (at most %lu MiB; it grows only while more than %lu MiB of memory is free)",
               kib(s.frames), (unsigned long)(s.max_frames >> 8), (unsigned long)(s.floor_frames >> 8));
     cmd_out(c, b);
@@ -112,6 +173,14 @@ void mem_cache_cmd(cmd_ctx_t *c, int argc, char **argv) {
     cmd_out(c, b);
     ksnprintf(b, sizeof(b), "  blocks given back for memory: %lu; forgotten (written around the cache): %lu",
               (unsigned long)s.evictions, (unsigned long)s.forgets);
+    cmd_out(c, b);
+    // v5.7: write-back (exFAT volumes)
+    if (s.wb_on)
+        ksnprintf(b, sizeof(b), "  writes held for the disk (exFAT volumes): %lu KiB now; %lu KiB written into the cache, %lu KiB to the disk in %lu rounds, %lu failed",
+                  (unsigned long)(s.dirty_secs / 2), (unsigned long)(s.wb_secs / 2), (unsigned long)(s.flushed_secs / 2),
+                  (unsigned long)s.rounds, (unsigned long)s.flush_errors);
+    else
+        ksnprintf(b, sizeof(b), "  writes go to the disk at once (memory.cfg wcache=off)");
     cmd_out(c, b);
 }
 

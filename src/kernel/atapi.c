@@ -73,7 +73,15 @@ void atapi_init(void) {
     if (!g_present) kprintf("[atapi] no CD-ROM drive found\n");
 }
 
+#ifdef SERVER_BUILD
+// v5.7: a machine without IDE ports (q35) has its CD drive on the SATA
+// adapter (srv_ahci.c): that one then, for the pack on the installer CD
+int ahci_cd_present(void);
+int ahci_cd_read(uint32_t lba, uint32_t count, void *buf);
+int atapi_present(void) { return g_present || ahci_cd_present(); }
+#else
 int atapi_present(void) { return g_present; }
+#endif
 
 static int read_one(uint32_t lba, uint8_t *buf) {
     uint16_t io = g_dev.io, ctl = g_dev.ctl;
@@ -100,6 +108,9 @@ static int read_one(uint32_t lba, uint8_t *buf) {
 }
 
 int atapi_read(uint32_t lba, uint32_t count, void *buf) {
+#ifdef SERVER_BUILD
+    if (!g_present && buf) return ahci_cd_read(lba, count, buf);
+#endif
     if (!g_present || !buf) return -1;
     uint8_t *p = (uint8_t *)buf;
     if (g_dev.io == 0x1F0) ata_lock_external();

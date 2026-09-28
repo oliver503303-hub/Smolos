@@ -26,8 +26,9 @@ serial port (Proxmox's default) and checks the web admin answers. The
 next two install an update file through the web admin (with a kernel
 whose boot banner says "BUILD") and start it. The next three install
 the server from its CD onto an empty disk and start it (the last time
-with the CD left in). The last runs it on a q35 machine, which has no
-IDE disk: C: is in memory, and the VM screen and the setup page say so.
+with the CD left in). The last runs it with its disk on VirtIO Block,
+which SmolOS does not drive (v5.7 drives IDE and SATA): C: is in memory,
+and the VM screen and the setup page say so.
 
 With "desktop" the image is the Desktop Edition's (build/smolos.img):
 the guest agent (on and off) and the power button as above, then an
@@ -759,21 +760,22 @@ def iso_install_boot(img, out):
 
 
 def nodisk_boot(img, out):
-    """no IDE disk: C: is in memory. A q35 machine puts its disks on AHCI,
-    which SmolOS does not drive (as with SCSI and VirtIO disks): the
-    programs come from the disk too, so only the VM screen can warn (and
-    the log). Started from the CD without installing and without a disk,
-    the programs come from the CD: the setup page must warn as well"""
+    """no disk SmolOS can drive: C: is in memory. v5.7 drives IDE and SATA
+    (q35's disks too); a VirtIO Block disk (like SCSI) it does not: the
+    BIOS starts from it, then the kernel finds no disk. The programs come
+    from the disk too, so only the VM screen can warn (and the log).
+    Started from the CD without installing and without a disk, the programs
+    come from the CD: the setup page must warn as well"""
     import glob, shutil, subprocess, urllib.request
     import qemu_drive
     top = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     nimg = os.path.join(out, 'nodisk.img')
     shutil.copy(img, nimg)
-    vm = VM(nimg, os.path.join(out, 'nodisk'), extra=['-machine', 'q35'])
+    vm = VM(None, os.path.join(out, 'nodisk'), extra=['-drive', 'format=raw,file=%s,if=virtio' % nimg])
     vm.start()
     try:
-        vm.wait_serial('[console] no IDE disk: C: is in memory', 120)
-        ok('[vfs] no FAT32 volume: C: is a RAM disk' in vm.serial(), 'q35: no IDE disk, C: is a RAM disk; the screen warns (log line)', vm.serial()[-500:])
+        vm.wait_serial('[console] no disk: C: is in memory', 120)
+        ok('[vfs] no FAT32 or exFAT volume: C: is a RAM disk' in vm.serial(), 'a VirtIO Block disk: no disk found, C: is a RAM disk; the screen warns (log line)', vm.serial()[-500:])
         time.sleep(2)
         vm.shot('nodisk-vm-screen')
     finally:

@@ -954,8 +954,22 @@ const vmKV = out => { const o = {}; String(out || '').split('\n').forEach(l => {
 // the text of `vm console` / `vm agent`: its text= lines joined, \n and \\ undone
 const vmText = out => String(out || '').split('\n').filter(l => l.startsWith('text=')).map(l => l.slice(5)).join('')
   .replace(/\\(n|\\)/g, (m, c) => c === 'n' ? '\n' : '\\');
-const vmArg = (k, v) => { const t = k + '=' + String(v == null ? '' : v).replace(/"/g, ''); return /\s/.test(t) || !v ? '"' + t + '"' : t; };
-async function vmsh(line) { return (await api('shell', { line, cwd: '/' })).out || ''; }
+// key=value as one word of the command: its words are split at spaces and
+// "..." groups them, with no way to put a " inside: a value may hold a
+// space or a ", not both (refused rather than changed)
+function vmArg(k, v) {
+  const t = k + '=' + String(v == null ? '' : v);
+  if (/[\x00-\x1f\x7f-\x9f]/.test(t)) throw new Error(`${k}: no control characters (a tab, a line break).`);
+  if (!/\s/.test(t)) return t;
+  if (t.includes('"')) throw new Error(`${k}: a value with a space cannot also hold a double quote (").`);
+  return '"' + t + '"';
+}
+async function vmsh(line) {
+  if (new TextEncoder().encode(line).length > 500) throw new Error('That is too long for one command (500 characters): use shorter paths or text.');
+  return (await api('shell', { line, cwd: '/' })).out || '';
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const vmName = s => /^[a-z0-9][a-z0-9-]{0,23}$/.test(s) && s !== 'tiny' && s !== 'containers';
 function vmList(kv) {
   const list = [];
   for (let i = 0; i < (+kv.vms || 0); i++) {
@@ -965,12 +979,12 @@ function vmList(kv) {
   }
   return list;
 }
-// the last line of an answer as a toast, red when it says something went wrong
-function vmSay(out, fallback) {
-  const last = String(out || '').trim().split('\n').pop() || fallback || 'Done.';
-  const bad = /^(Access is denied|no |cannot|not enough|usage|unknown|at most|every core|virtual machines cannot|stop it first|its disk|another disk|a disk is|it runs already|it is not running|mem:|that is not|use key|a virtual machine of that name|it has 3|could not)/i.test(last) || /: no such file$/.test(last);
-  toast(last.charAt(0).toUpperCase() + last.slice(1), bad);
-  return !bad;
+// an answer as a toast: fine only when `ok` (what the server says when it
+// did it) matches; anything else is an error in the server's own words
+function vmSay(out, ok) {
+  const good = ok.test(out), last = String(out || '').trim().split('\n').pop() || 'No answer.';
+  toast(last.charAt(0).toUpperCase() + last.slice(1), !good);
+  return good;
 }
 const VM_STATE = { running: ['.green', 'Running'], starting: ['.orange', 'Starting'], stopped: ['', 'Stopped'], 'making-disk': ['.orange', 'Making its disk'] };
 function vmPath(p) { return String(p || '').trim(); }
@@ -988,7 +1002,7 @@ APPS.vmstation = {
       busy = false;
       draw();
     };
-    const run = async (line, fallback) => { let ok = false; try { ok = vmSay(await vmsh(line), fallback); } catch (e) { toast(e.message, true); } load(); return ok; };
+    const run = async (line, ok) => { let good = false; try { good = vmSay(await vmsh(line), ok); } catch (e) { toast(e.message, true); } load(); return good; };
     const create = async () => {
       const v = await formDialog('New virtual machine', [
         { name: 'name', label: 'Name', hint: '1 to 24 of a-z, 0-9 and -' },
@@ -1000,9 +1014,20 @@ APPS.vmstation = {
         { name: 'net', label: 'Network: bridged to the server\'s network card', type: 'checkbox', value: true },
       ], 'Create', 'A virtual machine runs a 64-bit Linux kernel on a core kept free for it. It has a serial console, up to three disks and a network card.');
       if (!v) return;
-      const name = v.name.trim().toLowerCase();
-      if (!(await run(`vm create ${name} mem=${+v.mem || 512} disk=${+v.disk || 0} net=${v.net === '1' ? 'on' : 'off'}`))) return;
-      for (const k of ['kernel', 'initrd', 'cmdline']) if (vmPath(v[k])) await run(`vm set ${name} ${vmArg(k, vmPath(v[k]))}`);
+      const name = v.name.trim().toLowerCase(), disk = Math.max(0, +v.disk || 0);
+      if (!vmName(name)) {
+        toast(/^(tiny|containers)$/.test(name) ? `"${name}" is VM Station's own name: choose another.` : 'The name: 1 to 24 of a-z, 0-9 and - (not first).', true);
+        return;
+      }
+      // one command: the server checks every setting before it makes anything, and makes the disk last
+      let out = '';
+      try {
+        out = await vmsh([`vm create ${name}`, vmArg('mem', +v.mem || 512), `net=${v.net === '1' ? 'on' : 'off'}`]
+          .concat(['kernel', 'initrd', 'cmdline'].filter(k => vmPath(v[k])).map(k => vmArg(k, vmPath(v[k]))), disk ? [`disk=${disk}`] : []).join(' '));
+      } catch (e) { toast(e.message, true); return; }
+      if (/^created '/m.test(out) && (!disk || /^making disk 1 /m.test(out))) toast(`${name} was created.${disk ? ' Its disk is written with zeros first: it can start when that is done.' : ''}`);
+      else vmSay(out, /(?!)/);             // (what went wrong, in red)
+      load();
     };
     const settings = async vm => {
       const v = await formDialog(`Settings of ${vm.name}`, [
@@ -1015,24 +1040,27 @@ APPS.vmstation = {
         { name: 'autostart', label: 'Start it when the server starts', type: 'checkbox', value: vm.autostart === '1' },
       ], 'Save');
       if (!v) return;
-      for (const k of ['mem', 'kernel', 'initrd', 'initrd2', 'cmdline']) {
-        if (String(v[k]) !== String(vm[k] || '')) if (!(await run(`vm set ${vm.name} ${vmArg(k, vmPath(v[k]))}`))) return;
-      }
-      for (const k of ['net', 'autostart']) if (v[k] !== vm[k]) await run(`vm set ${vm.name} ${k}=${v[k] === '1' ? 'on' : 'off'}`);
+      const args = [];                     // (one vm set: all saved, or none)
+      try {
+        for (const k of ['mem', 'kernel', 'initrd', 'initrd2', 'cmdline']) if (String(v[k]) !== String(vm[k] || '')) args.push(vmArg(k, vmPath(v[k])));
+      } catch (e) { toast(e.message, true); return; }
+      for (const k of ['net', 'autostart']) if (v[k] !== vm[k]) args.push(`${k}=${v[k] === '1' ? 'on' : 'off'}`);
+      if (args.length) await run(`vm set ${vm.name} ${args.join(' ')}`, /^saved$/m);
     };
     const disks = async vm => {
-      const rows = [1, 2, 3].map(k => vm['disk' + k] ? h('tr', h('td', 'Disk ' + k), h('td', vm['disk' + k]), h('td', (+vm['disk' + k + '_mib'] || 0) + ' MiB'),
+      const rows = [1, 2, 3].map(k => vm['disk' + k] ? h('tr', h('td', 'Disk ' + k), h('td', vm['disk' + k]),
+        h('td', (+vm['disk' + k + '_mib'] || 0) + ' MiB' + (vm['disk' + k + '_ro'] === '1' ? ', read-only' : '')),
         h('td', h('button.btn', { type: 'button', onclick: async () => {
-          if (await confirmBox(`Remove disk ${k} of ${vm.name}?`, 'A disk file in the VM\'s own folder is deleted with everything on it. A file elsewhere stays.', 'Remove', true)) await run(`vm disk ${vm.name} remove ${k}`);
+          if (await confirmBox(`Remove disk ${k} of ${vm.name}?`, 'A disk file in the VM\'s own folder is deleted with everything on it. A file elsewhere stays.', 'Remove', true)) await run(`vm disk ${vm.name} remove ${k}`, /^disk removed/m);
         } }, 'Remove'))) : null).filter(Boolean);
       const size = input('1024', { type: 'number', style: 'width:110px' });
       const r = await dialog(`Disks of ${vm.name}`, h('div', rows.length ? h('table.grid', h('tbody', rows)) : h('p', 'It has no disk.'),
         h('div.field', h('label', 'Add a disk (MiB)'), size, h('div.hint', '16 to 4095. Written with zeros first.'))),
         [{ label: 'Close', value: false }, { label: 'Add disk', value: true, primary: true }]);
-      if (r) await run(`vm disk ${vm.name} add ${+size.value || 0}`);
+      if (r) await run(`vm disk ${vm.name} add ${+size.value || 0}`, /^making disk \d/m);
     };
     const del = async vm => {
-      if (await confirmBox(`Delete ${vm.name}?`, `Its folder C:\\system\\vms\\${vm.name}\\ is deleted with its disks and everything on them.`, 'Delete', true)) await run(`vm delete ${vm.name}`);
+      if (await confirmBox(`Delete ${vm.name}?`, `Its folder C:\\system\\vms\\${vm.name}\\ is deleted with its disks and everything on them.`, 'Delete', true)) await run(`vm delete ${vm.name}`, /^deleted '/m);
     };
     const draw = () => {
       main.innerHTML = '';
@@ -1044,7 +1072,7 @@ APPS.vmstation = {
         h('div.hint', 'In Proxmox: an AMD host, CPU type "host" and nested virtualization on (kvm_amd nested=1).')));
       else if (!cores) main.appendChild(h('div.notice', h('b', 'No core is kept free for virtual machines'),
         h('div.hint', 'A VM runs on a core of its own. Keep one or more free (Control Panel > Hardware & Power > Processor), then restart the server.'),
-        h('div.bar-actions', h('button.btn', { type: 'button', onclick: () => openApp('controlpanel', 'hardware') }, 'Processor settings'))));
+        h('div.bar-actions', h('button.btn', { type: 'button', onclick: () => openApp('controlpanel', 'power') }, 'Processor settings'))));
       const list = vmList(kv);
       const bar = h('div.bar-actions', { style: 'justify-content:flex-start;margin:6px 0 12px' },
         h('button.btn.primary', { type: 'button', disabled: list.length >= (+kv.max || 4), onclick: create }, 'Create...'),
@@ -1056,15 +1084,15 @@ APPS.vmstation = {
         h('tbody', list.map(vm => {
           const st = VM_STATE[vm.state] || ['', vm.state], on = vm.state === 'running' || vm.state === 'starting';
           const dsum = [1, 2, 3].filter(k => vm['disk' + k]).map(k => (+vm['disk' + k + '_mib'] || 0) + ' MiB').join(', ') || '-';
+          // (a running VM, or one whose disk is being made, is not changed)
+          const when = fn => () => on ? toast('Stop it first.', true) : vm.state === 'making-disk' ? toast('Wait until its disk is made.', true) : fn(vm);
           const btns = h('div.pkg-btns',
             on ? h('button.btn', { type: 'button', onclick: async () => {
-              if (await confirmBox(`Stop ${vm.name}?`, 'It is turned off at once, like pulling the plug: shut it down from its console first when you can.', 'Stop', true)) await run(`vm stop ${vm.name}`);
-            } }, 'Stop') : h('button.btn.primary', { type: 'button', disabled: !can || vm.state === 'making-disk', onclick: () => run(`vm start ${vm.name}`) }, 'Start'),
+              if (await confirmBox(`Stop ${vm.name}?`, 'It is turned off at once, like pulling the plug: shut it down from its console first when you can.', 'Stop', true)) await run(`vm stop ${vm.name}`, /^stopp(ed|ing)$/m);
+            } }, 'Stop') : h('button.btn.primary', { type: 'button', disabled: !can || vm.state === 'making-disk', onclick: () => run(`vm start ${vm.name}`, /^starting '/m) }, 'Start'),
             h('button.btn', { type: 'button', onclick: () => openApp('vmconsole', vm.name) }, 'Console'),
             h('button.btn', { type: 'button', onclick: e => popupMenu(e.clientX, e.clientY, [
-              ['Settings...', () => on ? toast('Stop it first.', true) : settings(vm)],
-              ['Disks...', () => on ? toast('Stop it first.', true) : disks(vm)],
-              ['Delete...', () => on ? toast('Stop it first.', true) : del(vm)],
+              { label: 'Settings...', run: when(settings) }, { label: 'Disks...', run: when(disks) }, { label: 'Delete...', run: when(del) },
             ]) }, 'More'));
           const why = vm.state === 'stopped' && vm.why ? h('div.hint', vm.why) : vm.state === 'making-disk' ? h('div.hint', `disk ${vm.disk_made_pct || 0} % written`) : null;
           return h('tr', h('td', h('b', vm.name), why), h('td', h('span.pill' + st[0], st[1])), h('td', vm.mem + ' MiB'),
@@ -1085,10 +1113,18 @@ APPS.vmconsole = {
     w.setTitle(`Console: ${name}`);
     const pre = h('pre.term-out', { style: 'flex:1;margin:0;overflow:auto;white-space:pre-wrap;word-break:break-all' });
     const line = h('input.input', { type: 'text', spellcheck: 'false', autocomplete: 'off', placeholder: 'Type a line and press Enter', style: 'flex:1' });
-    const hex = s => Array.from(new TextEncoder().encode(s)).map(b => b.toString(16).padStart(2, '0')).join('');
+    // 200 bytes a command (as hex: the command stays under 500 characters);
+    // bytes, not characters, so none is cut in two; what did not fit in the
+    // VM's input yet goes again
     const type = async s => {
-      for (let i = 0; i < s.length; i += 200) {
-        try { const out = await vmsh(`vm type ${name} ${hex(s.slice(i, i + 200))}`); if (!/^typed=/m.test(out)) { vmSay(out); return; } } catch (e) { toast(e.message, true); return; }
+      const b = new TextEncoder().encode(s);
+      for (let i = 0, stuck = 0; i < b.length; ) {
+        let out;
+        try { out = await vmsh(`vm type ${name} ${Array.from(b.slice(i, i + 200), x => x.toString(16).padStart(2, '0')).join('')}`); }
+        catch (e) { toast(e.message, true); return; }
+        const m = /^typed=(\d+)/m.exec(out);
+        if (!m) { vmSay(out, /(?!)/); return; }
+        if (+m[1]) { i += +m[1]; stuck = 0; } else if (++stuck > 20) { toast('The VM does not read what is typed.', true); return; } else await sleep(250);
       }
       setTimeout(poll, 150);
     };
@@ -1104,7 +1140,7 @@ APPS.vmconsole = {
         const out = await vmsh(`vm console ${name} ${pos}`), kv = vmKV(out);
         if (kv.pos !== undefined) {
           pos = +kv.pos;
-          const add = vmText(out);
+          const add = (+kv.lost ? `\n[... ${kv.lost} bytes the server did not keep ...]\n` : '') + vmText(out);
           if (add) {
             const end = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30;
             text = (text + add).slice(-200000);
@@ -1128,20 +1164,33 @@ APPS.vmconsole = {
 // the agent on the VM's second serial port: "ID COMMAND ARG..." (each ARG
 // base64), answered "ID OUT <base64>" and "ID END <code>".
 const b64e = s => btoa(unescape(encodeURIComponent(String(s))));
-const b64d = s => { try { return decodeURIComponent(escape(atob(s))); } catch (e) { return ''; } };
+// (null: not base64; bytes that are not UTF-8 show as U+FFFD)
+const b64d = s => { try { return new TextDecoder().decode(Uint8Array.from(atob(s), c => c.charCodeAt(0))); } catch (e) { return null; } };
 const hexOf = s => Array.from(new TextEncoder().encode(s)).map(b => b.toString(16).padStart(2, '0')).join('');
-const CT = { pos: -1, part: '', waits: {}, seq: 0, ready: '', reading: false };
+const CT = { pos: -1, part: '', cut: false, waits: {}, seq: 0, ready: '', start: '', reading: false, installing: false };
+// the agent's channel read from its start again (the VM started again or
+// stopped): what waits for an answer gets none
+function ctReset(why) {
+  for (const id in CT.waits) CT.waits[id].done({ rc: -1, out: why });
+  Object.assign(CT, { waits: {}, pos: -1, part: '', cut: false, ready: '', start: '' });
+}
 async function ctRead() {
   if (CT.reading) return;
   CT.reading = true;
   try {
     const out = await vmsh(`vm agent containers ${CT.pos < 0 ? 0 : CT.pos}`), kv = vmKV(out);
-    if (kv.pos !== undefined) {
-      const text = vmText(out);
+    if (kv.pos !== undefined && CT.pos >= 0 && kv.start !== CT.start) ctReset('The containers VM started again.');
+    else if (kv.pos !== undefined) {
+      let text = vmText(out);
       const first = CT.pos < 0;
-      CT.pos = +kv.pos;
+      CT.pos = +kv.pos; CT.start = kv.start;
+      // bytes the server did not keep: the line they were in is not whole
+      // (without this its two ends made one line: a corrupted answer)
+      if (+kv.lost) { CT.part = ''; CT.cut = true; }
+      if (CT.cut) { const i = text.indexOf('\n'); text = i < 0 ? '' : text.slice(i + 1); CT.cut = i < 0; }
       const lines = (CT.part + text).split('\n');
       CT.part = lines.pop();
+      if (CT.part.length > 1 << 20) { CT.part = ''; CT.cut = true; }   // (a line without end: not kept)
       for (const l of lines) {
         const m = /^(\d+) (READY|OUT|END) ?(.*)$/.exec(l.trim());
         if (!m) continue;
@@ -1150,23 +1199,30 @@ async function ctRead() {
         const w = CT.waits[m[1]];
         if (!w) continue;
         if (m[2] === 'OUT') w.out = b64d(m[3]);
-        else { delete CT.waits[m[1]]; w.done({ rc: +m[3], out: w.out || '' }); }
+        else { delete CT.waits[m[1]]; w.done(typeof w.out === 'string' ? { rc: +m[3], out: w.out } : { rc: -1, out: 'The answer was lost on the way (too long?): try again.' }); }
       }
     }
   } catch (e) { /* the next read tries again */ }
   CT.reading = false;
 }
-// one request to the agent; {rc, out} (rc -1: no answer in time)
+// a request as the agent's line: "ID COMMAND ARG..." (each ARG base64, '-'
+// an empty one) and the command that types it (500 characters at most)
+function ctLine(id, cmd, args) {
+  return `vm agenttype containers ${hexOf([id, cmd].concat((args || []).map(a => a === '' ? '-' : b64e(a))).join(' ') + '\n')}`;
+}
+const CT_LONG = 'Too long for the VM\'s agent: the name, image, ports and variable together must be shorter (about 150 characters).';
+// one request to the agent; {rc, out} (rc -1: no answer in time, or it could not be sent)
 async function ctAsk(cmd, args, timeoutMs) {
-  const id = String(Date.now() % 100000000 * 10 + (++CT.seq % 10));
-  const line = [id, cmd].concat((args || []).map(a => a === '' ? '-' : b64e(a))).join(' ') + '\n';   // ('-': an empty one)
-  const p = new Promise(done => { CT.waits[id] = { done, out: '' }; });
-  const out = await vmsh(`vm agenttype containers ${hexOf(line)}`);
+  const id = String(Date.now() % 100000000 * 10 + (++CT.seq % 10)), line = ctLine(id, cmd, args);
+  if (line.length > 500) return { rc: -1, out: CT_LONG };
+  const p = new Promise(done => { CT.waits[id] = { done, out: null }; });
+  let out;
+  try { out = await vmsh(line); } catch (e) { delete CT.waits[id]; return { rc: -1, out: e.message }; }
   if (!/^typed=/m.test(out)) { delete CT.waits[id]; return { rc: -1, out: out.trim() }; }
   const end = Date.now() + (timeoutMs || 60000);
   let res = null;
   p.then(r => { res = r; });
-  while (!res && Date.now() < end) { await ctRead(); if (!res) await new Promise(r => setTimeout(r, 600)); }
+  while (!res && Date.now() < end) { await ctRead(); if (!res) await sleep(600); }
   if (!res) { delete CT.waits[id]; return { rc: -1, out: 'no answer from the containers VM in time' }; }
   return res;
 }
@@ -1183,9 +1239,12 @@ APPS.containers = {
         st = vmKV(await vmsh('vm containers'));
         vm = st.vm === 'yes' ? vmKV(await vmsh('vm show containers')) : {};
         if (vm.state === 'running') { await ctRead(); if (CT.ready && !info.docker) await refresh(); }
+        else { ctReset('The containers VM is not running.'); info = {}; }   // (a start from anywhere is then read from its first line)
       } catch (e) { st = { error: e.message }; }
       draw();
     };
+    // a `vm` command of a button: its answer as a toast
+    const vmDo = async (line, ok) => { try { vmSay(await vmsh(line), ok); } catch (e) { toast(e.message, true); } };
     const refresh = async () => {
       const i = await ctAsk('info', [], 30000);
       if (i.rc === 0) info = vmKV(i.out);
@@ -1195,40 +1254,60 @@ APPS.containers = {
       images = im.rc === 0 ? im.out.split('\n').filter(Boolean).map(l => l.split('|')) : [];
       draw();
     };
-    const waitProgram = async pid => {             // a program `run` started: until it is gone from ps
-      for (let i = 0; i < 1800; i++) {
-        const ps = await vmsh('ps');
-        if (!new RegExp('^\\s*' + pid + '\\s', 'm').test(ps)) return;
-        await new Promise(r => setTimeout(r, 2000));
+    const waitProgram = async (pid, ms) => {       // a program `run` started: until it is gone from ps (false: still there after ms)
+      for (const end = Date.now() + ms; Date.now() < end; await sleep(2000)) if (!new RegExp('^\\s*' + pid + '\\s', 'm').test(await vmsh('ps'))) return true;
+      return false;
+    };
+    // Alpine's two files with the server's fetch, one at a time (two would
+    // write the same file: one another page started is waited for), each
+    // stopped after 20 minutes; fetch refuses an answer that is not 2xx or
+    // bigger than the file SmolOS knows, and puts the file in place only whole
+    const download = async () => {
+      for (const k of ['kernel', 'initrd']) {
+        const file = st[k + '_url'].split('/').pop();
+        for (let mine = false; st[k] !== 'ok'; ) {
+          if (mine) throw new Error(`${file} is not the file expected (${st[k]}): check the server's internet access (Log Center shows what fetch said).`);
+          let pid = (/^\s*(\d+)\s+fetch\s/m.exec(await vmsh('ps')) || [])[1];
+          if (pid) say('Waiting for a download that runs already...');
+          else {
+            say(`Downloading ${file} from the Alpine mirror...`);
+            const out = await vmsh(`run fetch ${st[k + '_url']} ${st[k + '_path']} max=${st[k + '_size']}`);
+            if (!(pid = (/pid (\d+)/.exec(out) || [])[1])) throw new Error('Could not start the download: ' + out.trim());
+            mine = true;
+          }
+          if (!(await waitProgram(pid, 20 * 60000))) {
+            await vmsh(`kill ${pid}`);
+            throw new Error(`The download of ${file} took more than 20 minutes and was stopped: check the server's internet access.`);
+          }
+          st = vmKV(await vmsh('vm containers'));
+        }
       }
     };
+    // Install (mem and disk), or only the files again (none)
     const install = async (mem, disk) => {
-      for (const k of ['kernel', 'initrd']) {
-        if (st[k] === 'ok') continue;
-        say(`Downloading ${st[k + '_url'].split('/').pop()} from the Alpine mirror...`);
-        const out = await vmsh(`run fetch ${st[k + '_url']} ${st[k + '_path']}`);
-        const m = /pid (\d+)/.exec(out);
-        if (!m) { say('Could not start the download: ' + out.trim(), true); return; }
-        await waitProgram(m[1]);
-        st = vmKV(await vmsh('vm containers'));
-        if (st[k] !== 'ok') { say(`${st[k + '_url'].split('/').pop()} is not the file expected (${st[k]}): check the server's internet access.`, true); return; }
-      }
-      say('Creating the virtual machine and its data disk...');
-      if (!vmSay(await vmsh(`vm containers create mem=${mem} disk=${disk}`))) { busy = ''; draw(); return; }
-      for (let i = 0; i < 3600; i++) {
-        vm = vmKV(await vmsh('vm show containers'));
-        if (vm.state !== 'making-disk') break;
-        say(`Writing the data disk: ${vm.disk_made_pct || 0} %...`);
-        await new Promise(r => setTimeout(r, 2000));
-      }
-      say('Starting it...');
-      vmSay(await vmsh('vm start containers'));
-      busy = '';
-      status();
+      if (CT.installing) return;
+      CT.installing = true;
+      try {
+        await download();
+        if (mem) {
+          say('Creating the virtual machine and its data disk...');
+          if (!vmSay(await vmsh(`vm containers create mem=${mem} disk=${disk}`), /^created 'containers'/m)) return;
+          for (let i = 0; i < 3600; i++) {
+            vm = vmKV(await vmsh('vm show containers'));
+            if (vm.state !== 'making-disk') break;
+            say(`Writing the data disk: ${vm.disk_made_pct || 0} %...`);
+            await sleep(2000);
+          }
+          say('Starting it...');
+          vmSay(await vmsh('vm start containers'), /^starting '/m);
+        } else toast('Alpine\'s files are downloaded and checked.');
+      } catch (e) { toast(e.message, true); }
+      finally { CT.installing = false; busy = ''; status(); }
     };
     const act = async (label, cmd, args, timeout) => {
       say(label + '...');
-      const r = await ctAsk(cmd, args, timeout);
+      let r;
+      try { r = await ctAsk(cmd, args, timeout); } catch (e) { r = { rc: -1, out: e.message }; }
       busy = '';
       if (r.rc !== 0) toast((r.out || 'failed').split('\n').slice(-2).join(' ').slice(0, 300) || label + ' failed', true);
       else toast(label + ': done.');
@@ -1249,6 +1328,7 @@ APPS.containers = {
       ], 'Run', 'The container starts again with the VM, until you stop it.');
       if (!v) return;
       const ports = v.hport && v.cport ? `${v.hport.trim()}:${v.cport.trim()}` : '';
+      if (ctLine('0000000000', 'run', [v.name.trim(), v.image.trim(), ports, v.env.trim()]).length > 500) { toast(CT_LONG, true); return; }   // (before a pull)
       if (!images.some(i => i[0] === v.image.trim() || i[0] === v.image.trim() + ':latest')) {
         const p = await act(`Pulling ${v.image}`, 'pull', [v.image.trim()], 1800000);
         if (p.rc !== 0) return;
@@ -1269,10 +1349,10 @@ APPS.containers = {
         const mem = input('1024', { type: 'number', style: 'width:110px' }), disk = input('4000', { type: 'number', style: 'width:110px' });
         main.append(section('Install',
           h('p', 'Container Manager runs Docker in a virtual machine of its own (VM Station): it needs a core kept free for virtual machines, an AMD processor with AMD-V, and the internet.'),
-          h('p.hint', 'Install downloads Alpine Linux 3.24.2\'s netboot kernel and initramfs (about 22 MB) and checks them against the SHA-256 SmolOS knows, then makes the VM and its data disk (written with zeros first: that takes a while). At its first start the VM downloads Docker (about 60 MB); later starts take it from the data disk.'),
+          h('p.hint', 'Install downloads Alpine Linux 3.24.2\'s netboot kernel and initramfs (about 22 MB) and checks them against the SHA-256 SmolOS knows, then makes the VM and its data disk (written with zeros first: that takes a while). The VM downloads Alpine\'s kernel modules (about 22 MB) at every start, and Docker with what it needs (about 95 MB) at its first start; later starts take Docker from the data disk.'),
           setrow('Memory (MiB)', 'Docker and your containers share it.', mem),
           setrow('Data disk (MiB)', 'Images and containers live here. At most 4095 (FAT32).', disk),
-          h('div.bar-actions', h('button.btn.primary', { type: 'button', disabled: !!busy, onclick: () => install(+mem.value || 1024, +disk.value || 4000) }, 'Install'))));
+          h('div.bar-actions', h('button.btn.primary', { type: 'button', disabled: !!busy || CT.installing, onclick: () => install(+mem.value || 1024, +disk.value || 4000) }, 'Install'))));
         return;
       }
       const s = VM_STATE[vm.state] || ['', vm.state];
@@ -1282,15 +1362,18 @@ APPS.containers = {
           ? h('span.hint.warn', 'Docker did not start. Open the Console to see why (its first start needs the internet).')
           : h('span.hint', CT.ready ? `Docker ${info.docker || CT.ready}${info.ip ? ' · ' + info.ip : ''}${info.free_kib ? ' · ' + fmtBytes(info.free_kib * 1024) + ' free on its disk' : ''}` : 'Starting Docker... the first start downloads it (a few minutes).')) : null,
         h('span', { style: 'flex:1' }),
-        vm.state === 'stopped' ? h('button.btn.primary', { type: 'button', onclick: async () => { vmSay(await vmsh('vm start containers')); CT.ready = ''; CT.pos = -1; status(); } }, 'Start') : null,
+        vm.state === 'stopped' ? h('button.btn.primary', { type: 'button', onclick: async () => { await vmDo('vm start containers', /^starting '/m); ctReset(''); status(); } }, 'Start') : null,
         h('button.btn', { type: 'button', onclick: () => openApp('vmconsole', 'containers') }, 'Console'),
         vm.state === 'running' ? h('button.btn', { type: 'button', onclick: refresh }, 'Refresh') : null,
         vm.state === 'running' ? h('button.btn', { type: 'button', onclick: async () => {
           if (await confirmBox('Shut down Container Manager?', 'Docker stops the containers and the VM turns itself off. The containers set to run start again with the VM.', 'Shut down')) {
-            vmSay(await vmsh('vm shutdown containers')); CT.ready = ''; info = {}; status();
+            await vmDo('vm shutdown containers', /^shutting down/m); ctReset('Container Manager was shut down.'); info = {}; status();
           }
         } }, 'Shut down') : null);
       main.appendChild(head);
+      if (st.kernel !== 'ok' || st.initrd !== 'ok') main.appendChild(h('div.notice', h('b', 'Alpine\'s files are missing or not the ones SmolOS knows: the VM cannot start.'),
+        h('div.bar-actions', h('button.btn', { type: 'button', disabled: !!busy || CT.installing, onclick: () => install() }, 'Download again'))));
+      if (!vm.disk1) main.appendChild(h('p.hint.warn', 'This VM has no data disk: Docker keeps images and containers in memory, and they are lost when it stops. Give it one in VM Station (More > Disks...).'));
       if (vm.state === 'stopped' && vm.why) main.appendChild(h('p.hint', 'Stopped: ' + vm.why));
       if (vm.state !== 'running' || !CT.ready) return;
       const tabs = h('div.tabs', ['containers', 'images'].map(t => h('button.tab' + (tab === t ? '.on' : ''), { type: 'button', onclick: () => { tab = t; draw(); } }, t === 'containers' ? 'Containers' : 'Images')));

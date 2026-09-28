@@ -1769,3 +1769,47 @@ Each of these two is also built without its lock (`-DNO_LOCK`), where
 ThreadSanitizer must report the race: that shows the clean run means
 something. `tools/test_string.c` checks `string.c` on the host (every
 size to 9000 at every alignment, overlapping `memmove`).
+
+## After v5.6 — the app pack's programs compressed (Server Edition)
+
+The Server Edition's app pack holds its programs LZ4-compressed
+(`tools/mkpak.py --lz4`); `pak_share` unpacks them at boot with
+`srv_lz4.c`. The pack keeps its place on the disk (LBA 2048 to 6143),
+its header and the rules `update_fmt.c` checks: only the entries' unused
+`pad` field is new (a program's unpacked size). So a server-v5.6 checks
+and installs the new pack with a normal update file, as before.
+
+- *The unpacker trusts nothing in a block.* Every length is checked
+  against what is left of the block and of the room before a byte is
+  copied; a match may copy only from what was already written; a block
+  must end right after a sequence's literals. A block that breaks a rule
+  is refused, never used in part.
+- *A program runs only as the build made it.* The CRC-32 of each entry is
+  over its bytes as stored and is checked when the pack is loaded, as
+  before, so a damaged disk is found before anything is unpacked. The
+  pack also keeps a CRC-32 of each program as it was before compression:
+  the unpacked program must have exactly its size and that CRC-32, or it
+  is left out (the log says it is corrupt) and the other programs still
+  run. `mem verify` checks the unpacked copies against the same CRC-32s.
+- *Memory.* The shared pages hold the unpacked programs, as before
+  (2 152 KiB); the pack read from the disk is smaller (1 174 KiB instead
+  of 2 021 KiB) and is freed once unpacked, except on a CD boot, where
+  Setup writes it to the disk as it was read. With no run of pages that
+  long free, each program is unpacked into heap memory of its own (not
+  shared): before, it would have been used straight from the pack.
+
+`tools/test_lz4.c` runs the unpacker on the host under ASan and UBSan:
+every program of a real pack and `kernel.bin` (both made by
+`scripts/lz4k.py`), blocks written sequence by sequence, 432 416 ways of
+cutting the real programs short and 11 700 random damages to them, and
+30 000 blocks of random bytes (501 342 checks). Each input and output
+sits in a buffer of exactly its size, so a read or write one byte past
+either is reported. Changing any one of the unpacker's checks makes the
+test fail (8 such changes tried, 8 caught). `tools/test_srv_upgrade.py`
+(the `srvupgrade` suite) updates server-v5.6's own image to this build
+through its web admin and checks the new build: its programs, services,
+`mem verify`, memory and files. The `srvboot` suite starts a copy of the
+image with two programs damaged in its pack (the CRC-32s over the stored
+bytes made to match): both are left out, the others run; and one whose
+pack stores every other program as it is: both kinds run. A kernel built
+with `KDEFS=-DPAK_TEST_NO_RUN` takes the path with no run of pages free.

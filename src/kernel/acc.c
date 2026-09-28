@@ -166,6 +166,16 @@ int acc_check(const acc_who_t *who, const acc_policy_t *pol, const char *path, i
         return (admin || (pol && pol->www_editors)) ? 0 : DENY;
     }
 
+#ifdef SERVER_BUILD
+    // ---- v5.7: C:\Volumes\<name>, the drives an Administrator added. The
+    // folder and the volumes in it are made and removed by Storage Manager
+    // only (SYSTEM); what is on a volume follows the rule of C:'s top level
+    if (is(&c[0], "volumes")) {
+        if (n <= 2) return looking ? 0 : DENY;
+        return (looking || admin) ? 0 : DENY;
+    }
+#endif
+
     // ---- everything else on C: ----
     if (looking) return 0;
     return admin ? 0 : DENY;
