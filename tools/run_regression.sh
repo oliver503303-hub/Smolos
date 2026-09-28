@@ -9,6 +9,7 @@
 # (make BUILD=build-server SERVER=1):
 #   server srvweb vm lan grow srvprog srvmem8g srvnet srvboot srvsmp srvmem srvswap
 #   srvupgrade (server-v5.6's image updated to this build; SRV_OLD=IMG for another)
+#   sata volumes wcache (v5.7: SATA disks, volumes on more disks, the write cache)
 # and by name only: vmstation containers (VM Station, Container Manager:
 # QEMU's -cpu EPYC, and the internet for containers)
 # The Desktop Edition's suites still run by name, against build/smolos.img:
@@ -37,7 +38,7 @@ SMP=${SMP:-1}
 export SMOLOS_SMP=$SMP
 MAXVMS=4
 [ "$SMP" -gt 2 ] && MAXVMS=2
-ALL="server srvweb vm lan grow srvprog srvmem8g srvnet srvboot srvsmp srvmem srvswap srvupgrade"
+ALL="server srvweb vm lan grow srvprog srvmem8g srvnet srvboot srvsmp srvmem srvswap srvupgrade sata volumes wcache"
 SUITES=${*:-$ALL}
 IMG=$top/build/smolos.img
 ISO=$top/build/smolos.iso
@@ -377,6 +378,22 @@ suite_vmtest() {   # suite script
 }
 suite_vmstation()  { suite_vmtest vmstation test_vmstation.py; }
 suite_containers() { suite_vmtest containers test_containers.py; }
+
+# v5.7: disks, volumes and the write cache (docs/STORAGE.md): the server
+# on IDE, SATA and q35 disks and 300 GiB ones; volumes on three more disks
+# (checked on the host with fsck.exfat); the write cache and a power cut
+suite_pytest() {   # suite script
+    local s=$1 script=$2
+    if [ -z "$SIMG" ]; then result "$s" FAIL "build-server/*.img missing (make BUILD=build-server SERVER=1)"; return; fi
+    mkdir -p "$OUT/$s"
+    python3 "$top/tools/$script" "$SIMG" "$OUT/$s" > "$OUT/$s/driver.log" 2>&1; local r=$?
+    cat "$OUT/$s"/*/serial.log > "$OUT/$s/serial.log" 2>/dev/null
+    if [ $r != 0 ]; then result "$s" FAIL "$(grep -m1 '^FAIL' "$OUT/$s/driver.log" 2>/dev/null | cut -c1-150)"; return; fi
+    check "$s" 0 want "$s" "passed, 0 failed" driver.log
+}
+suite_sata()    { suite_pytest sata test_sata.py; }
+suite_volumes() { suite_pytest volumes test_volumes.py; }
+suite_wcache()  { suite_pytest wcache test_wcache.py; }
 
 # port groups: suites in one group run one after another
 declare -A GROUP=( [net]=p80 [web]=p80 [https]=p80 [webpages]=p80 [srvweb]=p80 [ssh]=p22 [sftp]=p22 [share]=p22 [account]=p22 [browser]=ts [browser2]=ts [vmstation]=vms [containers]=vms )
