@@ -1,0 +1,81 @@
+# VM Station's test guests under Bochs (tools/bochs_drive.py --script):
+#   python3 tools/bochs_drive.py SERVER-IMG OUT --script tools/bochs_vmtiny.txt               (Intel VT-x)
+#   python3 tools/bochs_drive.py SERVER-IMG OUT --cpu ryzen --script tools/bochs_vmtiny.txt   (AMD-V)
+# the same checks as tools/test_vmstation.py makes under QEMU (vm tiny, srv_vm_tiny.h).
+# Each guest prints letters on its COM1 (vm console tiny) and stops; `why` says why.
+# On Intel, VMMCALL (AMD's) is an invalid instruction: #UD, "KG" (AMD: "KY").
+# Bochs 2.7's AMD-V does not end a guest that spins with interrupts off when
+# the host's interrupt comes (QEMU and the processors do): on --cpu ryzen
+# `vm stop` of the spin guest never finishes.
+cpu config
+vm probe
+expect ^probe=passed$
+vm tiny spin
+expect starting 'tiny' on core 3
+until 300 ^text=\\nS vm console tiny
+vm show tiny
+expect ^state=running$
+cpu
+vm stop tiny
+until 120 ^state=stopped$ vm show tiny
+expect ^why=.*pulling the plug
+vm tiny pgoff
+until 300 ^state=stopped$ vm show tiny
+expect ^why=.*turned paging off
+vm console tiny
+expect ^text=\\nP$
+vm tiny pgoff32
+until 300 ^state=stopped$ vm show tiny
+expect ^why=.*turned paging off
+vm console tiny
+expect ^text=\\nC$
+vm tiny triple
+until 300 ^state=stopped$ vm show tiny
+expect ^why=.*triple fault
+vm console tiny
+expect ^text=\\nT$
+vm tiny ifetch
+until 300 ^state=stopped$ vm show tiny
+expect ^why=.*nested page fault
+vm console tiny
+expect ^text=\\nF$
+vm tiny reset
+until 300 ^state=stopped$ vm show tiny
+expect ^why=.*restarted \(port CF9\)
+vm console tiny
+expect ^text=\\nQ$
+vm tiny mmio
+until 300 ^state=stopped$ vm show tiny
+expect ^why=.*turned itself off
+vm console tiny
+expect ^text=\\nMYYWW$
+vm tiny msr
+until 300 ^state=stopped$ vm show tiny
+expect ^why=.*turned itself off
+vm console tiny
+expect ^text=\\nRYZN$
+vm tiny clgi
+until 300 ^state=stopped$ vm show tiny
+expect ^why=.*turned itself off
+vm console tiny
+expect ^text=\\nLG$
+vm tiny xsetbv
+until 300 ^state=stopped$ vm show tiny
+expect ^why=.*turned itself off
+vm console tiny
+expect ^text=\\nVG$
+vm tiny vmmcall
+until 300 ^state=stopped$ vm show tiny
+expect ^why=.*turned itself off
+vm console tiny
+expect ^text=\\nK[YG]$
+vm tiny invd
+until 300 ^state=stopped$ vm show tiny
+expect ^why=.*turned itself off
+vm console tiny
+expect ^text=\\nIY$
+vm stat tiny
+vm delete tiny
+heap check
+expect heap check: 0 fault
+ver
