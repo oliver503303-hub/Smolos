@@ -68,6 +68,9 @@ void atapi_init(void) {
     for (int i = 0; i < 4 && !g_present; i++) {
         if (cands[i].io == 0x1F0) ata_lock_external();
         if (probe(cands[i].io, cands[i].ctl, cands[i].drive)) { g_dev = cands[i]; g_present = 1; }
+#ifdef SERVER_BUILD
+        if (cands[i].io == 0x1F0) ata_reset_by_other();       // (the probe reset the hard disk too)
+#endif
         if (cands[i].io == 0x1F0) ata_unlock_external();
     }
     if (!g_present) kprintf("[atapi] no CD-ROM drive found\n");
