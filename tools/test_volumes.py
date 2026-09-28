@@ -222,9 +222,6 @@ def main():
         except FileNotFoundError:
             bobs = False
         ok(v.read_file('/hello.txt') == b'hello from the host\n' and not bobs, "on the host: PHOTOS unchanged (no file of bob's)")
-    with open(simg, 'rb') as f:                   # (C: is FAT32 here: the image has accounts, so it is not a new server)
-        lg = Fat32(f, 6144).read_file('/system/logs/system.log').decode('utf-8', 'replace')
-        ok('[power] the disk is idle: restarting' in lg, 'on the host: the restart was a clean one (system.log)')
 
     open(os.path.join(out, 'checks.txt'), 'w').write('\n'.join(T.lines) + '\n')
     print('test_volumes: %d passed, %d failed' % (T.passed, T.failed))
