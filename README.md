@@ -525,6 +525,39 @@ knows the QEMU `virtio-net-pci` NIC. There is no real-hardware
 build path; v0.x is the closest substitute (no networking) at your
 own risk.
 
+## Running in Oracle VirtualBox
+
+SmolOS also boots in **Oracle VirtualBox** — it just needs the same
+legacy-PC devices any BIOS hypervisor exposes. VirtualBox can't attach
+a raw `.img` directly, so convert the shipped image to a VDI once and
+attach it to an **IDE** controller:
+
+```bash
+# Convert the raw disk image (any version works; v2.3 shown).
+VBoxManage convertfromraw versions/v2.3/smolos-ubuntu-v2.3.img \
+    "$HOME/SmolOS-v2.3.vdi" --format VDI
+
+# Create a 64-bit, BIOS VM with 1 GiB RAM and PS/2 input.
+VBoxManage createvm --name SmolOS-v2.3 --ostype Other_64 --register
+VBoxManage modifyvm SmolOS-v2.3 --firmware bios --memory 1024 \
+    --longmode on --graphicscontroller vboxvga --vram 16 \
+    --mouse ps2 --keyboard ps2 --boot1 disk
+VBoxManage modifyvm SmolOS-v2.3 --nic1 nat --nictype1 virtio   # optional: Network app
+
+# Attach the VDI as the IDE primary master and boot.
+VBoxManage storagectl SmolOS-v2.3 --name IDE --add ide --controller PIIX4 --bootable on
+VBoxManage storageattach SmolOS-v2.3 --storagectl IDE \
+    --port 0 --device 0 --type hdd --medium "$HOME/SmolOS-v2.3.vdi"
+VBoxManage startvm SmolOS-v2.3
+```
+
+Key settings: **BIOS (not EFI)**, disk on **IDE** (not SATA — the ATA
+driver only talks to the primary IDE master), **PS/2 Mouse** (not USB
+Tablet), **VBoxVGA** for VESA modes, and **1 GiB RAM** minimum. Boot
+the `.img`/VDI as a hard disk, **not** the `.iso` as a CD (the El Torito
+2048-byte-sector CD path is unreliable). Full GUI walkthrough,
+per-setting rationale, and troubleshooting are in **[`VIRTUALBOX.md`](VIRTUALBOX.md)**.
+
 ## Three flavours, one unified kernel
 
 SmolOS ships in **three distinct flavour lines**, all built from the
